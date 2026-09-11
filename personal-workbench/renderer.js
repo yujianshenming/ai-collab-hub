@@ -5148,24 +5148,30 @@ function renderPageFindReplaceResult(result) {
   const editable = Number(result.editableMatches) || 0;
   const current = Number(result.currentIndex);
   const currentLabel = current >= 0 && total ? ` · 当前 ${current + 1}/${total}` : "";
+  // A role tag in the replacement field switches the write to the structured
+  // path; surface that so the user knows a node, not text, is about to change.
+  const roleTargetLabel = result.roleTarget?.label
+    ? ` · 替换为角色「${result.roleTarget.label}」`
+    : "";
+  const roleHint = result.roleMatches ? `，其中角色引用 ${Number(result.roleMatches)} 处` : "";
   let message = "";
   let state = "";
   if (!query) {
-    message = "输入要查找的文字";
+    message = "输入要查找的文字或角色 ID";
   } else if (result.error) {
     message = `${result.error}${total ? `（共找到 ${total} 处，可替换 ${editable} 处）` : ""}`;
     state = "error";
   } else if (result.action === "replace" && Number(result.replacedCount) > 0) {
-    message = `已替换 1 处${total ? ` · 剩余 ${total} 处` : ""}${currentLabel}`;
+    message = `已替换 1 处${total ? ` · 剩余 ${total} 处` : ""}${currentLabel}${roleTargetLabel}`;
     state = "success";
   } else if (result.action === "replaceAll") {
-    message = `已全部替换 ${Number(result.replacedCount) || 0} 处${total ? ` · 剩余 ${total} 处` : ""}`;
+    message = `已全部替换 ${Number(result.replacedCount) || 0} 处${total ? ` · 剩余 ${total} 处` : ""}${roleTargetLabel}`;
     state = "success";
   } else if (!total) {
     message = "当前页面没有找到匹配文字";
     state = "error";
   } else {
-    message = `找到 ${total} 处，可替换 ${editable} 处${currentLabel}`;
+    message = `找到 ${total} 处，可替换 ${editable} 处${roleHint}${currentLabel}${roleTargetLabel}`;
   }
   setPageFindReplaceStatus(message, state);
   const hasQuery = Boolean(query);

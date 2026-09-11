@@ -109,6 +109,8 @@ async function waitForEditorState(page, tabId, predicate, timeout = 8000) {
     await new Promise((resolve) => setTimeout(resolve, 400));
     const findStatus = await page.locator("#page-find-replace-status").textContent();
     record("find reports all visible matches and editable count", findStatus.includes("找到 5 处") && findStatus.includes("可替换 4 处"), findStatus);
+    record("find status stays in plain-text mode without a role target",
+      !findStatus.includes("替换为角色"), findStatus);
     if (!findStatus.includes("找到 5 处")) throw new Error(`find status did not settle: ${findStatus}`);
 
     await page.locator("#page-find-next").click();

@@ -103,6 +103,9 @@ Personal Workbench 是一个“任务优先”的桌面工作台：把常驻网�
 - 网页使用 `target=_blank` 或 `window.open` 时由主进程拒绝创建子窗口并复用当前 `webview`，同时通知渲染进程把这次导航记成新页面标签。
 - 对教师平台 `/tch-hike/` 壳产生的同源 `/agent-course-full/` 目标，主进程会映射回 `/tch-hike/agent-course-full/`；renderer 在已完成的导航事件中用 `history.replaceState` 替换当前历史项，不用 `loadURL` 追加重复历史；共享导航 helper 还会压平重复的 `/tch-hike/agent-course-full/` 前缀，覆盖相对 `window.open` 解析后形成的 malformed route；工作台启动时也会迁移已保存的根入口，保留外层侧栏和 qiankun 事件桥；独立入口与跨域地址保持原样。
 - 网页顶栏的查找/替换只在用户主动打开工具后对当前 webview 执行受限脚本：查找可见主文档中的 `textarea`、文本输入框和 `contenteditable` 文本；替换只写回可编辑匹配，返回匹配总数/可替换数，不读取或持久化网页正文；`Ctrl+H` 由主进程和 renderer 双层桥接，覆盖工作台与网页焦点。
+- 查找框输入角色节点的 `data-id` 时按身份匹配，因此同一声明角色的所有引用都会被找到，即使每处显示文字不同（`陈教授` / `他` / `该角色`）。替换框粘贴一段完整的角色标签（`<blue data-type="role" data-id="…" data-label="…">…</blue>`）即切换为**结构化替换**：整节点重指向目标角色，经编辑器自身的 `paste` 解析路径重建真节点，而不是写入字符。纯文本替换路径不变。
+- 结构化替换的硬约束：目标角色的 `data-id` 与 `data-label` **只取自用户粘贴的标签**，不查询、不推断、不编造；标签畸形（缺属性、id 非法、嵌套标签、带多余尾巴）一律拒绝并退回纯文本路径；目标与来源同 `data-id` 时跳过。写入被编辑器拒绝时明确报错，不静默降级成标签字面量。
+- `replaceAll` 每替换一处就**重新扫描**，而不是在首次快照上批量执行：拥有文档模型的编辑器每次事务都会重渲染，首次快照里其余匹配的文本节点引用会全部失效，批量写法只会改写第一处。回归探针 `tests/role-replace-probe.e2e.js` 固定这一行为。
 - 网页内的隐藏按钮只隐藏该网页的侧边标签栏；编辑标签并重新勾选「显示页面标签」可恢复。
 - 关闭功能会删除该标签的 `pageTabs`、`lastVisitedUrl`、`lastVisitedTitle`、`returnBookmarkUrl` 和 `returnBookmarkHistory`，但保留独立的 `lastSessionUrl` 作为重启后的页面位置；地址栏原有后退/前进功能不受影响。
 - 地址栏后退优先使用 webview 原生历史；原生历史为空时回退到标签主页。侧边页面标签用于切换已打开的页面，不再当作浏览历史栈。

@@ -58,6 +58,7 @@
 - [x] webview 初始 URL 在挂载后加载；`ERR_EMPTY_RESPONSE` 等瞬时主文档错误自动退避重试，首次失败后页面可恢复（`tests/webview-load-recovery.e2e.js`）。
 - [x] 教师平台持久化标签和相对 `window.open` 目标不会保留重复的 `/tch-hike/agent-course-full/` 前缀，避免公司页面进入无限 loading（`tests/webview-navigation.test.js`、`tests/webview-route-normalization.e2e.js`）。
 - [x] 当前网页查找/替换：`Ctrl+H` 或顶栏按钮打开面板；查找可见文本，替换当前/全部只写回 textarea、文本输入框和 contenteditable，显示总匹配与可替换数量；`tests/webview-find-replace.test.js`、`tests/webview-find-replace.e2e.js`。
+- [x] 结构化角色替换：在「查找」框填角色 `data-id` 可跨不同显示文字找到同一声明角色的全部引用；在「替换为」框粘贴完整角色标签后，全部替换把每处引用整体改成目标角色，页面里不留标签字面量，未涉及的角色不受影响，纯文本替换行为不变，只读文本不被改写；`tests/role-replace-probe.e2e.js`（13 项断言，自建 Electron 宿主，可与已打开的工作台并存）。
 - [ ] 返回书签与右侧扩展面板同时使用时，两侧均可点击，webview 宽度正确收缩且无覆盖。
 
 ## 1.1 工作台状态恢复与默认主题
