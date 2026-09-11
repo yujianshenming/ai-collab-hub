@@ -247,6 +247,93 @@
         || null;
     }
 
+    // --- match highlighting -------------------------------------------------
+    // Uses the CSS Custom Highlight API so the page's own DOM is never modified:
+    // no wrapper elements are inserted, which matters because the editor owns a
+    // schema and rejects foreign nodes.
+    const HIGHLIGHT_NAME = "personal-workbench-find";
+    const HIGHLIGHT_STYLE_ID = "personal-workbench-find-highlight-style";
+
+    function highlightApiAvailable() {
+      try {
+        return typeof Highlight === "function" && Boolean(CSS && CSS.highlights);
+      } catch {
+        return false;
+      }
+    }
+
+    function ensureHighlightStyle() {
+      try {
+        if (document.getElementById(HIGHLIGHT_STYLE_ID)) return;
+        const style = document.createElement("style");
+        style.id = HIGHLIGHT_STYLE_ID;
+        // Orange, to match the workbench's find affordance.
+        style.textContent =
+          `::highlight(${HIGHLIGHT_NAME}){background-color:#FFA33D;color:#1f1300;}` +
+          `::highlight(${HIGHLIGHT_NAME}-current){background-color:#FF7A00;color:#1f1300;}`;
+        (document.head || document.documentElement).appendChild(style);
+      } catch {}
+    }
+
+    /** Ranges covering one match. A role wrapper is box-like; text is inline. */
+    function rangesForMatch(match) {
+      const ranges = [];
+      if (!match) return ranges;
+      try {
+        if (match.kind === "role") {
+          const el = match.element;
+          if (!el || !el.isConnected) return ranges;
+          const range = document.createRange();
+          range.selectNode(el);
+          ranges.push(range);
+          return ranges;
+        }
+        if (match.kind === "text" && match.node?.isConnected) {
+          const range = document.createRange();
+          range.setStart(match.node, match.start);
+          range.setEnd(match.node, match.end);
+          ranges.push(range);
+        }
+      } catch {}
+      return ranges;
+    }
+
+    /**
+     * Paint every match orange, with the active one a deeper orange. Clearing
+     * first stops repeated searches from accumulating stale ranges.
+     */
+    function paintMatches(matches, currentIndex) {
+      if (!highlightApiAvailable()) return false;
+      try {
+        CSS.highlights.delete(HIGHLIGHT_NAME);
+        CSS.highlights.delete(`${HIGHLIGHT_NAME}-current`);
+        if (!matches.length) return true;
+        ensureHighlightStyle();
+        const current = currentIndex >= 0 && currentIndex < matches.length
+          ? rangesForMatch(matches[currentIndex])
+          : [];
+        const rest = [];
+        matches.forEach((match, index) => {
+          if (index === currentIndex) return;
+          for (const range of rangesForMatch(match)) rest.push(range);
+        });
+        // A range must not be in both sets or the paint order becomes ambiguous.
+        if (current.length) CSS.highlights.set(`${HIGHLIGHT_NAME}-current`, new Highlight(...current));
+        if (rest.length) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...rest));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function clearHighlights() {
+      if (!highlightApiAvailable()) return;
+      try {
+        CSS.highlights.delete(HIGHLIGHT_NAME);
+        CSS.highlights.delete(`${HIGHLIGHT_NAME}-current`);
+      } catch {}
+    }
+
     /**
      * Is this text node rendered chrome inside a role node's NodeView rather than
      * document text? Such text is not a searchable match of its own.
@@ -672,11 +759,17 @@
 
     if (action === "clear") {
       delete window[stateKey];
+      clearHighlights();
       return { ok: true, action, query: "", totalMatches: 0, editableMatches: 0, currentIndex: -1 };
     }
-    if (!query) return summary([]);
+    if (!query) {
+      clearHighlights();
+      return summary([]);
+    }
 
     let matches = collectMatches();
+    // Paint first so every path reports the same coloured matches.
+    paintMatches(matches, state.currentIndex);
     if (action === "inspect") return summary(matches);
     if (!matches.length) return summary(matches, { error: "当前页面没有找到匹配文字" });
 
@@ -684,6 +777,7 @@
       state.currentIndex = action === "next"
         ? (state.currentIndex + 1 + matches.length) % matches.length
         : (state.currentIndex - 1 + matches.length) % matches.length;
+      paintMatches(matches, state.currentIndex);
       selectMatch(matches[state.currentIndex]);
       return summary(matches);
     }
@@ -703,6 +797,7 @@
       state.roleFailure = null;
       matches = collectMatches();
       state.currentIndex = matches.length ? Math.min(index, matches.length - 1) : -1;
+      paintMatches(matches, state.currentIndex);
       if (matches[state.currentIndex]) selectMatch(matches[state.currentIndex]);
       const failure = (target?.kind === "role" || target?.isRole) && roleTarget
         ? roleFailureMessage(roleFailure, roleTarget.label)
@@ -745,6 +840,7 @@
       state.roleFailure = null;
       state.currentIndex = -1;
       matches = collectMatches();
+      paintMatches(matches, state.currentIndex);
       const error = replacedCount
         ? ""
         : (roleFailure

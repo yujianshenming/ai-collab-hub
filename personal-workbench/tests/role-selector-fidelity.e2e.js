@@ -189,6 +189,58 @@ app.on('window-all-closed', () => app.quit());
     const plain = await readState();
     record("plain-text replacement still applies", plain.editorText.includes("新词"), plain.editorText);
     record("read-only text is untouched", plain.readonlyText.includes("旧词"), plain.readonlyText);
+
+    // --- highlighting ------------------------------------------------------
+    const highlightCapability = await page.evaluate(() =>
+      typeof Highlight === "function" && Boolean(CSS && CSS.highlights));
+    record("the CSS Custom Highlight API is available", highlightCapability === true);
+
+    // Search for something present in several places and confirm the matches are
+    // registered as orange highlights without any DOM mutation.
+    const beforeHighlight = await page.evaluate(() =>
+      document.querySelectorAll("mark, [data-wb-highlight]").length);
+    await runHelper({ action: "inspect", query: "负责", replacement: "" });
+    await new Promise((r) => setTimeout(r, 200));
+    const highlightState = await page.evaluate(() => {
+      const names = CSS.highlights ? [...CSS.highlights.keys()] : [];
+      const all = CSS.highlights ? CSS.highlights.get("personal-workbench-find") : null;
+      const cur = CSS.highlights ? CSS.highlights.get("personal-workbench-find-current") : null;
+      const styleEl = document.getElementById("personal-workbench-find-highlight-style");
+      return {
+        names,
+        restCount: all && all.size !== undefined ? all.size : (all ? [...all].length : 0),
+        currentCount: cur && cur.size !== undefined ? cur.size : (cur ? [...cur].length : 0),
+        styleText: styleEl ? styleEl.textContent : "",
+        injectedNodes: document.querySelectorAll("mark, [data-wb-highlight]").length
+      };
+    });
+    console.log("  [INFO] highlight state:", JSON.stringify(highlightState));
+    record("matches are registered as orange highlights",
+      highlightState.names.length >= 1, JSON.stringify(highlightState.names));
+    record("the highlight style uses orange",
+      /FFA33D|FF7A00/i.test(highlightState.styleText), highlightState.styleText);
+    record("highlighting injects no elements into the page DOM",
+      highlightState.injectedNodes === beforeHighlight,
+      `before=${beforeHighlight} after=${highlightState.injectedNodes}`);
+
+    // Navigating marks the active match with the deeper colour.
+    await runHelper({ action: "next", query: "负责", replacement: "" });
+    await new Promise((r) => setTimeout(r, 150));
+    const navState = await page.evaluate(() => {
+      const cur = CSS.highlights ? CSS.highlights.get("personal-workbench-find-current") : null;
+      return { currentCount: cur && cur.size !== undefined ? cur.size : (cur ? [...cur].length : 0) };
+    });
+    record("the active match gets its own deeper highlight",
+      navState.currentCount === 1, JSON.stringify(navState));
+
+    // Clearing the panel removes the highlights again.
+    await runHelper({ action: "clear", query: "", replacement: "" });
+    await new Promise((r) => setTimeout(r, 150));
+    const cleared = await page.evaluate(() => {
+      const names = CSS.highlights ? [...CSS.highlights.keys()] : [];
+      return names.filter((n) => n.startsWith("personal-workbench-find"));
+    });
+    record("closing the panel clears the highlights", cleared.length === 0, JSON.stringify(cleared));
   } catch (error) {
     record("selector fidelity probe completed", false, String(error?.stack || error));
   } finally {
