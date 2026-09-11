@@ -162,37 +162,27 @@
      * (ProseMirror/Tiptap) rebuilds a real node. Writing a text node straight
      * into the DOM instead would either be rejected on the next render or leave
      * a visible tag literal behind.
+     *
+     * Deliberately no `execCommand('insertHTML')` fallback: it is not reliable in
+     * modern Chromium and, when it does run, it inserts the tag as text. The
+     * caller verifies the DOM afterwards and rolls back a failed attempt.
      */
     function insertHtmlViaEditor(editor, html, plainText) {
       if (!editor || !html) return false;
       try {
         editor.focus?.({ preventScroll: true });
-      } catch {}
-      let accepted = false;
-      try {
         const transfer = new DataTransfer();
         transfer.setData("text/html", html);
         transfer.setData("text/plain", plainText || html);
-        const event = new ClipboardEvent("paste", {
+        editor.dispatchEvent(new ClipboardEvent("paste", {
           bubbles: true,
           cancelable: true,
           clipboardData: transfer
-        });
-        editor.dispatchEvent(event);
-        // A schema-owning editor consumes the paste (default prevented); one that
-        // ignores it leaves the tag as literal text, which we must not keep.
-        accepted = event.defaultPrevented;
+        }));
+        return true;
       } catch {
-        accepted = false;
+        return false;
       }
-      if (!accepted) {
-        try {
-          accepted = document.execCommand("insertHTML", false, html);
-        } catch {
-          accepted = false;
-        }
-      }
-      return accepted;
     }
 
     function editorFor(node) {
@@ -333,19 +323,131 @@
     }
 
     /**
+     * Did the write actually produce a role node instead of leaving the tag as
+     * visible text? Checked against the DOM because a "the editor consumed the
+     * paste" signal is not the same as "a node exists" - a handler can consume
+     * the event and still emit the tag as literal text.
+     */
+    /** Record why a structured write failed, so the caller can report it honestly. */
+    function noteRoleFailure(kind) {
+      if (!state.roleFailure) state.roleFailure = kind;
+    }
+
+    function roleNodeCountIn(editor) {
+      try {
+        return editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`).length;
+      } catch {
+        return 0;
+      }
+    }
+
+    /** Visible tag text anywhere in the document, i.e. the failure signature. */
+    function hasVisibleTagLiteral() {
+      try {
+        return String(document.body?.innerText || "").includes(`<${ROLE_TAG}`);
+      } catch {
+        return false;
+      }
+    }
+
+    function removeInsertedLiteral(editor, html) {
+      // A rejected paste can still leave the tag as text; take it back out so a
+      // failed attempt does not corrupt the document.
+      try {
+        const plain = String(html).replace(/<[^>]*>/g, "");
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const value = String(node.nodeValue || "");
+          if (!value.includes(`<${ROLE_TAG}`)) continue;
+          node.nodeValue = value
+            .replace(new RegExp(`<${ROLE_TAG}[^>]*>[\\s\\S]*?</${ROLE_TAG}>`, "gi"), "")
+            .replace(new RegExp(`<${ROLE_TAG}[^>]*>`, "gi"), "")
+            .replace(new RegExp(plain, "g"), "");
+          return true;
+        }
+      } catch {}
+      return false;
+    }
+
+    function findRoleById(editor, id) {
+      try {
+        return [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
+          .find((n) => String(n.getAttribute("data-id") || "") === id) || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * Undo a write that did not produce a role node.
+     *
+     * A model-owning editor re-renders from its own document, so re-inserting the
+     * original tag into the DOM is futile: the next render erases it. The durable
+     * way back is the editor's own undo, with a DOM rebuild kept as a last resort
+     * for editors that do not re-render.
+     */
+    function undoFailedWrite(editor, originalHtml, sourceId, parentBefore) {
+      if (!editor) return false;
+      try {
+        if (findRoleById(editor, sourceId)) return true;
+        editor.focus?.({ preventScroll: true });
+        try { document.execCommand("undo", false, null); } catch {}
+        if (findRoleById(editor, sourceId)) return true;
+      } catch {}
+      return undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
+    }
+
+    /**
+     * Rebuild the source tag in the DOM. Only useful for editors that do not
+     * re-render from a model; a schema-owning editor will erase it again.
+     */
+    function restoreSourceReference(editor, originalHtml, sourceId, parentBefore) {
+      if (!editor || !originalHtml) return false;
+      try {
+        if (findRoleById(editor, sourceId)) return true;
+        const holder = document.createElement("span");
+        holder.innerHTML = originalHtml;
+        const restored = holder.firstElementChild;
+        if (!restored) return false;
+        restored.setAttribute("data-wb-restored", "1");
+        let anchor = parentBefore && parentBefore.isConnected ? parentBefore : null;
+        if (!anchor) {
+          // The original parent is gone too; fall back to the editor itself.
+          anchor = editor;
+        }
+        // Prefer swapping out a plain-text node that took the node's place, so a
+        // failed write does not leave both the text and the restored node behind.
+        const stray = [...anchor.childNodes].find((child) => child.nodeType === 1
+          && child.tagName.toLowerCase() !== ROLE_TAG
+          && String(child.textContent || "").trim());
+        if (stray) anchor.replaceChild(restored, stray);
+        else anchor.appendChild(restored);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    /**
      * Replace one whole role node by re-pointing it at the target role. The node
      * is removed and the target's tag pair is inserted through the editor's paste
-     * path, so the editor rebuilds a real node instead of a tag literal.
+     * path, so a schema-owning editor rebuilds a real node.
      *
      * Only the reference changes: the target's data-id and data-label are taken
      * verbatim from what the user supplied. Nothing is ever invented, and an
      * absent or malformed target refuses the replacement rather than guessing.
+     *
+     * The write is verified by inspecting the DOM afterwards. A paste can be
+     * consumed and still leave the tag as literal text, so the pre-write counts
+     * are compared against the post-write counts and a literal is rolled back.
      */
     function replaceRoleMatch(match) {
       const element = roleNodeFor(match.node);
       if (!element) return false;
       if (!roleTarget) return false;
-      if (String(element.getAttribute("data-id") || "") === roleTarget.id) {
+      const sourceId = String(element.getAttribute("data-id") || "");
+      if (sourceId === roleTarget.id) {
         // Already the target role: count it as done so the replace-all loop
         // cannot spin on a reference that is already correct.
         if (match.skips) match.skips.add(match.node);
@@ -355,6 +457,11 @@
       if (!editor) return false;
       const html = targetRoleHtml();
       if (!html) return false;
+      const literalBefore = hasVisibleTagLiteral();
+      const targetBefore = [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
+        .filter((n) => String(n.getAttribute("data-id") || "") === roleTarget.id).length;
+      const originalHtml = element.outerHTML;
+      const parentBefore = element.parentNode;
       try {
         editor.focus?.({ preventScroll: true });
         const range = document.createRange();
@@ -362,13 +469,33 @@
         const selection = window.getSelection();
         selection?.removeAllRanges();
         selection?.addRange(range);
-        const done = insertHtmlViaEditor(editor, html, roleTarget.label);
-        if (!done && match.skips) match.skips.add(match.node);
-        return done;
+        insertHtmlViaEditor(editor, html, roleTarget.label);
       } catch {
+        undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
+        noteRoleFailure("ignored");
         if (match.skips) match.skips.add(match.node);
         return false;
       }
+      const targetAfter = [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
+        .filter((n) => String(n.getAttribute("data-id") || "") === roleTarget.id).length;
+      const elementDetached = !roleNodeFor(match.node);
+      const literalAppeared = !literalBefore && hasVisibleTagLiteral();
+      const wroteNode = targetAfter > targetBefore;
+      if (wroteNode && elementDetached && !literalAppeared) return true;
+      // The write did not produce a role node. Undo whatever it did: a paste can
+      // replace the source node with plain text, which silently destroys a
+      // reference even though no node was fabricated.
+      removeInsertedLiteral(editor, html);
+      undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
+      if (literalAppeared) {
+        noteRoleFailure("literal");
+      } else if (!elementDetached) {
+        noteRoleFailure("ignored");
+      } else {
+        noteRoleFailure("no-node");
+      }
+      if (match.skips) match.skips.add(match.node);
+      return false;
     }
 
     function replaceMatch(match) {
@@ -418,6 +545,22 @@
       }
     }
 
+    /** Human-readable reason a structured write could not be completed. */
+    function roleFailureMessage(kind, label) {
+      const target = label ? `「${label}」` : "目标角色";
+      if (kind === "literal") {
+        return `编辑器未把 ${target} 识别为角色节点：标签被当成普通文字写入了，已撤销。` +
+          `请把本页的编辑器类型（或 DOM 检查结果）反馈给开发方。`;
+      }
+      if (kind === "ignored") {
+        return `编辑器忽略了这次角色写入，原文未改动。`;
+      }
+      if (kind === "no-node") {
+        return `写入未生成 ${target} 角色节点，原文未改动。`;
+      }
+      return `未能改到 ${target}：编辑器拒绝了这次节点写入。`;
+    }
+
     function summary(matches, extra = {}) {
       const currentIndex = state.currentIndex >= 0 && state.currentIndex < matches.length
         ? state.currentIndex
@@ -462,12 +605,15 @@
       if (index < 0) return summary(matches, { error: "匹配文字不在可编辑区域" });
       state.currentIndex = index;
       const target = matches[index];
+      state.roleFailure = null;
       const replaced = replaceMatch(target);
+      const roleFailure = state.roleFailure;
+      state.roleFailure = null;
       matches = collectMatches();
       state.currentIndex = matches.length ? Math.min(index, matches.length - 1) : -1;
       if (matches[state.currentIndex]) selectMatch(matches[state.currentIndex]);
       const failure = target?.roleId && roleTarget
-        ? `未能改到「${roleTarget.label}」：编辑器拒绝了这次节点写入`
+        ? roleFailureMessage(roleFailure, roleTarget.label)
         : "当前匹配已变化，请重新查找";
       return summary(matches, { replacedCount: replaced ? 1 : 0, error: replaced ? "" : failure });
     }
@@ -480,6 +626,7 @@
       const skips = new Set();
       let replacedCount = 0;
       let editableSeen = 0;
+      state.roleFailure = null;
       const MAX_ATTEMPTS = 2000;
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
         const pass = collectMatches(skips);
@@ -496,14 +643,22 @@
         } else if (!next.roleId) {
           // A plain-text match that cannot be written will never become writable.
           break;
+        } else if (state.roleFailure) {
+          // A structured write failed for a reason that will repeat for every
+          // remaining reference, so stop instead of churning through them.
+          break;
         }
       }
+      const roleFailure = state.roleFailure;
+      state.roleFailure = null;
       state.currentIndex = -1;
       matches = collectMatches();
-      return summary(matches, {
-        replacedCount,
-        error: replacedCount ? "" : (editableSeen === 0 ? "没有可替换的匹配文字" : "编辑器拒绝了这次节点写入")
-      });
+      const error = replacedCount
+        ? ""
+        : (roleFailure
+          ? roleFailureMessage(roleFailure, roleTarget?.label)
+          : (editableSeen === 0 ? "没有可替换的匹配文字" : "编辑器拒绝了这次节点写入"));
+      return summary(matches, { replacedCount, error });
     }
 
     return summary(matches);

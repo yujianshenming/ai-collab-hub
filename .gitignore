@@ -14,6 +14,7 @@ venv/
 # 本地测试运行日志与临时诊断脚本（个人环境产物，不入库）
 personal-workbench/temp-*.log
 role-node-probe.js
+role-editor-probe.js
 
 # 自动安装的 skill 副本（生成物，非项目源码）。由 agent 工具写入仓库根目录，
 # 会造成 ruff 误报与提交污染；已在 pyproject.toml 的 ruff.exclude 中一并跳过。
