@@ -349,6 +349,10 @@
           start: 0,
           end: 0,
           editable: true,
+          isRole: true,
+          // The live host renders the NodeView without data-id, so an empty id is
+          // normal; role membership is carried by `kind`/`isRole`, never by the id
+          // being non-empty.
           roleId: identity.id,
           roleLabel: identity.label,
           roleText: identity.text
@@ -589,7 +593,7 @@
     function replaceMatch(match) {
       try {
         if (!match?.editable) return false;
-        if (match.roleId) return replaceRoleMatch(match);
+        if (match.kind === "role" || match.isRole) return replaceRoleMatch(match);
         if (match.kind === "control") {
           const current = String(match.element.value || "");
           if (current.slice(match.start, match.end) !== query) return false;
@@ -659,7 +663,7 @@
         query,
         totalMatches: matches.length,
         editableMatches: matches.filter((match) => match.editable).length,
-        roleMatches: matches.filter((match) => match.roleId).length,
+        roleMatches: matches.filter((match) => match.kind === "role" || match.isRole).length,
         roleTarget: roleTarget ? { id: roleTarget.id, label: roleTarget.label } : null,
         currentIndex,
         ...extra
@@ -700,7 +704,7 @@
       matches = collectMatches();
       state.currentIndex = matches.length ? Math.min(index, matches.length - 1) : -1;
       if (matches[state.currentIndex]) selectMatch(matches[state.currentIndex]);
-      const failure = target?.roleId && roleTarget
+      const failure = (target?.kind === "role" || target?.isRole) && roleTarget
         ? roleFailureMessage(roleFailure, roleTarget.label)
         : "当前匹配已变化，请重新查找";
       return summary(matches, { replacedCount: replaced ? 1 : 0, error: replaced ? "" : failure });
@@ -728,7 +732,7 @@
         next.skips = skips;
         if (replaceMatch(next)) {
           replacedCount += 1;
-        } else if (!next.roleId) {
+        } else if (next.kind !== "role" && !next.isRole) {
           // A plain-text match that cannot be written will never become writable.
           break;
         } else if (state.roleFailure) {
