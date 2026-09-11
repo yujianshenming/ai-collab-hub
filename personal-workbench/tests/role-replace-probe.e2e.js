@@ -24,11 +24,13 @@ function record(name, ok, detail = "") {
   console.log(`  [${ok ? "PASS" : "FAIL"}] ${name}${detail ? ` - ${detail}` : ""}`);
 }
 
-// The fixture mimics ProseMirror's contract, not its internals: it owns a
-// document model, consumes role pastes through its own parser, and re-renders
-// from the model, so a raw DOM write does not survive the next render.
+// The fixture mirrors the live host's structure, verified against the Polymas
+// teacher platform: a role is a ProseMirror NodeView atom, so the DOM is a
+// wrapper element (data-type="role", data-id/data-label, data-node-view-wrapper,
+// contenteditable="false") whose rendered text sits in an inner span. The
+// document node holds no text of its own.
 const FIXTURE = `<!doctype html><html><head><meta charset="utf-8"><title>role fixture</title></head><body>
-<div id="editor" contenteditable="true"><p>甲<blue data-type="role" data-id="r-chen" data-label="陈教授">陈教授</blue>负责本阶段。</p><p>乙<blue data-type="role" data-id="r-chen" data-label="陈教授">他</blue>继续跟进。</p><p>丙<blue data-type="role" data-id="r-li" data-label="李教授">李教授</blue>复核。</p><p>纯文本旧词。</p></div>
+<div id="editor" contenteditable="true"><p>甲<span data-type="role" data-id="r-chen" data-label="陈教授" data-node-view-wrapper contenteditable="false"><span>陈教授</span></span>负责本阶段。</p><p>乙<span data-type="role" data-id="r-chen" data-label="教授" data-node-view-wrapper contenteditable="false"><span>教授</span></span>继续跟进。</p><p>丙<span data-type="role" data-id="r-li" data-label="李教授" data-node-view-wrapper contenteditable="false"><span>李教授</span></span>复核。</p><p>纯文本旧词。</p></div>
 <div id="readonly">只读旧词</div>
 <script>
 window.__pasteLog = [];
@@ -41,8 +43,7 @@ new MutationObserver(function (records) {
   if (rendering || window.__inPaste) return;
   // A real schema-driven editor commits characterData edits into its document,
   // so plain-text writes are durable while raw structural splices are not.
-  var sawCharacterData = records.some(function (r) { return r.type === 'characterData'; });
-  if (sawCharacterData) {
+  if (records.some(function (r) { return r.type === 'characterData'; })) {
     window.__model = editor.innerHTML;
     return;
   }
@@ -59,16 +60,21 @@ editor.addEventListener('paste', function (event) {
   var text = event.clipboardData ? (event.clipboardData.getData('text/plain') || '') : '';
   window.__pasteLog.push({ html: html, text: text });
   var m = /<blue\\s+[^>]*data-id="([^"]+)"[^>]*data-label="([^"]*)"[^>]*>([\\s\\S]*?)<\\/blue>/i.exec(html);
-  if (!m) return;
+  if (!m) return;                       // not a role paste: leave it to the default
   event.preventDefault();
+  var roleHtml = '<span data-type="role" data-id="' + m[1] + '" data-label="' + m[2] +
+    '" data-node-view-wrapper contenteditable="false"><span>' + m[3] + '</span></span>';
+  // The editor rebuilds its own node in place of the selected one.
+  window.__inPaste = true;
   var sel = window.getSelection();
   var anchor = sel && sel.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : null;
   var el = anchor && anchor.nodeType === 1 ? anchor : (anchor ? anchor.parentElement : null);
-  var existing = el && el.closest ? el.closest('blue[data-type="role"]') : null;
-  var tag = '<blue data-type="role" data-id="' + m[1] + '" data-label="' + m[2] + '">' + m[3] + '</blue>';
-  window.__inPaste = true;
-  if (existing) existing.outerHTML = tag;
-  else document.execCommand('insertHTML', false, tag);
+  var existing = el && el.closest ? el.closest('[data-type="role"]') : null;
+  var holder = document.createElement('div');
+  holder.innerHTML = roleHtml;
+  var node = holder.firstElementChild;
+  if (existing && existing.parentNode) existing.parentNode.replaceChild(node, existing);
+  else if (sel && sel.rangeCount) { var r = sel.getRangeAt(0); r.deleteContents(); r.insertNode(node); }
   window.__inPaste = false;
   window.__model = editor.innerHTML;
   renderFromModel();
@@ -126,10 +132,10 @@ app.on('window-all-closed', () => app.quit());
     };
 
     const readState = () => page.evaluate(() => ({
-      nodes: [...document.querySelectorAll('blue[data-type="role"]')].map((n) => ({
+      nodes: [...document.querySelectorAll('[data-type="role"]')].map((n) => ({
         id: n.getAttribute("data-id"),
         label: n.getAttribute("data-label"),
-        text: n.textContent
+        text: (n.textContent || "").trim()
       })),
       literals: document.body.innerText.indexOf("<blue") !== -1,
       rawWrites: window.__rawWrites,
@@ -148,6 +154,12 @@ app.on('window-all-closed', () => app.quit());
     record("role query matches by data-id across differing display text",
       inspect.totalMatches === 2 && inspect.roleMatches === 2,
       `total=${inspect.totalMatches} role=${inspect.roleMatches}`);
+
+    // A node whose rendered text differs from its data-label is still found by
+    // its on-screen label, which is what the user actually types.
+    const inspectByLabel = await runHelper({ action: "inspect", query: "教授", replacement: "" });
+    record("role query also matches by the rendered label",
+      inspectByLabel.roleMatches === 1, `role=${inspectByLabel.roleMatches}`);
 
     // --- 2. replace-all re-points every reference -------------------------
     const target = '<blue data-type="role" data-id="r-wang" data-label="王教授">王教授</blue>';

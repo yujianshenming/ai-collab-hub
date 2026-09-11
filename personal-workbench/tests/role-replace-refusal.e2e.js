@@ -20,10 +20,12 @@ function record(name, ok, detail = "") {
   console.log(`  [${ok ? "PASS" : "FAIL"}] ${name}${detail ? ` - ${detail}` : ""}`);
 }
 
-// This editor consumes the paste but has no role node in its schema, so it emits
-// the tag as literal text - exactly the real-platform behaviour observed.
+// This editor consumes the paste but has no role node in its schema, so the tag
+// survives as literal text - the real-platform failure mode observed before the
+// NodeView structure was understood. The role markup mirrors the live host.
 const FIXTURE = `<!doctype html><html><head><meta charset="utf-8"><title>non-rebuilding editor</title></head><body>
-<div id="editor" contenteditable="true"><p>甲<blue data-type="role" data-id="r-chen" data-label="陈教授">陈教授</blue>负责本阶段。</p><p>丙<blue data-type="role" data-id="r-li" data-label="李教授">李教授</blue>复核。</p></div>
+<div id="editor" contenteditable="true"><p>甲<span data-type="role" data-id="r-chen" data-label="陈教授" data-node-view-wrapper contenteditable="false"><span>陈教授</span></span>负责本阶段。</p><p>丙<span data-type="role" data-id="r-li" data-label="李教授" data-node-view-wrapper contenteditable="false"><span>李教授</span></span>复核。</p></div>
+<div id="readonly">只读旧词</div>
 <script>
 var editor = document.getElementById('editor');
 window.__model = editor.innerHTML;
@@ -45,12 +47,13 @@ editor.addEventListener('paste', function (event) {
   var text = event.clipboardData ? (event.clipboardData.getData('text/plain') || '') : '';
   if (html.indexOf('<blue') === -1) return;
   event.preventDefault();
-  // No role node exists in this schema, so the tag survives as literal text.
+  // No role node exists in this schema, so the tag survives as literal text and
+  // the selected node is replaced by that text.
   var sel = window.getSelection();
   if (sel && sel.rangeCount) {
     var range = sel.getRangeAt(0);
     range.deleteContents();
-    range.insertNode(document.createTextNode(text));
+    range.insertNode(document.createTextNode(html));
   }
   window.__model = editor.innerHTML;
   renderFromModel();
@@ -104,7 +107,7 @@ app.on('window-all-closed', () => app.quit());
       return page.evaluate((script) => eval(script), built);
     };
     const readState = () => page.evaluate(() => ({
-      nodes: [...document.querySelectorAll('blue[data-type="role"]')].map((n) => n.getAttribute("data-id")),
+      nodes: [...document.querySelectorAll('[data-type="role"]')].map((n) => n.getAttribute("data-id")),
       literals: document.body.innerText.indexOf("<blue") !== -1,
       editorText: document.getElementById("editor").innerText
     }));

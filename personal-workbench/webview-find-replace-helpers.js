@@ -124,20 +124,60 @@
       return element.getClientRects().length > 0;
     }
 
-    /** The nearest structured inline role node wrapping this text node, if any. */
-    function roleNodeFor(node) {
-      const element = node?.parentElement?.closest?.(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`);
-      return element && element.isConnected ? element : null;
+    /**
+     * Role nodes rendered by the host.
+     *
+     * Verified against the live Polymas teacher platform: a role is a
+     * ProseMirror `roleBlock` inline atom (attrs type/label/id, parseDOM tag
+     * `blue`) drawn by a NodeView, so the DOM is a wrapper element that is NOT
+     * a `<blue>` tag and whose rendered text comes from the label attribute -
+     * there is no text node inside the document's node to walk.
+     *
+     * Detection therefore matches the serialised marker first, then the class
+     * the host's NodeView uses.
+     */
+    function roleElements() {
+      try {
+        return [...document.querySelectorAll('[data-type="role"], .blue-block')]
+          .filter((el) => el.isConnected);
+      } catch {
+        return [];
+      }
     }
 
-    /** Role identity of the node wrapping this text node, or null for plain text. */
-    function roleOf(node) {
-      const element = roleNodeFor(node);
+    /** The host wrapper element for a role element (the atom's outer DOM node). */
+    function roleWrapper(element) {
       if (!element) return null;
-      const id = String(element.getAttribute("data-id") || "").trim();
-      const label = String(element.getAttribute("data-label") || "").trim();
-      if (!id || !label) return null;
-      return { id, label, text: String(element.textContent || ""), element };
+      try {
+        return element.closest('[data-node-view-wrapper], [data-type="role"]') || element;
+      } catch {
+        return element;
+      }
+    }
+
+    function roleLabelOf(element) {
+      const wrapper = roleWrapper(element);
+      if (!wrapper) return "";
+      const attr = wrapper.getAttribute?.("data-label");
+      if (attr) return String(attr).trim();
+      const text = String(wrapper.textContent || "").trim();
+      if (text) return text;
+      const inner = wrapper.querySelector?.("span");
+      return inner ? String(inner.textContent || "").trim() : "";
+    }
+
+    /**
+     * Identity of a role element. The live host renders the NodeView without a
+     * data-id on the wrapper, so when the attribute is absent the label is used
+     * as the query key instead; identity is never invented.
+     */
+    function roleIdentityOf(element) {
+      const wrapper = roleWrapper(element);
+      if (!wrapper) return null;
+      const id = String(wrapper.getAttribute?.("data-id") || "").trim();
+      const label = roleLabelOf(wrapper);
+      if (!label && !id) return null;
+      return { id, label, text: label, element: wrapper };
     }
 
     function escapeHtmlText(value) {
@@ -186,7 +226,21 @@
     }
 
     function editorFor(node) {
-      return node?.parentElement?.closest?.("[contenteditable]") || null;
+      return node?.parentElement?.closest?.("[contenteditable]")
+        || node?.closest?.("[contenteditable]")
+        || null;
+    }
+
+    /**
+     * Is this text node rendered chrome inside a role node's NodeView rather than
+     * document text? Such text is not a searchable match of its own.
+     */
+    function insideRoleNode(node) {
+      try {
+        return Boolean(node?.parentElement?.closest?.('[data-type="role"], .blue-block, [data-node-view-wrapper]'));
+      } catch {
+        return false;
+      }
     }
 
     function searchableControl(element) {
@@ -255,30 +309,54 @@
         }
       });
 
+      // Role nodes are collected separately: on the live host they are NodeView
+      // atoms whose document node holds no text, so a text walker never sees
+      // them. Their rendered label lives on the wrapper element instead.
+      const roleSkip = new Set();
+      roleElements().forEach((element) => {
+        const wrapper = roleWrapper(element);
+        if (!wrapper || skipSet?.has(wrapper) || roleSkip.has(wrapper)) return;
+        roleSkip.add(wrapper);
+        // The wrapper itself is contenteditable="false" (it is a NodeView), so
+        // membership of an editor is decided by the enclosing contenteditable.
+        if (!editorFor(wrapper)) return;
+        const identity = roleIdentityOf(wrapper);
+        if (!identity) return;
+        // Identity first: a role id finds every reference to that role even when
+        // the display label differs, and the label finds it by what is on screen.
+        const hit = (identity.id && identity.id === query) || identity.label === query;
+        if (!hit) return;
+        matches.push({
+          kind: "role",
+          element: wrapper,
+          node: wrapper,
+          start: 0,
+          end: 0,
+          editable: true,
+          roleId: identity.id,
+          roleLabel: identity.label,
+          roleText: identity.text
+        });
+      });
+
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
         if (!visibleTextNode(node)) continue;
         if (skipSet?.has(node)) continue;
         const text = String(node.nodeValue || "");
-        const role = roleOf(node);
-        // A role node carries its identity in data-id, so a role query matches
-        // every reference to that role even when each one is displayed with a
-        // different label ("陈教授" / "他" / "该角色").
-        const roleHit = role && role.id === query;
-        const nodePositions = roleHit && !text.includes(query)
-          ? [{ start: 0, end: text.length }]
-          : positions(text);
-        for (const position of nodePositions) {
+        // Text inside a role NodeView is rendered chrome, not a searchable match.
+        if (insideRoleNode(node)) continue;
+        for (const position of positions(text)) {
           matches.push({
             kind: "text",
             node,
             start: position.start,
             end: position.end,
             editable: editableTextNode(node),
-            roleId: role ? role.id : "",
-            roleLabel: role ? role.label : "",
-            roleText: role ? role.text : ""
+            roleId: "",
+            roleLabel: "",
+            roleText: ""
           });
         }
       }
@@ -372,7 +450,7 @@
 
     function findRoleById(editor, id) {
       try {
-        return [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
+        return [...editor.querySelectorAll('[data-type="role"], .blue-block')]
           .find((n) => String(n.getAttribute("data-id") || "") === id) || null;
       } catch {
         return null;
@@ -382,47 +460,15 @@
     /**
      * Undo a write that did not produce a role node.
      *
-     * A model-owning editor re-renders from its own document, so re-inserting the
-     * original tag into the DOM is futile: the next render erases it. The durable
-     * way back is the editor's own undo, with a DOM rebuild kept as a last resort
-     * for editors that do not re-render.
+     * A model-owning editor re-renders from its own document, so rebuilding the
+     * tag in the DOM is futile - the next render erases it. The editor's own undo
+     * is the only durable way back, and it is verified to work on the live host.
      */
-    function undoFailedWrite(editor, originalHtml, sourceId, parentBefore) {
+    function undoFailedWrite(editor) {
       if (!editor) return false;
       try {
-        if (findRoleById(editor, sourceId)) return true;
         editor.focus?.({ preventScroll: true });
-        try { document.execCommand("undo", false, null); } catch {}
-        if (findRoleById(editor, sourceId)) return true;
-      } catch {}
-      return undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
-    }
-
-    /**
-     * Rebuild the source tag in the DOM. Only useful for editors that do not
-     * re-render from a model; a schema-owning editor will erase it again.
-     */
-    function restoreSourceReference(editor, originalHtml, sourceId, parentBefore) {
-      if (!editor || !originalHtml) return false;
-      try {
-        if (findRoleById(editor, sourceId)) return true;
-        const holder = document.createElement("span");
-        holder.innerHTML = originalHtml;
-        const restored = holder.firstElementChild;
-        if (!restored) return false;
-        restored.setAttribute("data-wb-restored", "1");
-        let anchor = parentBefore && parentBefore.isConnected ? parentBefore : null;
-        if (!anchor) {
-          // The original parent is gone too; fall back to the editor itself.
-          anchor = editor;
-        }
-        // Prefer swapping out a plain-text node that took the node's place, so a
-        // failed write does not leave both the text and the restored node behind.
-        const stray = [...anchor.childNodes].find((child) => child.nodeType === 1
-          && child.tagName.toLowerCase() !== ROLE_TAG
-          && String(child.textContent || "").trim());
-        if (stray) anchor.replaceChild(restored, stray);
-        else anchor.appendChild(restored);
+        document.execCommand("undo", false, null);
         return true;
       } catch {
         return false;
@@ -430,71 +476,97 @@
     }
 
     /**
-     * Replace one whole role node by re-pointing it at the target role. The node
-     * is removed and the target's tag pair is inserted through the editor's paste
-     * path, so a schema-owning editor rebuilds a real node.
+     * Role elements currently in the document, keyed for the verification below.
+     */
+    function roleSnapshot() {
+      const ids = [];
+      const labels = [];
+      try {
+        for (const el of roleElements()) {
+          const id = String(el.getAttribute?.("data-id") || "").trim();
+          if (id) ids.push(id);
+          const label = roleLabelOf(el);
+          if (label) labels.push(label);
+        }
+      } catch {}
+      return { ids, labels };
+    }
+
+    function countOf(list, value) {
+      let n = 0;
+      for (const item of list) if (item === value) n += 1;
+      return n;
+    }
+
+    /**
+     * Re-point one whole role node at the target role.
      *
-     * Only the reference changes: the target's data-id and data-label are taken
-     * verbatim from what the user supplied. Nothing is ever invented, and an
-     * absent or malformed target refuses the replacement rather than guessing.
+     * Verified against the live host: the node is a NodeView atom wrapper, so the
+     * ENTIRE wrapper must be selected before pasting. Selecting only a text node
+     * leaves the replacement landing inside the atom and shatters it into plain
+     * text - that was the original defect.
      *
-     * The write is verified by inspecting the DOM afterwards. A paste can be
-     * consumed and still leave the tag as literal text, so the pre-write counts
-     * are compared against the post-write counts and a literal is rolled back.
+     * Only the reference changes: data-id and data-label come verbatim from the
+     * tag the user pasted. Nothing is invented, and a malformed or same-role
+     * target refuses rather than guessing.
+     *
+     * Success is decided from the DOM afterwards; a paste can be consumed and
+     * still leave the tag as text, so a failed attempt is undone.
      */
     function replaceRoleMatch(match) {
-      const element = roleNodeFor(match.node);
-      if (!element) return false;
+      const element = match.element || roleWrapper(match.node);
+      if (!element || !element.isConnected) return false;
       if (!roleTarget) return false;
-      const sourceId = String(element.getAttribute("data-id") || "");
-      if (sourceId === roleTarget.id) {
-        // Already the target role: count it as done so the replace-all loop
-        // cannot spin on a reference that is already correct.
-        if (match.skips) match.skips.add(match.node);
+      const identity = roleIdentityOf(element);
+      const sourceLabel = identity ? identity.label : "";
+      const sourceId = identity ? identity.id : "";
+      // Already the target: count it done so replace-all cannot spin on it.
+      const sameRole = (roleTarget.id && sourceId && sourceId === roleTarget.id)
+        || (sourceLabel && sourceLabel === roleTarget.label);
+      if (sameRole) {
+        if (match.skips) match.skips.add(element);
         return false;
       }
-      const editor = editorFor(match.node);
+      const editor = editorFor(element);
       if (!editor) return false;
       const html = targetRoleHtml();
       if (!html) return false;
+
       const literalBefore = hasVisibleTagLiteral();
-      const targetBefore = [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
-        .filter((n) => String(n.getAttribute("data-id") || "") === roleTarget.id).length;
-      const originalHtml = element.outerHTML;
-      const parentBefore = element.parentNode;
+      const before = roleSnapshot();
       try {
         editor.focus?.({ preventScroll: true });
         const range = document.createRange();
+        // The whole atom wrapper, not a text node inside it.
         range.selectNode(element);
         const selection = window.getSelection();
         selection?.removeAllRanges();
         selection?.addRange(range);
         insertHtmlViaEditor(editor, html, roleTarget.label);
       } catch {
-        undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
         noteRoleFailure("ignored");
-        if (match.skips) match.skips.add(match.node);
+        if (match.skips) match.skips.add(element);
         return false;
       }
-      const targetAfter = [...editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`)]
-        .filter((n) => String(n.getAttribute("data-id") || "") === roleTarget.id).length;
-      const elementDetached = !roleNodeFor(match.node);
+
+      const after = roleSnapshot();
+      const labelAppeared = countOf(after.labels, roleTarget.label) > countOf(before.labels, roleTarget.label);
+      const sourceGone = sourceLabel ? countOf(after.labels, sourceLabel) < countOf(before.labels, sourceLabel) : true;
       const literalAppeared = !literalBefore && hasVisibleTagLiteral();
-      const wroteNode = targetAfter > targetBefore;
-      if (wroteNode && elementDetached && !literalAppeared) return true;
-      // The write did not produce a role node. Undo whatever it did: a paste can
-      // replace the source node with plain text, which silently destroys a
-      // reference even though no node was fabricated.
+      if (labelAppeared && sourceGone && !literalAppeared) return true;
+
+      // Failed: a paste can still have replaced the node with plain text, which
+      // silently destroys a reference. Take it back out and undo.
       removeInsertedLiteral(editor, html);
-      undoFailedWrite(editor, originalHtml, sourceId, parentBefore);
+      undoFailedWrite(editor);
       if (literalAppeared) {
         noteRoleFailure("literal");
-      } else if (!elementDetached) {
+      } else if (element.isConnected) {
         noteRoleFailure("ignored");
       } else {
         noteRoleFailure("no-node");
       }
-      if (match.skips) match.skips.add(match.node);
+      if (match.skips) match.skips.add(element);
       return false;
     }
 
