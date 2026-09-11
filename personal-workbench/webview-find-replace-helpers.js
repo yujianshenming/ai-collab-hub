@@ -247,6 +247,104 @@
         || null;
     }
 
+    /** The schema node type that carries roles, if the editor exposes one. */
+    function roleNodeTypeOf(view) {
+      try {
+        return view.state.schema.nodes.roleBlock
+          || Object.values(view.state.schema.nodes).find((t) => /role/i.test(t.name))
+          || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * The editor's own EditorView, if reachable. Tiptap exposes it on the editor
+     * element as `editor.view`; raw ProseMirror keeps it on the view descriptor.
+     */
+    function editorViewFor(element) {
+      const candidates = [];
+      let el = element;
+      for (let depth = 0; el && depth < 4; depth += 1) {
+        if (el.editor?.view?.state?.doc) candidates.push(el.editor.view);
+        if (el.editorView?.state?.doc) candidates.push(el.editorView);
+        if (el.pmViewDesc?.view?.state?.doc) candidates.push(el.pmViewDesc.view);
+        el = el.parentElement;
+      }
+      return candidates.find((v) => roleNodeTypeOf(v)) || null;
+    }
+
+    /**
+     * Document position of a role node, found through the editor's own document by
+     * identity. DOM position arithmetic is unreliable for inline atoms whose
+     * rendered node is the atom itself.
+     */
+    function rolePosInDoc(view, wrapper) {
+      if (!view || !wrapper) return -1;
+      try {
+        let hit = -1;
+        view.state.doc.descendants((node, pos) => {
+          if (hit >= 0) return false;
+          if (node.type?.name !== roleNodeTypeOf(view)?.name) return true;
+          let dom = null;
+          try { dom = view.nodeDOM(pos); } catch {}
+          const element = dom && dom.nodeType === 1 ? dom : (dom?.parentElement || null);
+          if (element && (element === wrapper || element.contains(wrapper) || wrapper.contains(element))) {
+            hit = pos;
+            return false;
+          }
+          return true;
+        });
+        return hit;
+      } catch {
+        return -1;
+      }
+    }
+
+    /** Attribute name a schema node type uses for a given semantic field. */
+    function roleAttrName(nodeType, wanted) {
+      try {
+        const keys = Object.keys(nodeType.spec?.attrs || {});
+        const exact = keys.find((k) => k.toLowerCase() === wanted);
+        if (exact) return exact;
+        return keys.find((k) => k.toLowerCase().includes(wanted)) || wanted;
+      } catch {
+        return wanted;
+      }
+    }
+
+    /**
+     * Attributes for the target role. The document is the only authority: a role
+     * the user pasted may omit an id, but the same role already present in the
+     * document carries one. A role absent from the document is refused rather
+     * than guessed at, and no id is ever invented.
+     */
+    function resolveTargetRole(view) {
+      const nodeType = roleNodeTypeOf(view);
+      if (!nodeType || !roleTarget) return null;
+      const idKey = roleAttrName(nodeType, "id");
+      const labelKey = roleAttrName(nodeType, "label");
+      const typeKey = roleAttrName(nodeType, "type");
+      let sample = null;
+      try {
+        view.state.doc.descendants((node) => {
+          if (sample) return false;
+          if (node.type.name !== nodeType.name) return true;
+          if (String(node.attrs?.[labelKey] || "").trim() === roleTarget.label) {
+            sample = { ...node.attrs };
+            return false;
+          }
+          return true;
+        });
+      } catch {}
+      if (!sample) return null;
+      const attrs = { ...sample, [labelKey]: roleTarget.label };
+      if (typeKey && !attrs[typeKey]) attrs[typeKey] = "role";
+      // Kept only when the document's own sample has no id to offer.
+      if (!String(sample[idKey] || "").trim() && roleTarget.id) attrs[idKey] = roleTarget.id;
+      return { nodeType, attrs };
+    }
+
     // --- match highlighting -------------------------------------------------
     // Uses the CSS Custom Highlight API so the page's own DOM is never modified:
     // no wrapper elements are inserted, which matters because the editor owns a
@@ -299,8 +397,8 @@
     }
 
     /**
-     * Paint every match orange, with the active one a deeper orange. Clearing
-     * first stops repeated searches from accumulating stale ranges.
+     * Mark ONLY the active match, so the panel shows where the user currently is
+     * rather than colouring the whole document. Called with no index to clear.
      */
     function paintMatches(matches, currentIndex) {
       if (!highlightApiAvailable()) return false;
@@ -308,18 +406,10 @@
         CSS.highlights.delete(HIGHLIGHT_NAME);
         CSS.highlights.delete(`${HIGHLIGHT_NAME}-current`);
         if (!matches.length) return true;
+        const ranges = rangesForMatch(matches[currentIndex]);
+        if (!ranges.length) return true;
         ensureHighlightStyle();
-        const current = currentIndex >= 0 && currentIndex < matches.length
-          ? rangesForMatch(matches[currentIndex])
-          : [];
-        const rest = [];
-        matches.forEach((match, index) => {
-          if (index === currentIndex) return;
-          for (const range of rangesForMatch(match)) rest.push(range);
-        });
-        // A range must not be in both sets or the paint order becomes ambiguous.
-        if (current.length) CSS.highlights.set(`${HIGHLIGHT_NAME}-current`, new Highlight(...current));
-        if (rest.length) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...rest));
+        CSS.highlights.set(`${HIGHLIGHT_NAME}-current`, new Highlight(...ranges));
         return true;
       } catch {
         return false;
@@ -620,6 +710,25 @@
      * Success is decided from the DOM afterwards; a paste can be consumed and
      * still leave the tag as text, so a failed attempt is undone.
      */
+    /**
+     * Re-point one whole role node at the target role.
+     *
+     * Two write paths, in order of reliability against the live host:
+     *
+     *  1. The editor's own transaction. This is exact - it names the node by
+     *     position and instantiates the target through the schema - and it is the
+     *     only path that can be verified before it is applied.
+     *  2. A paste of a complete role tag. Confirmed on the live host to rebuild a
+     *     node when a user pastes the tag directly, so it is kept as a fallback,
+     *     but it depends on the editor's paste plumbing and on the selection
+     *     being read the way a real paste would.
+     *
+     * Only the reference changes. The target's id comes from the document's own
+     * role of that name whenever it has one; nothing is invented, and a role the
+     * document does not know is refused rather than guessed at.
+     *
+     * Success is decided from the DOM afterwards, and a failed attempt is undone.
+     */
     function replaceRoleMatch(match) {
       const element = match.element || roleWrapper(match.node);
       if (!element || !element.isConnected) return false;
@@ -641,19 +750,50 @@
 
       const literalBefore = hasVisibleTagLiteral();
       const before = roleSnapshot();
-      try {
-        editor.focus?.({ preventScroll: true });
-        const range = document.createRange();
-        // The whole atom wrapper, not a text node inside it.
-        range.selectNode(element);
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        insertHtmlViaEditor(editor, html, roleTarget.label);
-      } catch {
-        noteRoleFailure("ignored");
-        if (match.skips) match.skips.add(element);
-        return false;
+
+      // --- path 1: the editor's own transaction ---------------------------
+      let wrote = false;
+      const view = editorViewFor(element);
+      if (view) {
+        const resolved = resolveTargetRole(view);
+        const pos = resolved ? rolePosInDoc(view, element) : -1;
+        if (resolved && pos >= 0) {
+          try {
+            const current = view.state.doc.nodeAt(pos);
+            if (current && current.type.name === resolved.nodeType.name) {
+              const tr = view.state.tr.replaceWith(
+                pos,
+                pos + current.nodeSize,
+                resolved.nodeType.create(resolved.attrs)
+              );
+              view.dispatch(tr);
+              wrote = true;
+            }
+          } catch {
+            wrote = false;
+          }
+        } else if (!resolved) {
+          // The document has no role by that name, so its identity is unknown.
+          noteRoleFailure("unknown-role");
+        }
+      }
+
+      // --- path 2: paste, when the transaction was unavailable or refused ---
+      if (!wrote && !state.roleFailure) {
+        try {
+          editor.focus?.({ preventScroll: true });
+          const range = document.createRange();
+          // The whole atom wrapper, not a text node inside it.
+          range.selectNode(element);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          insertHtmlViaEditor(editor, html, roleTarget.label);
+        } catch {
+          noteRoleFailure("ignored");
+          if (match.skips) match.skips.add(element);
+          return false;
+        }
       }
 
       const after = roleSnapshot();
@@ -662,16 +802,14 @@
       const literalAppeared = !literalBefore && hasVisibleTagLiteral();
       if (labelAppeared && sourceGone && !literalAppeared) return true;
 
-      // Failed: a paste can still have replaced the node with plain text, which
+      // Failed: a write can still have replaced the node with plain text, which
       // silently destroys a reference. Take it back out and undo.
       removeInsertedLiteral(editor, html);
       undoFailedWrite(editor);
-      if (literalAppeared) {
-        noteRoleFailure("literal");
-      } else if (element.isConnected) {
-        noteRoleFailure("ignored");
-      } else {
-        noteRoleFailure("no-node");
+      if (!state.roleFailure) {
+        if (literalAppeared) noteRoleFailure("literal");
+        else if (element.isConnected) noteRoleFailure("ignored");
+        else noteRoleFailure("no-node");
       }
       if (match.skips) match.skips.add(element);
       return false;
@@ -727,9 +865,12 @@
     /** Human-readable reason a structured write could not be completed. */
     function roleFailureMessage(kind, label) {
       const target = label ? `「${label}」` : "目标角色";
+      if (kind === "unknown-role") {
+        return `正文里找不到角色${target}，无法确定它的身份，所以没有改动。` +
+          `请先在文档里引用一次该角色（或用平台的角色选单插入一次），再替换。`;
+      }
       if (kind === "literal") {
-        return `编辑器未把 ${target} 识别为角色节点：标签被当成普通文字写入了，已撤销。` +
-          `请把本页的编辑器类型（或 DOM 检查结果）反馈给开发方。`;
+        return `编辑器未把 ${target} 识别为角色节点：标签被当成普通文字写入了，已撤销。`;
       }
       if (kind === "ignored") {
         return `编辑器忽略了这次角色写入，原文未改动。`;
@@ -768,10 +909,23 @@
     }
 
     let matches = collectMatches();
-    // Paint first so every path reports the same coloured matches.
-    paintMatches(matches, state.currentIndex);
-    if (action === "inspect") return summary(matches);
-    if (!matches.length) return summary(matches, { error: "当前页面没有找到匹配文字" });
+    // Where the user currently is. With nothing chosen yet, land on the first
+    // match so a search always marks something they can then step through.
+    const activeIndex = () => {
+      if (!matches.length) return -1;
+      return state.currentIndex >= 0 && state.currentIndex < matches.length
+        ? state.currentIndex
+        : 0;
+    };
+    if (!matches.length) {
+      paintMatches(matches, -1);
+      return summary(matches, { error: "当前页面没有找到匹配文字" });
+    }
+    if (action === "inspect") {
+      state.currentIndex = activeIndex();
+      paintMatches(matches, state.currentIndex);
+      return summary(matches);
+    }
 
     if (action === "next" || action === "previous") {
       state.currentIndex = action === "next"
