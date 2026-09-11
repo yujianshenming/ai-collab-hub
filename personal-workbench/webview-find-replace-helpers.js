@@ -138,8 +138,24 @@
      */
     function roleElements() {
       try {
-        return [...document.querySelectorAll('[data-type="role"], .blue-block')]
-          .filter((el) => el.isConnected);
+        // Several independent markers, because the live host's NodeView wrapper
+        // was observed to carry `.blue-block` and `data-node-view-wrapper` while
+        // `data-type="role"` could not be confirmed on the wrapper itself.
+        const found = new Set();
+        for (const sel of ['[data-type="role"]', '.blue-block', '[data-node-view-wrapper]']) {
+          try {
+            for (const el of document.querySelectorAll(sel)) found.add(el);
+          } catch {}
+        }
+        // An outer wrapper and an inner marker element can both match; keep the
+        // outermost one so the atom is replaced as a unit.
+        return [...found].filter((el) => {
+          if (!el.isConnected) return false;
+          for (const other of found) {
+            if (other !== el && other.contains(el)) return false;
+          }
+          return true;
+        });
       } catch {
         return [];
       }
