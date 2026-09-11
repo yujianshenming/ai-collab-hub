@@ -10,3 +10,6 @@ integrations/homework-variance/output/
 integrations/homework-variance/web/uploads/
 integrations/homework-variance/secrets.json
 integrations/homework-variance/**/__pycache__/
+integrations/homework-injector/tmp/
+integrations/homework-injector/tmp_ocr/
+integrations/homework-injector/node_modules/
