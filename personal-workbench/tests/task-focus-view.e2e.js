@@ -45,7 +45,12 @@ async function waitForPageCondition(page, predicate, argument, timeout = 10000) 
     app = await electron.launch({ executablePath: electronPath, args: ["."], cwd: root });
     const page = await app.firstWindow({ timeout: 30000 });
     page.setDefaultTimeout(10000);
-    await page.waitForTimeout(900);
+    await waitForPageCondition(page, () => {
+      const focusActive = document.querySelector('[data-task-view="focus"]')?.classList.contains("active");
+      const cards = document.querySelectorAll(".task-card").length;
+      const summary = document.querySelector("#task-view-summary")?.textContent || "";
+      return focusActive && cards === 6 && summary.includes("6 / 8");
+    });
 
     const initial = await page.evaluate(() => ({
       focusActive: document.querySelector('[data-task-view="focus"]')?.classList.contains("active"),

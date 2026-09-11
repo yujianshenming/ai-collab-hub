@@ -11,6 +11,7 @@ const { LLM_GATEWAY_BASE_URL, normalizeModelsResponse } = require("./llm-model-r
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60000;
 const TEST_TIMEOUT_MS = 15000;
+const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 // 网关错误 → 用户可理解的安全文案；不透传原始响应体（可能包含回显的请求头）
 function safeErrorForStatus(status) {
@@ -52,6 +53,70 @@ function extractMessageContent(payload) {
   return "";
 }
 
+function extractProviderErrorHints(text, apiKey) {
+  try {
+    const payload = JSON.parse(String(text || ""));
+    const error = payload?.error && typeof payload.error === "object" ? payload.error : payload;
+    const code = [error?.code, error?.type, payload?.code, payload?.type]
+      .find((value) => typeof value === "string" && value.trim()) || "";
+    const message = [error?.message, payload?.message, payload?.error]
+      .find((value) => typeof value === "string" && value.trim()) || "";
+    return {
+      code: sanitizeErrorText(code, apiKey).slice(0, 160),
+      message: sanitizeErrorText(message, apiKey).slice(0, 320)
+    };
+  } catch {
+    return { code: "", message: "" };
+  }
+}
+
+function normalizeMessageContent(content) {
+  if (typeof content === "string") return { ok: true, content };
+  if (!Array.isArray(content) || !content.length) return { ok: false, error: "消息内容格式不合法" };
+  const normalized = [];
+  let imageCount = 0;
+  for (const part of content) {
+    if (typeof part === "string") {
+      normalized.push(part);
+      continue;
+    }
+    if (!part || typeof part !== "object") return { ok: false, error: "消息内容格式不合法" };
+    if (part.type === "text" && typeof part.text === "string") {
+      normalized.push({ type: "text", text: part.text.slice(0, 128 * 1024) });
+      continue;
+    }
+    if (part.type === "image_url" && part.image_url && typeof part.image_url.url === "string") {
+      const url = part.image_url.url;
+      const match = url.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) return { ok: false, error: "只允许发送内联图片，已拒绝外部图片地址" };
+      if (Buffer.byteLength(match[2], "base64") > MAX_INLINE_IMAGE_BYTES) {
+        return { ok: false, error: "图片超过大小上限" };
+      }
+      imageCount += 1;
+      if (imageCount > 1) return { ok: false, error: "一次诊断最多发送一张图片" };
+      normalized.push({ type: "image_url", image_url: { url } });
+      continue;
+    }
+    return { ok: false, error: "消息内容格式不合法" };
+  }
+  return { ok: true, content: normalized };
+}
+
+function normalizeMessages(messages) {
+  if (!Array.isArray(messages)) return { ok: false, error: "消息格式不合法" };
+  if (!messages.length) return { ok: true, messages: [] };
+  const normalized = [];
+  for (const message of messages.slice(0, 32)) {
+    if (!message || typeof message !== "object") return { ok: false, error: "消息格式不合法" };
+    const role = String(message.role || "").trim();
+    if (!["system", "user", "assistant"].includes(role)) return { ok: false, error: "消息角色不合法" };
+    const content = normalizeMessageContent(message.content);
+    if (!content.ok) return content;
+    normalized.push({ role, content: content.content });
+  }
+  return { ok: true, messages: normalized };
+}
+
 // getApiKey: () => string|Promise<string>，由 main.js 注入（safeStorage/env）
 function createLlmClient(options = {}) {
   const baseUrl = String(options.baseUrl || LLM_GATEWAY_BASE_URL).replace(/\/+$/, "");
@@ -81,7 +146,16 @@ function createLlmClient(options = {}) {
         signal: controller.signal
       });
       const text = await readBodyCapped(response);
-      if (!response.ok) return { ok: false, status: response.status, error: safeErrorForStatus(response.status) };
+      if (!response.ok) {
+        const provider = extractProviderErrorHints(text, apiKey);
+        return {
+          ok: false,
+          status: response.status,
+          error: safeErrorForStatus(response.status),
+          ...(provider.code ? { code: provider.code } : {}),
+          ...(provider.message ? { message: provider.message } : {})
+        };
+      }
       if (!text.trim()) return { ok: false, error: "网关返回空响应" };
       let payload;
       try {
@@ -114,7 +188,9 @@ function createLlmClient(options = {}) {
 
   // POST /chat/completions：返回 { ok, content }；空内容视为失败
   async function chatCompletion({ model, messages, temperature = 0, maxTokens, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-    const body = { model, messages, temperature };
+    const normalized = normalizeMessages(messages);
+    if (!normalized.ok) return normalized;
+    const body = { model, messages: normalized.messages, temperature };
     if (Number.isInteger(maxTokens) && maxTokens > 0) body.max_tokens = maxTokens;
     const result = await request("/chat/completions", { method: "POST", body, timeoutMs, signal });
     if (!result.ok) return result;
@@ -144,8 +220,11 @@ module.exports = {
   createLlmClient,
   sanitizeErrorText,
   extractMessageContent,
+  normalizeMessageContent,
+  normalizeMessages,
   safeErrorForStatus,
   MAX_RESPONSE_BYTES,
+  MAX_INLINE_IMAGE_BYTES,
   DEFAULT_TIMEOUT_MS,
   TEST_TIMEOUT_MS
 };

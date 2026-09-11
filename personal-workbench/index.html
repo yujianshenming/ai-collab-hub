@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="./node_modules/@xterm/xterm/css/xterm.css" />
     <link rel="stylesheet" href="./style.css" />
   </head>
-  <body data-theme="sakura">
+  <body data-theme="morning">
     <div class="app-shell">
       <aside class="sidebar">
         <header class="brand">
@@ -31,6 +31,10 @@
             任务中心
             <span id="task-center-badge" class="badge-dot" hidden>0</span>
           </button>
+          <button id="nav-training-assistant" class="nav-item" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 7.2v5.6c0 4.1 3 7 7.5 8.2 4.5-1.2 7.5-4.1 7.5-8.2V7.2L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            能力训练助手
+          </button>
           <button id="nav-weekly-report" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M7 7h10M7 11h10M7 15h6"/></svg>
             周报中心
@@ -39,9 +43,18 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/><path d="M18 6h2v2"/></svg>
             Token 统计
           </button>
+          <button id="nav-diagnostics" class="nav-item" type="button" aria-label="打开日志大厅">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 8h10M7 12h6M7 16h8"/><circle cx="17" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
+            日志大厅
+            <span id="diagnostics-badge" class="badge-dot diagnostics-badge" hidden>0</span>
+          </button>
           <button id="nav-homework-variance" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h5M8 16h8"/><path d="m16 13 2 2 3-4"/></svg>
             作业批阅方差
+          </button>
+          <button id="nav-homework-injector" class="nav-item" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/><path d="m16 11 2 2 3-3"/></svg>
+            作业注入
           </button>
         </div>
 
@@ -80,11 +93,17 @@
             <button id="forward-button" class="icon-button" type="button" aria-label="前进" title="前进">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
             </button>
+            <button id="home-button" class="icon-button" type="button" aria-label="主页" title="返回标签页主页">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/></svg>
+            </button>
             <button id="reload-button" class="icon-button" type="button" aria-label="刷新" title="刷新">
               <svg class="ic-reload" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               <svg class="ic-stop" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
             <input id="address-input" type="url" aria-label="网址" />
+            <button id="page-find-replace-button" class="icon-button address-bar-action" type="button" title="查找并替换当前页面文字（Ctrl+H）" aria-label="查找并替换当前页面文字">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+            </button>
             <button id="get-task-id-button" class="icon-button address-bar-action" type="button" title="提取并复制当前网址的 trainTaskId" aria-label="提取并复制当前网址的 trainTaskId">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
@@ -97,6 +116,7 @@
           </div>
           <div class="topbar-actions">
             <div id="extensions-bar" class="extensions-bar" aria-label="扩展工具栏"></div>
+            <button id="report-problem-button" class="btn btn-ghost btn-sm diagnostics-report-button" type="button" aria-label="采集当前工作台现场并准备共享给 Codex" title="先采集当前画面，再由你确认是否共享">给 Codex 看</button>
             <div id="menu-more" class="menu-more">
               <button id="menu-more-button" class="icon-button" type="button" aria-label="更多" title="更多" aria-expanded="false">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
@@ -104,12 +124,40 @@
               <div id="menu-more-pop" class="menu-pop">
                 <button id="menu-settings-button" type="button">扩展设置</button>
                 <button id="menu-prefs-button" type="button">工作台偏好</button>
+                <button id="menu-find-replace-button" type="button">查找并替换当前页面</button>
                 <button data-command="copy" type="button">复制</button>
                 <button data-command="paste" type="button">粘贴</button>
                 <button data-command="selectAll" type="button">全选</button>
                 <button id="menu-reload-button" type="button">重新加载页面</button>
               </div>
             </div>
+          </div>
+          <div id="page-find-replace-panel" class="page-find-replace-panel" role="dialog" aria-label="查找并替换当前页面文字" hidden>
+            <div class="page-find-replace-heading">
+              <strong>查找并替换</strong>
+              <button id="page-find-replace-close" class="icon-button" type="button" aria-label="关闭查找与替换" title="关闭">×</button>
+            </div>
+            <div class="page-find-replace-row">
+              <label class="page-find-replace-field">
+                <span>查找</span>
+                <input id="page-find-query" type="text" autocomplete="off" spellcheck="false" placeholder="输入要查找的文字" aria-label="查找文字" />
+              </label>
+              <div class="page-find-replace-nav" aria-label="匹配项导航">
+                <button id="page-find-previous" class="icon-button" type="button" aria-label="上一个匹配" title="上一个匹配">↑</button>
+                <button id="page-find-next" class="icon-button" type="button" aria-label="下一个匹配" title="下一个匹配">↓</button>
+              </div>
+            </div>
+            <div class="page-find-replace-row">
+              <label class="page-find-replace-field">
+                <span>替换为</span>
+                <input id="page-replace-value" type="text" autocomplete="off" spellcheck="false" placeholder="输入替换文字" aria-label="替换文字" />
+              </label>
+            </div>
+            <div class="page-find-replace-actions">
+              <button id="page-replace-one" class="btn btn-ghost btn-sm" type="button">替换当前</button>
+              <button id="page-replace-all" class="btn btn-cta btn-sm" type="button">全部替换</button>
+            </div>
+            <div id="page-find-replace-status" class="page-find-replace-status" role="status" aria-live="polite">输入要查找的文字</div>
           </div>
         </header>
 
@@ -211,6 +259,221 @@
           <div id="section-done" class="section-label section-label-done">已完成</div>
           <div id="task-grid-done" class="task-grid" data-task-lane="done"></div>
         </section>
+
+        <section id="training-assistant-view" class="training-assistant-view" aria-label="能力训练助手">
+          <div class="training-page-head">
+            <div>
+              <span class="eyebrow">TRAINING ASSISTANT</span>
+              <h1>能力训练助手</h1>
+              <p>把训练页面上下文和步骤带回工作台；对平台的读写请求统一经过主进程安全边界。</p>
+            </div>
+            <div class="training-page-actions">
+              <button id="training-open-platform" class="btn btn-teal" type="button">打开教师平台</button>
+              <button id="training-context-refresh" class="btn btn-ghost" type="button">刷新页面上下文</button>
+              <button id="training-step-refresh" class="btn btn-teal" type="button" disabled>读取脚本步骤</button>
+            </div>
+          </div>
+          <div class="training-task-url-tools" aria-label="直接打开能力训练任务页">
+            <label for="training-task-url">直接打开训练页</label>
+            <div class="training-task-url-form">
+              <input id="training-task-url" type="url" autocomplete="off" spellcheck="false" placeholder="粘贴含 trainTaskId 的教师平台 URL">
+              <button id="training-open-task-url" class="btn btn-ghost" type="button">打开任务页</button>
+            </div>
+            <small>仅接受教师平台 HTTPS 地址且必须含 trainTaskId；外部 Edge 标签不会自动同步。</small>
+          </div>
+
+          <div id="training-context-status" class="training-status" role="status">尚未读取当前网页上下文</div>
+
+          <div class="training-context-grid">
+            <article class="training-context-card">
+              <span>训练任务 ID</span>
+              <strong id="training-task-id">—</strong>
+              <small id="training-task-kind">等待训练页面</small>
+            </article>
+            <article class="training-context-card">
+              <span>课程 ID</span>
+              <strong id="training-course-id">—</strong>
+              <small id="training-auth-state">未检测登录状态</small>
+            </article>
+            <article class="training-context-card training-context-url-card">
+              <span>当前平台页面</span>
+              <strong id="training-page-title">—</strong>
+              <small id="training-page-url">—</small>
+            </article>
+          </div>
+
+          <section class="training-panel training-chat-panel">
+            <div class="training-panel-heading">
+              <div>
+                <span class="eyebrow">NATIVE CHAT</span>
+                <h2>训练对话</h2>
+              </div>
+              <div class="training-chat-actions">
+                <span id="training-chat-state" class="training-count">尚未开始</span>
+                <button id="training-chat-start" class="btn btn-teal btn-sm" type="button" disabled>开始训练</button>
+                <button id="training-chat-auto-answer" class="btn btn-ghost btn-sm" type="button" disabled>AI 自动回答</button>
+                <button id="training-chat-auto-run" class="btn btn-ghost btn-sm" type="button" disabled>自动运行</button>
+                <button id="training-chat-history" class="btn btn-ghost btn-sm" type="button" disabled>历史日志</button>
+                <button id="training-chat-export" class="btn btn-ghost btn-sm" type="button" disabled>导出 TXT</button>
+                <button id="training-chat-reset" class="btn btn-ghost btn-sm" type="button" disabled>重置会话</button>
+              </div>
+            </div>
+            <div id="training-chat-messages" class="training-chat-messages" aria-live="polite">
+              <div class="training-empty">读取到训练步骤后，可以在这里启动普通能力训练对话。</div>
+            </div>
+            <form id="training-chat-form" class="training-chat-form">
+              <textarea id="training-chat-input" rows="3" maxlength="12000" placeholder="输入你的回答…" aria-label="训练回答" disabled></textarea>
+              <div class="training-chat-form-actions">
+                <small>当前版本只自动保存本地会话；发送前请确认内容。</small>
+                <button id="training-chat-send" class="btn btn-cta" type="submit" disabled>发送回答</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="training-panel">
+            <div class="training-panel-heading">
+              <div>
+                <span class="eyebrow">SCRIPT STEPS</span>
+                <h2>训练脚本步骤</h2>
+              </div>
+              <span id="training-step-count" class="training-count">0 步</span>
+            </div>
+            <div id="training-step-list" class="training-step-list">
+              <div class="training-empty">先打开带有 <code>trainTaskId</code> 的能力训练页面，再读取步骤。</div>
+            </div>
+          </section>
+
+          <section class="training-panel training-prompt-panel">
+            <div class="training-panel-heading">
+              <div>
+                <span class="eyebrow">PROMPT EDITOR</span>
+                <h2>卡片提示词</h2>
+              </div>
+              <div class="training-chat-actions">
+                <button id="training-card-refresh" class="btn btn-ghost btn-sm" type="button" disabled>读取卡片提示词</button>
+                <span id="training-card-count" class="training-count">0 张</span>
+              </div>
+            </div>
+            <div id="training-card-editor" class="training-card-editor">
+              <div class="training-empty">读取训练页面后，可按卡片查看和编辑提示词。</div>
+            </div>
+            <div class="training-prompt-tools">
+              <div class="training-prompt-reference-grid" aria-label="Prompt 修改参考文件">
+                <label class="training-prompt-reference-field">
+                  <span>评估报告（可选）</span>
+                  <input id="training-prompt-report-file" type="file" accept=".md,.txt" aria-label="选择评估报告文件" />
+                  <span id="training-prompt-report-name" class="training-prompt-reference-name" aria-live="polite">未选择文件</span>
+                  <button id="training-prompt-report-clear" class="btn btn-ghost btn-sm" type="button" hidden>清除评估报告</button>
+                </label>
+                <label class="training-prompt-reference-field">
+                  <span>任务文档（可选）</span>
+                  <input id="training-prompt-task-doc-file" type="file" accept=".md,.txt,.doc,.docx" aria-label="选择任务文档文件" />
+                  <span id="training-prompt-task-doc-name" class="training-prompt-reference-name" aria-live="polite">未选择文件</span>
+                  <button id="training-prompt-task-doc-clear" class="btn btn-ghost btn-sm" type="button" hidden>清除任务文档</button>
+                </label>
+              </div>
+              <div class="training-prompt-model-row">
+                <label for="training-prompt-model">Prompt 修改模型</label>
+                <select id="training-prompt-model" aria-label="Prompt 修改模型"></select>
+                <button id="training-prompt-model-test" class="btn btn-ghost btn-sm" type="button">测试连接</button>
+                <small id="training-prompt-model-status" class="training-prompt-model-status" role="status">使用偏好中的注册模型；可单独测试当前模型。</small>
+              </div>
+              <textarea id="training-prompt-feedback" rows="3" maxlength="16000" placeholder="可选：输入评估反馈，让固定模型为选中的卡片生成修改预览…" aria-label="Prompt 修改反馈"></textarea>
+              <div class="training-prompt-tool-actions">
+                <button id="training-prompt-ai-modify" class="btn btn-ghost" type="button" disabled>AI 生成修改预览</button>
+                <button id="training-prompt-history" class="btn btn-ghost" type="button" disabled>查看修改历史</button>
+                <button id="training-prompt-clear-history" class="btn btn-ghost" type="button" disabled>清空历史</button>
+                <button id="training-prompt-download" class="btn btn-ghost" type="button" disabled>导出 Prompt</button>
+              </div>
+              <select id="training-prompt-history-select" class="training-prompt-history-select" aria-label="选择 Prompt 修改历史" hidden></select>
+              <div class="training-prompt-history-actions">
+                <button id="training-prompt-history-rollback" class="btn btn-ghost btn-sm" type="button" disabled>恢复选中历史</button>
+                <button id="training-prompt-history-delete" class="btn btn-ghost btn-sm" type="button" disabled>删除选中历史</button>
+              </div>
+              <div class="training-prompt-download-tools">
+                <label for="training-prompt-download-path">独立 TXT 导出子目录（可选）</label>
+                <input id="training-prompt-download-path" type="text" maxlength="240" placeholder="例如：prompts/2026-07" aria-label="Prompt 独立 TXT 导出子目录" />
+                <button id="training-prompt-download-all" class="btn btn-ghost btn-sm" type="button" disabled>导出全部 TXT</button>
+                <button id="training-prompt-download-selected" class="btn btn-ghost btn-sm" type="button" disabled>导出选中 TXT</button>
+                <small id="training-prompt-download-status" class="training-prompt-download-status" role="status"></small>
+              </div>
+            </div>
+            <div id="training-prompt-preview" class="training-prompt-preview" hidden></div>
+          </section>
+
+          <section class="training-panel training-injection-panel">
+            <div class="training-panel-heading">
+              <div>
+                <span class="eyebrow">PLATFORM WORKFLOW</span>
+                <h2>剧本注入与平台配置</h2>
+              </div>
+              <div class="training-chat-actions">
+                <button id="training-platform-config" class="btn btn-ghost btn-sm" type="button" disabled>读取平台配置</button>
+                <button id="training-injection-load" class="btn btn-ghost btn-sm" type="button" disabled>载入 cards.md</button>
+                <button id="training-injection-preview-run" class="btn btn-teal btn-sm" type="button" disabled>生成 dry-run</button>
+                <button id="training-script-history" class="btn btn-ghost btn-sm" type="button" disabled>生成历史</button>
+              </div>
+            </div>
+            <div id="training-injection-source-status" class="training-status">尚未载入当前任务 cards.md</div>
+            <select id="training-script-history-select" class="training-script-history-select" aria-label="选择剧本生成历史" hidden></select>
+            <div id="training-injection-preview" class="training-injection-preview" hidden></div>
+            <div class="training-prompt-tool-actions">
+              <button id="training-injection-apply" class="btn btn-cta" type="button" disabled>确认写入平台</button>
+              <button id="training-background-generate" class="btn btn-ghost" type="button" disabled>生成 AI 背景图</button>
+            </div>
+            <p class="helper-text">dry-run 只读取平台节点并展示即将创建的节点、连线和评价项；确认后由主进程顺序写入。Pro 页面和未登录页面会被拒绝。</p>
+          </section>
+        </section>
+
+        <dialog id="training-session-history-dialog" class="modal wide-modal">
+          <div class="training-session-history-panel">
+            <div class="modal-heading">
+              <div>
+                <span class="eyebrow">TRAINING LOGS</span>
+                <h2>训练历史记录</h2>
+              </div>
+              <button id="training-session-history-close" class="icon-button" type="button" aria-label="关闭历史记录">×</button>
+            </div>
+            <p class="training-session-history-warning">日志仅保存在本机工作台浏览器存储中。导出后请按需清理，避免把训练内容长期留在本机。</p>
+            <div class="training-session-history-layout">
+              <aside class="training-session-history-list-panel">
+                <div class="training-session-history-list-head">
+                  <span>日志列表</span>
+                  <button id="training-session-history-clear" class="btn btn-ghost btn-sm" type="button">清空全部</button>
+                </div>
+                <div id="training-session-history-list" class="training-session-history-list" aria-label="训练历史列表"></div>
+              </aside>
+              <section class="training-session-history-detail-panel" aria-label="训练历史详情">
+                <div class="training-session-history-detail-head">
+                  <div class="training-session-history-title-wrap">
+                    <strong id="training-session-history-title">未选择日志</strong>
+                    <small id="training-session-history-meta"></small>
+                    <span id="training-session-history-rename-form" class="training-session-history-rename-form" hidden>
+                      <input id="training-session-history-name-input" type="text" maxlength="120" placeholder="输入训练历史名称" aria-label="训练历史名称" />
+                      <button id="training-session-history-rename-save" class="btn btn-teal btn-sm" type="button">保存</button>
+                      <button id="training-session-history-rename-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+                    </span>
+                  </div>
+                  <div class="training-chat-actions">
+                    <button id="training-session-history-rename" class="btn btn-ghost btn-sm" type="button" disabled>重命名</button>
+                    <button id="training-session-history-restore" class="btn btn-teal btn-sm" type="button" disabled>恢复到当前对话</button>
+                    <button id="training-session-history-export-txt" class="btn btn-ghost btn-sm" type="button" disabled>下载 TXT</button>
+                    <button id="training-session-history-export-docx" class="btn btn-ghost btn-sm" type="button" disabled>下载 DOCX</button>
+                    <button id="training-session-history-delete" class="btn btn-ghost btn-sm" type="button" disabled>删除</button>
+                  </div>
+                </div>
+                <div id="training-session-history-detail" class="training-session-history-detail">
+                  <div class="training-empty">请选择一条日志记录查看详情。</div>
+                </div>
+              </section>
+            </div>
+            <p id="training-session-history-status" class="training-session-history-status" role="status" aria-live="polite"></p>
+            <div class="modal-actions">
+              <span class="action-spacer"></span>
+              <button id="training-session-history-close-bottom" class="secondary-button" type="button">关闭</button>
+            </div>
+          </div>
+        </dialog>
 
         <section id="weekly-report-view" class="weekly-report-view" aria-label="周报中心">
           <div class="report-page-head">
@@ -512,6 +775,81 @@
           ></iframe>
         </section>
 
+        <section id="homework-injector-view" class="homework-injector-view" aria-label="作业注入">
+          <div class="homework-injector-head">
+            <div>
+              <span class="eyebrow">HOMEWORK INJECTOR</span>
+              <h1>作业注入</h1>
+              <p>上传题干和答案文档，按目标网页格式生成评分项并写入平台草稿。</p>
+            </div>
+            <button id="homework-injector-retry" class="btn btn-ghost" type="button" hidden>重启注入服务</button>
+          </div>
+          <div id="homework-injector-status" class="homework-injector-status" role="status">点击左侧入口后启动本地注入服务。</div>
+          <div id="homework-injector-empty" class="homework-injector-empty">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>
+            <strong>正在接入本地注入服务</strong>
+            <p>首次启动需要几秒钟，服务就绪后这里会自动显示注入界面；若启动失败，可根据上方提示重试。</p>
+          </div>
+          <iframe
+            id="homework-injector-frame"
+            class="homework-injector-frame"
+            title="作业注入器"
+            sandbox="allow-forms allow-modals allow-popups allow-downloads allow-scripts allow-same-origin"
+            hidden
+          ></iframe>
+        </section>
+
+        <section id="diagnostics-view" class="diagnostics-view" aria-label="日志大厅">
+          <div class="diagnostics-page-head">
+            <div>
+              <span class="eyebrow">WORKBENCH DIAGNOSTICS</span>
+              <h1>日志大厅与现场会诊</h1>
+              <p>查看本地事件，或把一次性现场快照限时共享给 Codex。</p>
+            </div>
+            <div class="diagnostics-page-actions">
+              <button id="diagnostics-capture-button" class="btn btn-teal" type="button" aria-label="重新采集当前工作台画面">重新采集当前画面</button>
+              <button id="diagnostics-clear-button" class="btn btn-ghost" type="button" aria-label="清理普通日志">清理普通日志</button>
+            </div>
+          </div>
+          <div class="diagnostics-summary-strip" aria-label="诊断概览">
+            <div class="diagnostics-summary-card"><span>当前状态</span><strong>按需采证</strong><small id="diagnostics-ai-status">正在读取 AI 配置…</small></div>
+            <div class="diagnostics-summary-card"><span>严重事件</span><strong>—</strong><small>等待主线接入实时统计</small></div>
+            <div class="diagnostics-summary-card"><span>证据范围</span><strong>15 分钟</strong><small>可在报告问题时调整</small></div>
+          </div>
+          <div class="diagnostics-layout">
+            <aside class="diagnostics-event-column" aria-label="日志时间线">
+              <form class="diagnostics-filter-bar" aria-label="日志筛选">
+                <label><span>级别</span><select id="diagnostics-filter-level" aria-label="按日志级别筛选"><option value="all">全部级别</option><option value="error">错误</option><option value="warn">警告</option><option value="info">信息</option><option value="debug">调试</option></select></label>
+                <label><span>来源</span><select id="diagnostics-filter-source" aria-label="按日志来源筛选"><option value="all">全部来源</option><option value="main">主进程</option><option value="renderer">工作台</option><option value="webview">网页标签</option><option value="system">系统</option></select></label>
+                <label><span>分类</span><select id="diagnostics-filter-category" aria-label="按日志分类筛选"><option value="all">全部分类</option><option value="runtime">运行时</option><option value="navigation">导航</option><option value="interaction">交互</option><option value="ai">AI</option><option value="storage">存储</option></select></label>
+                <label class="diagnostics-search-field"><span>搜索</span><input id="diagnostics-filter-search" type="search" placeholder="搜索事件、关联 ID" autocomplete="off" aria-label="搜索日志事件" /></label>
+              </form>
+              <div id="diagnostics-event-list" class="diagnostics-event-list" role="list" aria-live="polite"><div class="diagnostics-empty-state" role="status">暂无诊断事件。主线接入日志后将在此实时显示。</div></div>
+            </aside>
+            <div class="diagnostics-detail-column">
+              <article id="diagnostics-event-detail" class="diagnostics-panel diagnostics-event-detail" aria-label="日志事件详情">
+                <div class="diagnostics-panel-heading"><div><span class="eyebrow">EVENT DETAIL</span><h2>选择一条事件</h2></div><span class="diagnostics-muted-label">只读</span></div>
+                <p class="diagnostics-placeholder-copy">从左侧时间线选择事件后，这里会显示时间、来源、关联信息和脱敏详情。</p>
+              </article>
+              <section class="diagnostics-panel diagnostics-incident-panel" aria-label="问题证据">
+                <div class="diagnostics-panel-heading"><div><span class="eyebrow">INCIDENT EVIDENCE</span><h2>当前现场</h2></div><label class="diagnostics-lookback-control"><span>回看</span><select id="diagnostics-lookback" aria-label="选择日志回看时间"><option value="5">最近 5 分钟</option><option value="15" selected>最近 15 分钟</option><option value="30">最近 30 分钟</option></select></label></div>
+                <textarea id="diagnostics-incident-description" rows="3" maxlength="4000" placeholder="可选：描述你看到的现象和期望结果。不要粘贴密钥或隐私数据。" aria-label="现场问题描述（可选）"></textarea>
+                <div class="diagnostics-evidence-options"><label><input id="diagnostics-screenshot-toggle" type="checkbox" checked /> 共享截图</label><label><input id="diagnostics-source-toggle" type="checkbox" checked /> 共享相关源码片段</label><span class="diagnostics-privacy-note">共享前可预览；网页正文和表单值不会进入结构化证据</span></div>
+                <div class="diagnostics-share-row">
+                  <div><strong id="diagnostics-share-status" role="status" aria-live="polite">未共享给 Codex</strong><small>平时保持关闭；共享后 10 分钟自动失效，不允许远程控制。</small></div>
+                  <div class="diagnostics-share-actions"><button id="diagnostics-share-button" class="btn btn-teal" type="button" aria-label="把当前现场共享给 Codex 十分钟" disabled>共享给 Codex 10 分钟</button><button id="diagnostics-revoke-share-button" class="btn btn-ghost" type="button" aria-label="立即停止向 Codex 共享当前现场" disabled>停止共享</button></div>
+                </div>
+                <div class="diagnostics-incident-actions"><button id="diagnostics-analyze-button" class="btn btn-teal" type="button" aria-label="使用 AI 分析当前证据" disabled>请求 AI 分析</button><button id="diagnostics-cancel-button" class="btn btn-ghost" type="button" aria-label="取消 AI 分析" disabled>取消分析</button><button id="diagnostics-finalize-button" class="btn btn-ghost" type="button" aria-label="生成最终修复建议" disabled>生成修复建议</button></div>
+              </section>
+              <div class="diagnostics-evidence-grid">
+                <figure id="diagnostics-screenshot-preview" class="diagnostics-panel diagnostics-screenshot-preview" aria-label="截图预览"><div class="diagnostics-panel-heading"><h2>截图预览</h2><span class="diagnostics-muted-label">未采集</span></div><div class="diagnostics-screenshot-placeholder">采集问题后显示当前工作台画面</div></figure>
+                <section class="diagnostics-panel diagnostics-chat-panel" aria-label="AI 诊断对话"><div class="diagnostics-panel-heading"><h2>AI 诊断对话</h2><span class="diagnostics-muted-label">按需调用</span></div><div id="diagnostics-chat" class="diagnostics-chat" role="log" aria-live="polite">请先采集证据，再向 AI 描述问题。</div><div class="diagnostics-chat-compose"><textarea id="diagnostics-chat-input" rows="2" maxlength="12000" placeholder="补充你观察到的现象，或追问 AI…" aria-label="诊断追问"></textarea><button id="diagnostics-chat-send" class="btn btn-ghost btn-sm" type="button" aria-label="发送诊断追问">发送追问</button></div></section>
+              </div>
+              <article id="diagnostics-report" class="diagnostics-panel diagnostics-report" aria-label="修复建议报告"><div class="diagnostics-panel-heading"><h2>修复建议</h2><span class="diagnostics-muted-label">等待 AI 分析</span></div><div class="diagnostics-report-placeholder">报告会区分已确认事实、推断根因、复现步骤、最小修复方案和回归测试。</div><div class="diagnostics-report-actions"><button id="diagnostics-copy-json" class="btn btn-ghost btn-sm" type="button" aria-label="复制诊断证据 JSON">复制证据 JSON</button><button id="diagnostics-copy-report" class="btn btn-ghost btn-sm" type="button" aria-label="复制修复建议报告">复制修复建议</button><button id="diagnostics-export-button" class="btn btn-ghost btn-sm" type="button" aria-label="导出诊断证据包">导出诊断包</button></div></article>
+            </div>
+          </div>
+        </section>
+
         <section id="webview-stack" class="webview-stack" aria-label="网页工作区"></section>
 
         <aside id="bottom-sidebar" class="bottom-sidebar">
@@ -600,6 +938,7 @@
                 <label class="rail-stream-toggle" title="开启后按顺序高亮下一个未复制字段">
                   <input id="rail-cards-stream" type="checkbox" />逐项填写
                 </label>
+                <button id="rail-cards-generate" class="icon-button rail-cards-generate" type="button" title="从 Markdown/TXT 剧本生成 cards.md" aria-label="从 Markdown/TXT 剧本生成 cards.md">✦</button>
                 <button id="rail-cards-reparse" class="icon-button" type="button" title="重新解析 cards.md" aria-label="重新解析 cards.md">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
@@ -756,9 +1095,9 @@
         <label>
           工作台主题
           <select id="pref-theme">
-            <option value="sakura">樱语自习室（默认）</option>
+            <option value="sakura">樱语自习室</option>
             <option value="sky">天空专注室</option>
-            <option value="morning">晨光事务所</option>
+            <option value="morning">晨光事务所（默认）</option>
             <option value="night">夜航指挥舱</option>
           </select>
           <small class="helper-text">主题会同步应用到任务中心、网页工作区、任务舱、分屏与终端。</small>
@@ -815,6 +1154,56 @@
           </span>
           <small id="pref-ai-test-result" class="helper-text">逐模型连接测试；在列表里不代表此刻可用。</small>
         </div>
+        <p class="helper-text">能力训练自动回答：只使用上方固定模型网关；下面保存的是非敏感角色/测试人格配置，API key 不会进入工作台偏好。</p>
+        <label>
+          自动回答时扮演的角色
+          <input id="pref-training-user-role" type="text" maxlength="120" placeholder="学生" />
+        </label>
+        <label>
+          对方角色
+          <input id="pref-training-counterpart-role" type="text" maxlength="120" placeholder="训练官" />
+        </label>
+        <label>
+          系统提示模式
+          <select id="pref-training-system-mode">
+            <option value="default">默认训练守卫</option>
+            <option value="custom">自定义系统提示</option>
+          </select>
+        </label>
+        <label>
+          自定义系统提示
+          <textarea id="pref-training-system-prompt" rows="3" maxlength="12000" placeholder="选择自定义模式时生效"></textarea>
+        </label>
+        <label>
+          全局回答限制
+          <textarea id="pref-training-global-constraints" rows="3" maxlength="8000" placeholder="例如：回答不超过三段，避免空泛表述"></textarea>
+        </label>
+        <label>
+          当前测试人格 ID
+          <input id="pref-training-profile-id" type="text" maxlength="80" placeholder="balanced" />
+        </label>
+        <label>
+          测试人格列表（JSON）
+          <textarea id="pref-training-profiles" rows="7" maxlength="30000" placeholder='例如：[{"id":"balanced","label":"普通学员","description":"认真回答","style":"简洁、真诚","fallbackHint":""}]'></textarea>
+          <small class="helper-text">每项支持 id、label、description、style、fallbackHint；最多 12 项。保存前会做本地归一化。</small>
+        </label>
+        <p class="helper-text">能力训练卡片注入参数：只影响确认写入时新建节点的默认配置。</p>
+        <label>
+          卡片模型 ID
+          <input id="pref-training-card-model" type="text" maxlength="120" placeholder="Doubao-Seed-1.6" />
+        </label>
+        <label>
+          卡片训练官名称
+          <input id="pref-training-card-trainer" type="text" maxlength="120" placeholder="agent" />
+        </label>
+        <label>
+          历史记录轮数
+          <input id="pref-training-card-history" type="number" min="-1" max="100" value="-1" />
+        </label>
+        <label>
+          互动轮数（0 表示按剧本或默认值）
+          <input id="pref-training-card-rounds" type="number" min="0" max="100" value="0" />
+        </label>
         <label>
           平台字段映射 platformFieldMap（V3.4 预研）
           <textarea id="pref-platform-map" class="pref-platform-map" rows="5" placeholder='JSON：字段名 → CSS 选择器，例如&#10;{&#10;  "卡片名称": "#card-title",&#10;  "开场白": "textarea[name=opening]"&#10;}'></textarea>
@@ -949,14 +1338,14 @@
           <label class="tab-option">
             <input id="tab-return-bookmark-enabled" type="checkbox" />
             <span>
-              <b>保存跳转前的页面</b>
-              <small>跳转后在网页左侧显示一个返回书签；仅为这个网页保存。</small>
+              <b>侧边显示页面标签</b>
+              <small>像浏览器标签一样列在网页左侧。只有新开页面才会增加，本页内跳转不会新增。</small>
             </span>
           </label>
           <label class="tab-option tab-option-secondary">
             <input id="tab-return-bookmark-visible" type="checkbox" checked />
             <span>
-              <b>显示返回书签</b>
+              <b>显示页面标签</b>
               <small>在网页内隐藏后，可回到这里重新显示。</small>
             </span>
           </label>
@@ -1052,6 +1441,13 @@
     <script src="./node_modules/@xterm/xterm/lib/xterm.js"></script>
     <script src="./node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
     <script src="./task-import-helpers.js"></script>
+    <script src="./webview-navigation-helpers.js"></script>
+    <script src="./webview-find-replace-helpers.js"></script>
+    <script src="./training-step-helpers.js"></script>
+    <script src="./training-agent-helpers.js"></script>
+    <script src="./training-llm-helpers.js"></script>
+    <script src="./training-card-helpers.js"></script>
+    <script src="./training-injection-helpers.js"></script>
     <script src="./renderer.js"></script>
   </body>
 </html>

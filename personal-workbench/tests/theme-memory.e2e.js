@@ -25,7 +25,7 @@ function record(name, ok, detail = "") {
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await page.waitForTimeout(1200);
 
-    record("default theme is sakura", await page.locator("body").getAttribute("data-theme") === "sakura");
+    record("default theme is morning", await page.locator("body").getAttribute("data-theme") === "morning");
 
     await page.evaluate(() => {
       localStorage.setItem("personal_workbench_tabs", JSON.stringify([
@@ -62,6 +62,24 @@ function record(name, ok, detail = "") {
       };
     });
     record("activating one tab mounts only one webview", active.webviews === 1 && active.deferred === 2 && active.active === "lazy-1", JSON.stringify(active));
+
+    await page.evaluate(() => {
+      activateTab("lazy-2");
+      toggleRightSidebar(true, "lazy-3");
+    });
+    await page.waitForTimeout(400);
+    await page.reload();
+    await page.waitForTimeout(900);
+    const restored = await page.evaluate(() => ({
+      active: document.querySelector(".tab-item.active")?.dataset.id || "",
+      rightOpen: document.querySelector(".app-shell")?.classList.contains("right-sidebar-open") === true,
+      rightTab: document.querySelector("#right-sidebar-body .tab-viewport.active")?.dataset.id || ""
+    }));
+    record(
+      "workspace restores active tab and right split",
+      restored.active === "lazy-2" && restored.rightOpen && restored.rightTab === "lazy-3",
+      JSON.stringify(restored)
+    );
   } catch (error) {
     record("theme and lifecycle e2e completed", false, String(error?.stack || error));
   } finally {

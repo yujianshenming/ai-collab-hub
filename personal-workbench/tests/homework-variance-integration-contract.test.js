@@ -14,6 +14,7 @@ test("homework variance integration keeps the sidecar boundary explicit", () => 
   const index = read("index.html");
   const server = fs.readFileSync(path.join(integration, "web_server.py"), "utf8");
   const engine = fs.readFileSync(path.join(integration, "polymas_grade_engine.py"), "utf8");
+  const homeworkUi = fs.readFileSync(path.join(integration, "web", "static", "index.html"), "utf8");
   const packageJson = JSON.parse(read("package.json"));
 
   assert.match(main, /homework-variance:start/);
@@ -31,7 +32,16 @@ test("homework variance integration keeps the sidecar boundary explicit", () => 
   assert.match(server, /MAX_UPLOAD_BYTES/);
   assert.match(server, /JOB_ID_RE/);
   assert.match(server, /resolve_job_file/);
+  assert.match(server, /score-breakdown/);
+  assert.match(server, /aggregate_score_breakdown/);
   assert.match(engine, /PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_SECRETS/);
+  assert.match(engine, /dimensionScores/);
+  assert.match(engine, /score-breakdown\.v1/);
+  assert.match(homeworkUi, /id="scoreTable"/);
+  assert.match(homeworkUi, /data-score-detail/);
+  assert.match(homeworkUi, /score-table-scroll/);
+  assert.match(homeworkUi, /max-height: min\(45vh, 520px\)/);
+  assert.match(homeworkUi, /id="historyCount"/);
 
   const extraResources = packageJson.build?.extraResources || [];
   assert.ok(extraResources.some((entry) => entry.to === "integrations/homework-variance"));

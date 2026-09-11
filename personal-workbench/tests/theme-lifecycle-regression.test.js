@@ -6,16 +6,16 @@ const test = require("node:test");
 const root = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
-test("sakura is the default and all four production themes are selectable", () => {
+test("morning is the default and all four production themes are selectable", () => {
   const html = read("index.html");
   const main = read("main.js");
 
-  assert.match(html, /<body data-theme="sakura">/);
+  assert.match(html, /<body data-theme="morning">/);
   for (const theme of ["sakura", "sky", "morning", "night"]) {
     assert.match(html, new RegExp(`<option value="${theme}">`));
     assert.match(main, new RegExp(`\\["sakura", "sky", "morning", "night"\\]\\.includes\\(prefs\\.theme\\)`));
   }
-  assert.match(main, /theme\s*=.*\? prefs\.theme : "sakura"/);
+  assert.match(main, /theme\s*=.*\? prefs\.theme : "morning"/);
 });
 
 test("theme switching covers global chrome, terminal, and responsive layouts", () => {

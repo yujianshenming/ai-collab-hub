@@ -35,7 +35,10 @@ test("local webviews receive scoped tokens rather than the session token", () =>
 
 test("cookie HTTP access requires an explicit HTTP(S) URL", () => {
   assert.match(mainSrc, /Cookie URL is required and must use http or https/);
-  assert.match(mainSrc, /workbenchSession\(\)\.cookies\.get\(filter\)/);
+  assert.match(mainSrc, /function getWorkbenchCookies\(details = \{\}, source = null\)/);
+  assert.match(mainSrc, /const targetSession = source\?\.cookies \? source : source\?\.session/);
+  assert.match(mainSrc, /targetSession\.cookies\.get\(filter\)/);
+  assert.doesNotMatch(mainSrc, /workbenchSession\(\)\.cookies\.get\(filter\)/);
   assert.ok(mainSrc.includes('if (!/^https?:\\/\\//i.test(String(filter.url || ""))) return [];'));
 });
 

@@ -1,6 +1,8 @@
 const DEFAULT_TABS = [
   { id: "evaluation", name: "评估", url: "https://www.wl363eval.top/" }
 ];
+const TRAINING_PLATFORM_NAV_HOST = "hike-teaching-center.polymas.com";
+const TRAINING_PLATFORM_HOME_URL = `https://${TRAINING_PLATFORM_NAV_HOST}/`;
 
 // 流水线 5 步统一模型：所有 stepper/进度条/芯片均从此常量派生，禁止散落硬编码
 const PIPELINE_STEPS = [
@@ -23,22 +25,33 @@ function pipelineStepIndex(step) {
 
 // 任务中心作为特殊内置视图的伪标签 id
 const TASK_CENTER_ID = "__taskcenter__";
+const TRAINING_ASSISTANT_ID = "__training_assistant__";
 const WEEKLY_REPORT_ID = "__weeklyreport__";
 const TOKENBOX_ID = "__tokenbox__";
 const HOMEWORK_VARIANCE_ID = "__homework_variance__";
+const HOMEWORK_INJECTOR_ID = "__homework_injector__";
+const DIAGNOSTICS_ID = "__diagnostics__";
 
 function isBuiltinViewId(id) {
-  return id === TASK_CENTER_ID || id === WEEKLY_REPORT_ID || id === TOKENBOX_ID || id === HOMEWORK_VARIANCE_ID;
+  return id === TASK_CENTER_ID || id === TRAINING_ASSISTANT_ID || id === WEEKLY_REPORT_ID || id === TOKENBOX_ID || id === HOMEWORK_VARIANCE_ID || id === HOMEWORK_INJECTOR_ID || id === DIAGNOSTICS_ID;
 }
 
 const storageKey = "personal_workbench_tabs";
 const sidebarStorageKey = "personal_workbench_sidebar_collapsed";
 const themeStorageKey = "personal_workbench_theme";
 const taskCenterViewStorageKey = "personal_workbench_task_center_view";
+const workspaceStateStorageKey = "personal_workbench_workspace_state";
+const trainingSessionStorageKey = "personal_workbench_training_session";
+const trainingSessionHistoryStorageKey = "personal_workbench_training_session_history";
 let tabs = readTabs();
-let activeTabId = TASK_CENTER_ID;
-let rightSplitTabId = null;
-let bottomSplitTabId = null;
+const sessionPartitionsByTabId = new Map();
+const tabSessionPreparationPromises = new Map();
+let tabSessionsReady = false;
+let tabSessionMigrationError = "";
+const restoredWorkspaceState = readWorkspaceState();
+let activeTabId = restoredWorkspaceState.activeTabId;
+let rightSplitTabId = restoredWorkspaceState.rightSplitTabId;
+let bottomSplitTabId = restoredWorkspaceState.bottomSplitTabId;
 let terminal;
 let fitAddon;
 
@@ -102,7 +115,7 @@ const TERMINAL_THEMES = {
 };
 
 function normalizeWorkbenchTheme(theme) {
-  return Object.hasOwn(TERMINAL_THEMES, theme) ? theme : "sakura";
+  return Object.hasOwn(TERMINAL_THEMES, theme) ? theme : "morning";
 }
 
 function terminalThemeFor(theme) {
@@ -117,13 +130,43 @@ function applyWorkbenchTheme(theme) {
   return normalized;
 }
 
-applyWorkbenchTheme(localStorage.getItem(themeStorageKey) || "sakura");
+applyWorkbenchTheme(localStorage.getItem(themeStorageKey) || "morning");
 let pointerDrag = null;
 let weeklyTasks = [];
 let weeklyTasksLoadedSuccessfully = false;
 let weeklyReports = [];
 let weeklyReportsLoadedSuccessfully = false;
 let activeWeeklyReport = null;
+let trainingContext = null;
+let trainingSteps = [];
+let trainingCards = [];
+let trainingPromptModifications = [];
+let trainingPromptHistoryEntries = [];
+let trainingPromptHistorySelection = "";
+let trainingPromptReportContent = "";
+let trainingPromptReportFileName = "";
+let trainingPromptTaskDocContent = "";
+let trainingPromptTaskDocFileName = "";
+let trainingPromptModifyBusy = false;
+let trainingInjectionSource = "";
+let trainingInjectionPreview = null;
+let trainingInjectedSteps = [];
+let trainingScriptHistory = [];
+let trainingRequestSequence = 0;
+let lastWebTabInfo = { url: "", title: "", tabId: "" };
+let trainingSession = null;
+let trainingSessionHistoryEntries = [];
+let trainingSessionHistorySelection = "";
+let trainingSessionHistoryExpandedIndex = -1;
+let trainingSessionHistoryEditing = false;
+let trainingChatBusy = false;
+let trainingAnswerBusy = false;
+let trainingAnswerRequestId = "";
+let trainingAutoRunning = false;
+let trainingAutoRunToken = 0;
+let trainingProPolling = false;
+let trainingProPollPromise = null;
+let trainingProWebContentsId = 0;
 let activeTokenboxSnapshot = null;
 let tokenboxLoading = false;
 let tokenboxRefreshQueued = false;
@@ -132,8 +175,27 @@ let activeTokenboxReconciliation = null;
 let tokenboxOperationLoading = false;
 let homeworkVarianceStartPromise = null;
 let homeworkVarianceLoaded = false;
+let homeworkInjectorStartPromise = null;
+let homeworkInjectorLoaded = false;
+let diagnosticsEvents = [];
+let diagnosticsFilters = { level: "", source: "", category: "", search: "" };
+let diagnosticsSelectedEvent = null;
+let diagnosticsIncident = null;
+let diagnosticsChat = [];
+let diagnosticsAnalysisRequestId = "";
+let diagnosticsAnalysisBusy = false;
+let diagnosticsReport = "";
+let diagnosticsAiConfig = { configured: null, defaultModel: "", error: false };
+let diagnosticsLastErrorStack = "";
+let diagnosticsShare = { active: false };
+let diagnosticsCaptureBusy = false;
+let diagnosticsShareBusy = false;
+let diagnosticsShareExpiryTimer = null;
+let pageFindReplaceWebview = null;
+let pageFindReplaceRequestId = 0;
+let pageFindReplaceInspectTimer = null;
 let taskTransitionGeneration = 0;
-let taskRailCollapsed = false;
+let taskRailCollapsed = restoredWorkspaceState.taskRailCollapsed;
 let pipelineState = {
   active: false,
   taskId: null,
@@ -224,23 +286,151 @@ const elements = {
   crumbSub: document.querySelector("#crumb-sub"),
   addressBar: document.querySelector("#address-bar"),
   reloadButton: document.querySelector("#reload-button"),
+  pageFindReplaceButton: document.querySelector("#page-find-replace-button"),
+  pageFindReplacePanel: document.querySelector("#page-find-replace-panel"),
+  pageFindReplaceClose: document.querySelector("#page-find-replace-close"),
+  pageFindQuery: document.querySelector("#page-find-query"),
+  pageReplaceValue: document.querySelector("#page-replace-value"),
+  pageFindPrevious: document.querySelector("#page-find-previous"),
+  pageFindNext: document.querySelector("#page-find-next"),
+  pageReplaceOne: document.querySelector("#page-replace-one"),
+  pageReplaceAll: document.querySelector("#page-replace-all"),
+  pageFindReplaceStatus: document.querySelector("#page-find-replace-status"),
   menuMorePop: document.querySelector("#menu-more-pop"),
   menuMoreButton: document.querySelector("#menu-more-button"),
   menuSettingsButton: document.querySelector("#menu-settings-button"),
+  menuFindReplaceButton: document.querySelector("#menu-find-replace-button"),
   menuReloadButton: document.querySelector("#menu-reload-button"),
   navTaskCenter: document.querySelector("#nav-task-center"),
+  navTrainingAssistant: document.querySelector("#nav-training-assistant"),
   navWeeklyReport: document.querySelector("#nav-weekly-report"),
   navTokenbox: document.querySelector("#nav-tokenbox"),
   navHomeworkVariance: document.querySelector("#nav-homework-variance"),
+  navHomeworkInjector: document.querySelector("#nav-homework-injector"),
+  navDiagnostics: document.querySelector("#nav-diagnostics"),
+  diagnosticsBadge: document.querySelector("#diagnostics-badge"),
+  reportProblemButton: document.querySelector("#report-problem-button"),
   taskCenterBadge: document.querySelector("#task-center-badge"),
   taskCenterView: document.querySelector("#task-center-view"),
+  trainingAssistantView: document.querySelector("#training-assistant-view"),
+  trainingOpenPlatform: document.querySelector("#training-open-platform"),
+  trainingTaskUrl: document.querySelector("#training-task-url"),
+  trainingOpenTaskUrl: document.querySelector("#training-open-task-url"),
+  trainingContextRefresh: document.querySelector("#training-context-refresh"),
+  trainingStepRefresh: document.querySelector("#training-step-refresh"),
+  trainingContextStatus: document.querySelector("#training-context-status"),
+  trainingTaskId: document.querySelector("#training-task-id"),
+  trainingTaskKind: document.querySelector("#training-task-kind"),
+  trainingCourseId: document.querySelector("#training-course-id"),
+  trainingAuthState: document.querySelector("#training-auth-state"),
+  trainingPageTitle: document.querySelector("#training-page-title"),
+  trainingPageUrl: document.querySelector("#training-page-url"),
+  trainingStepCount: document.querySelector("#training-step-count"),
+  trainingStepList: document.querySelector("#training-step-list"),
+  trainingCardRefresh: document.querySelector("#training-card-refresh"),
+  trainingCardCount: document.querySelector("#training-card-count"),
+  trainingCardEditor: document.querySelector("#training-card-editor"),
+  trainingPromptReportFile: document.querySelector("#training-prompt-report-file"),
+  trainingPromptReportName: document.querySelector("#training-prompt-report-name"),
+  trainingPromptReportClear: document.querySelector("#training-prompt-report-clear"),
+  trainingPromptTaskDocFile: document.querySelector("#training-prompt-task-doc-file"),
+  trainingPromptTaskDocName: document.querySelector("#training-prompt-task-doc-name"),
+  trainingPromptTaskDocClear: document.querySelector("#training-prompt-task-doc-clear"),
+  trainingPromptModel: document.querySelector("#training-prompt-model"),
+  trainingPromptModelTest: document.querySelector("#training-prompt-model-test"),
+  trainingPromptModelStatus: document.querySelector("#training-prompt-model-status"),
+  trainingPromptFeedback: document.querySelector("#training-prompt-feedback"),
+  trainingPromptAiModify: document.querySelector("#training-prompt-ai-modify"),
+  trainingPromptHistory: document.querySelector("#training-prompt-history"),
+  trainingPromptClearHistory: document.querySelector("#training-prompt-clear-history"),
+  trainingPromptDownload: document.querySelector("#training-prompt-download"),
+  trainingPromptHistorySelect: document.querySelector("#training-prompt-history-select"),
+  trainingPromptHistoryRollback: document.querySelector("#training-prompt-history-rollback"),
+  trainingPromptHistoryDelete: document.querySelector("#training-prompt-history-delete"),
+  trainingPromptDownloadAll: document.querySelector("#training-prompt-download-all"),
+  trainingPromptDownloadSelected: document.querySelector("#training-prompt-download-selected"),
+  trainingPromptDownloadPath: document.querySelector("#training-prompt-download-path"),
+  trainingPromptDownloadStatus: document.querySelector("#training-prompt-download-status"),
+  trainingPromptPreview: document.querySelector("#training-prompt-preview"),
+  trainingInjectionSourceStatus: document.querySelector("#training-injection-source-status"),
+  trainingInjectionLoad: document.querySelector("#training-injection-load"),
+  trainingInjectionPreviewRun: document.querySelector("#training-injection-preview-run"),
+  trainingScriptHistory: document.querySelector("#training-script-history"),
+  trainingScriptHistorySelect: document.querySelector("#training-script-history-select"),
+  trainingInjectionPreview: document.querySelector("#training-injection-preview"),
+  trainingInjectionApply: document.querySelector("#training-injection-apply"),
+  trainingPlatformConfig: document.querySelector("#training-platform-config"),
+  trainingBackgroundGenerate: document.querySelector("#training-background-generate"),
+  trainingInjectionSummary: document.querySelector("#training-injection-summary"),
+  trainingChatState: document.querySelector("#training-chat-state"),
+  trainingChatStart: document.querySelector("#training-chat-start"),
+  trainingChatAutoAnswer: document.querySelector("#training-chat-auto-answer"),
+  trainingChatAutoRun: document.querySelector("#training-chat-auto-run"),
+  trainingChatHistory: document.querySelector("#training-chat-history"),
+  trainingChatExport: document.querySelector("#training-chat-export"),
+  trainingChatReset: document.querySelector("#training-chat-reset"),
+  trainingChatMessages: document.querySelector("#training-chat-messages"),
+  trainingChatForm: document.querySelector("#training-chat-form"),
+  trainingChatInput: document.querySelector("#training-chat-input"),
+  trainingChatSend: document.querySelector("#training-chat-send"),
+  trainingSessionHistoryDialog: document.querySelector("#training-session-history-dialog"),
+  trainingSessionHistoryClose: document.querySelector("#training-session-history-close"),
+  trainingSessionHistoryCloseBottom: document.querySelector("#training-session-history-close-bottom"),
+  trainingSessionHistoryClear: document.querySelector("#training-session-history-clear"),
+  trainingSessionHistoryList: document.querySelector("#training-session-history-list"),
+  trainingSessionHistoryTitle: document.querySelector("#training-session-history-title"),
+  trainingSessionHistoryMeta: document.querySelector("#training-session-history-meta"),
+  trainingSessionHistoryRenameForm: document.querySelector("#training-session-history-rename-form"),
+  trainingSessionHistoryNameInput: document.querySelector("#training-session-history-name-input"),
+  trainingSessionHistoryRenameSave: document.querySelector("#training-session-history-rename-save"),
+  trainingSessionHistoryRenameCancel: document.querySelector("#training-session-history-rename-cancel"),
+  trainingSessionHistoryRename: document.querySelector("#training-session-history-rename"),
+  trainingSessionHistoryRestore: document.querySelector("#training-session-history-restore"),
+  trainingSessionHistoryExportTxt: document.querySelector("#training-session-history-export-txt"),
+  trainingSessionHistoryExportDocx: document.querySelector("#training-session-history-export-docx"),
+  trainingSessionHistoryDelete: document.querySelector("#training-session-history-delete"),
+  trainingSessionHistoryDetail: document.querySelector("#training-session-history-detail"),
+  trainingSessionHistoryStatus: document.querySelector("#training-session-history-status"),
   weeklyReportView: document.querySelector("#weekly-report-view"),
   tokenboxView: document.querySelector("#tokenbox-view"),
   homeworkVarianceView: document.querySelector("#homework-variance-view"),
+  homeworkInjectorView: document.querySelector("#homework-injector-view"),
+  diagnosticsView: document.querySelector("#diagnostics-view"),
+  diagnosticsEventList: document.querySelector("#diagnostics-event-list"),
+  diagnosticsFilterLevel: document.querySelector("#diagnostics-filter-level"),
+  diagnosticsFilterSource: document.querySelector("#diagnostics-filter-source"),
+  diagnosticsFilterCategory: document.querySelector("#diagnostics-filter-category"),
+  diagnosticsFilterSearch: document.querySelector("#diagnostics-filter-search"),
+  diagnosticsAiStatus: document.querySelector("#diagnostics-ai-status"),
+  diagnosticsEventDetail: document.querySelector("#diagnostics-event-detail"),
+  diagnosticsIncidentDescription: document.querySelector("#diagnostics-incident-description"),
+  diagnosticsLookback: document.querySelector("#diagnostics-lookback"),
+  diagnosticsCaptureButton: document.querySelector("#diagnostics-capture-button"),
+  diagnosticsShareStatus: document.querySelector("#diagnostics-share-status"),
+  diagnosticsShareButton: document.querySelector("#diagnostics-share-button"),
+  diagnosticsRevokeShareButton: document.querySelector("#diagnostics-revoke-share-button"),
+  diagnosticsAnalyzeButton: document.querySelector("#diagnostics-analyze-button"),
+  diagnosticsCancelButton: document.querySelector("#diagnostics-cancel-button"),
+  diagnosticsFinalizeButton: document.querySelector("#diagnostics-finalize-button"),
+  diagnosticsScreenshotPreview: document.querySelector("#diagnostics-screenshot-preview"),
+  diagnosticsScreenshotToggle: document.querySelector("#diagnostics-screenshot-toggle"),
+  diagnosticsSourceToggle: document.querySelector("#diagnostics-source-toggle"),
+  diagnosticsChat: document.querySelector("#diagnostics-chat"),
+  diagnosticsChatInput: document.querySelector("#diagnostics-chat-input"),
+  diagnosticsChatSend: document.querySelector("#diagnostics-chat-send"),
+  diagnosticsReport: document.querySelector("#diagnostics-report"),
+  diagnosticsCopyJson: document.querySelector("#diagnostics-copy-json"),
+  diagnosticsCopyReport: document.querySelector("#diagnostics-copy-report"),
+  diagnosticsExportButton: document.querySelector("#diagnostics-export-button"),
+  diagnosticsClearButton: document.querySelector("#diagnostics-clear-button"),
   homeworkVarianceStatus: document.querySelector("#homework-variance-status"),
   homeworkVarianceFrame: document.querySelector("#homework-variance-frame"),
   homeworkVarianceEmpty: document.querySelector("#homework-variance-empty"),
   homeworkVarianceRetry: document.querySelector("#homework-variance-retry"),
+  homeworkInjectorStatus: document.querySelector("#homework-injector-status"),
+  homeworkInjectorFrame: document.querySelector("#homework-injector-frame"),
+  homeworkInjectorEmpty: document.querySelector("#homework-injector-empty"),
+  homeworkInjectorRetry: document.querySelector("#homework-injector-retry"),
   tokenboxProvider: document.querySelector("#tokenbox-provider"),
   tokenboxRange: document.querySelector("#tokenbox-range"),
   tokenboxRefresh: document.querySelector("#tokenbox-refresh"),
@@ -351,6 +541,7 @@ const elements = {
   railArtifacts: document.querySelector("#rail-artifacts"),
   railCards: document.querySelector("#rail-cards"),
   railCardsStream: document.querySelector("#rail-cards-stream"),
+  railCardsGenerate: document.querySelector("#rail-cards-generate"),
   railCardsReparse: document.querySelector("#rail-cards-reparse"),
   railHermes: document.querySelector("#rail-hermes"),
   railPause: document.querySelector("#rail-pause"),
@@ -383,6 +574,17 @@ const elements = {
   prefAiTestRun: document.querySelector("#pref-ai-test-run"),
   prefAiRefreshModels: document.querySelector("#pref-ai-refresh-models"),
   prefAiTestResult: document.querySelector("#pref-ai-test-result"),
+  prefTrainingUserRole: document.querySelector("#pref-training-user-role"),
+  prefTrainingCounterpartRole: document.querySelector("#pref-training-counterpart-role"),
+  prefTrainingSystemMode: document.querySelector("#pref-training-system-mode"),
+  prefTrainingSystemPrompt: document.querySelector("#pref-training-system-prompt"),
+  prefTrainingGlobalConstraints: document.querySelector("#pref-training-global-constraints"),
+  prefTrainingProfileId: document.querySelector("#pref-training-profile-id"),
+  prefTrainingProfiles: document.querySelector("#pref-training-profiles"),
+  prefTrainingCardModel: document.querySelector("#pref-training-card-model"),
+  prefTrainingCardTrainer: document.querySelector("#pref-training-card-trainer"),
+  prefTrainingCardHistory: document.querySelector("#pref-training-card-history"),
+  prefTrainingCardRounds: document.querySelector("#pref-training-card-rounds"),
   importPreviewDialog: document.querySelector("#import-preview-dialog"),
   importPreviewSummary: document.querySelector("#import-preview-summary"),
   importPreviewGroups: document.querySelector("#import-preview-groups"),
@@ -405,24 +607,205 @@ function isTestResidueTab(tab) {
   return /harness/i.test(name) || /<[a-z!\/]|onerror\s*=|__xss/i.test(name);
 }
 
+function normalizeWorkbenchWebviewUrl(value) {
+  const rawUrl = String(value || "");
+  const normalizer = window.workbenchNavigation?.normalizeTeacherShellEntryUrl;
+  return typeof normalizer === "function" ? normalizer(rawUrl) : rawUrl;
+}
+
+function normalizeKnownPlatformTab(tab) {
+  if (!tab || !["web", "local-web"].includes(tab.type)) return tab;
+  let next = tab;
+  let changed = false;
+  const copy = () => {
+    if (next === tab) next = { ...tab };
+    changed = true;
+  };
+
+  for (const field of ["url", "lastSessionUrl", "lastVisitedUrl", "returnBookmarkUrl"]) {
+    const normalized = normalizeWorkbenchWebviewUrl(tab[field]);
+    if (normalized && normalized !== tab[field]) {
+      copy();
+      next[field] = normalized;
+    }
+  }
+
+  if (Array.isArray(tab.pageTabs)) {
+    const pages = tab.pageTabs.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const normalized = normalizeWorkbenchWebviewUrl(entry.url);
+      if (!normalized || normalized === entry.url) return entry;
+      copy();
+      return { ...entry, url: normalized };
+    });
+    if (changed) next.pageTabs = pages;
+  }
+
+  if (Array.isArray(tab.returnBookmarkHistory)) {
+    const history = tab.returnBookmarkHistory.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const normalized = normalizeWorkbenchWebviewUrl(entry.url);
+      if (!normalized || normalized === entry.url) return entry;
+      copy();
+      return { ...entry, url: normalized };
+    });
+    if (changed) next.returnBookmarkHistory = history;
+  }
+
+  return next;
+}
+
 function readTabs() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
     if (!Array.isArray(saved) || !saved.length) return DEFAULT_TABS;
     const cleaned = saved.filter((tab) => !isTestResidueTab(tab));
+    const migrated = cleaned.map(normalizeKnownPlatformTab);
     if (cleaned.length !== saved.length) {
       localStorage.setItem(storageKey, JSON.stringify(cleaned));
       console.warn(`已清理 ${saved.length - cleaned.length} 个测试残留标签`);
     }
-    return cleaned.length ? cleaned : DEFAULT_TABS;
+    if (migrated.some((tab, index) => tab !== cleaned[index]) || cleaned.length !== saved.length) {
+      localStorage.setItem(storageKey, JSON.stringify(migrated));
+    }
+    return migrated.length ? migrated : DEFAULT_TABS;
   } catch {
     return DEFAULT_TABS;
+  }
+}
+
+function normalizeWorkspaceDimension(value, min, max) {
+  const match = String(value || "").trim().match(/^(\d+(?:\.\d+)?)px$/i);
+  if (!match) return "";
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return "";
+  return `${Math.round(Math.max(min, Math.min(max, number)))}px`;
+}
+
+function readWorkspaceState() {
+  const fallback = {
+    activeTabId: localStorage.getItem("personal_workbench_active") || TASK_CENTER_ID,
+    rightSplitTabId: null,
+    bottomSplitTabId: null,
+    rightSidebarOpen: false,
+    bottomSidebarOpen: false,
+    terminalOpen: false,
+    taskRailCollapsed: false,
+    sidebarCollapsed: localStorage.getItem(sidebarStorageKey) === "true",
+    terminalHeight: "",
+    rightSidebarWidth: "",
+    bottomSidebarHeight: ""
+  };
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(workspaceStateStorageKey) || "{}") || {};
+  } catch {
+    saved = {};
+  }
+  const validTabId = (id) => typeof id === "string" && tabs.some((tab) => tab.id === id);
+  const requestedActive = saved.activeTabId || fallback.activeTabId;
+  const activeTab = isBuiltinViewId(requestedActive) || validTabId(requestedActive)
+    ? requestedActive
+    : TASK_CENTER_ID;
+  const canSplit = !isBuiltinViewId(activeTab);
+  const rightOpen = canSplit && saved.rightSidebarOpen === true && validTabId(saved.rightSplitTabId) && saved.rightSplitTabId !== activeTab;
+  const rightId = rightOpen ? saved.rightSplitTabId : null;
+  const bottomOpen = canSplit && saved.bottomSidebarOpen === true
+    && validTabId(saved.bottomSplitTabId)
+    && saved.bottomSplitTabId !== activeTab
+    && saved.bottomSplitTabId !== rightId;
+  return {
+    activeTabId: activeTab,
+    rightSplitTabId: rightId,
+    bottomSplitTabId: bottomOpen ? saved.bottomSplitTabId : null,
+    rightSidebarOpen: rightOpen,
+    bottomSidebarOpen: bottomOpen,
+    terminalOpen: saved.terminalOpen === true,
+    taskRailCollapsed: saved.taskRailCollapsed === true,
+    sidebarCollapsed: saved.sidebarCollapsed === true || fallback.sidebarCollapsed,
+    terminalHeight: normalizeWorkspaceDimension(saved.terminalHeight, 180, 1600),
+    rightSidebarWidth: normalizeWorkspaceDimension(saved.rightSidebarWidth, 280, 1800),
+    bottomSidebarHeight: normalizeWorkspaceDimension(saved.bottomSidebarHeight, 150, 1600)
+  };
+}
+
+function saveWorkspaceState() {
+  const appShell = document.querySelector(".app-shell");
+  const workspace = document.querySelector("#workspace");
+  const terminalPanel = document.querySelector("#terminal-panel");
+  const style = document.documentElement.style;
+  const state = {
+    version: 1,
+    activeTabId,
+    rightSplitTabId: appShell?.classList.contains("right-sidebar-open") ? rightSplitTabId : null,
+    bottomSplitTabId: workspace?.classList.contains("bottom-sidebar-open") ? bottomSplitTabId : null,
+    rightSidebarOpen: Boolean(appShell?.classList.contains("right-sidebar-open") && rightSplitTabId),
+    bottomSidebarOpen: Boolean(workspace?.classList.contains("bottom-sidebar-open") && bottomSplitTabId),
+    terminalOpen: Boolean(terminalPanel?.classList.contains("open")),
+    taskRailCollapsed: Boolean(taskRailCollapsed),
+    sidebarCollapsed: Boolean(appShell?.classList.contains("sidebar-collapsed")),
+    terminalHeight: normalizeWorkspaceDimension(style.getPropertyValue("--terminal-height"), 180, 1600),
+    rightSidebarWidth: normalizeWorkspaceDimension(style.getPropertyValue("--right-sidebar-width"), 280, 1800),
+    bottomSidebarHeight: normalizeWorkspaceDimension(style.getPropertyValue("--bottom-sidebar-height"), 150, 1600)
+  };
+  try {
+    localStorage.setItem(workspaceStateStorageKey, JSON.stringify(state));
+  } catch {
+    // Workspace restoration is best effort and must not block navigation.
   }
 }
 
 function saveTabs() {
   localStorage.setItem(storageKey, JSON.stringify(tabs));
   window.workbench.updateTabsList(tabs);
+  saveWorkspaceState();
+}
+
+function webTabSessionInput(tab) {
+  if (!tab || !["web", "local-web"].includes(tab.type || "web")) return null;
+  return { id: String(tab.id || ""), type: tab.type || "web", url: String(tab.url || "") };
+}
+
+async function prepareRendererTabSessions(requestedTabs = tabs) {
+  const inputs = (Array.isArray(requestedTabs) ? requestedTabs : [])
+    .map(webTabSessionInput)
+    .filter((tab) => tab?.id);
+  if (!window.workbench?.prepareTabSessions) {
+    tabSessionMigrationError = "工作台未提供标签会话准备接口";
+    return false;
+  }
+  try {
+    const result = await window.workbench.prepareTabSessions(inputs);
+    if (!result?.ok) {
+      tabSessionMigrationError = String(result?.migration?.error || result?.error || "网页会话迁移失败，请重启后重试");
+      tabSessionsReady = false;
+      return false;
+    }
+    for (const item of Array.isArray(result.sessions) ? result.sessions : []) {
+      const id = String(item?.tabId || "");
+      const partition = String(item?.partition || "");
+      if (id && partition) sessionPartitionsByTabId.set(id, partition);
+    }
+    tabSessionsReady = true;
+    if (result.migration?.ok !== false) tabSessionMigrationError = "";
+    return true;
+  } catch (error) {
+    tabSessionMigrationError = error?.message || "网页会话准备失败，请重试";
+    tabSessionsReady = false;
+    return false;
+  }
+}
+
+async function prepareOneRendererTabSession(tab) {
+  if (!webTabSessionInput(tab)) return true;
+  if (sessionPartitionsByTabId.has(tab.id)) return true;
+  if (!tabSessionPreparationPromises.has(tab.id)) {
+    const promise = prepareRendererTabSessions([tab]).finally(() => {
+      tabSessionPreparationPromises.delete(tab.id);
+    });
+    tabSessionPreparationPromises.set(tab.id, promise);
+  }
+  return tabSessionPreparationPromises.get(tab.id);
 }
 
 function normalizeUrl(value) {
@@ -438,6 +821,9 @@ function normalizeUrl(value) {
 
 // ============ 网页返回书签（纯函数，供渲染层与测试共用） ============
 
+const RETURN_BOOKMARK_HISTORY_LIMIT = 20;
+const PAGE_TAB_LIMIT = RETURN_BOOKMARK_HISTORY_LIMIT;
+
 function normalizeReturnBookmarkUrl(value) {
   const text = String(value || "").trim();
   if (!text) return "";
@@ -449,36 +835,313 @@ function normalizeReturnBookmarkUrl(value) {
   }
 }
 
-function nextReturnBookmarkState(tab, nextUrl) {
+function returnBookmarkUrlKey(value) {
+  const normalized = normalizeReturnBookmarkUrl(value);
+  if (!normalized) return "";
+  try {
+    const parsed = new URL(normalized);
+    // A trailing slash is not a meaningful page distinction for the
+    // workbench's return list. Keep the stored/loadable URL intact, but use
+    // one stable comparison key so did-navigate and did-navigate-in-page do
+    // not create two entries for the same destination.
+    if (parsed.pathname.length > 1) parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+    return parsed.href;
+  } catch {
+    return normalized;
+  }
+}
+
+function sameReturnBookmarkUrl(left, right) {
+  const leftKey = returnBookmarkUrlKey(left);
+  const rightKey = returnBookmarkUrlKey(right);
+  return Boolean(leftKey && rightKey && leftKey === rightKey);
+}
+
+function normalizeReturnBookmarkTitle(value) {
+  const title = String(value || "").replace(/\s+/g, " ").trim();
+  return title.length > 160 ? `${title.slice(0, 157)}...` : title;
+}
+
+function isUrlLikeWebTabName(value) {
+  const text = normalizeReturnBookmarkTitle(value);
+  if (!text) return true;
+  if (normalizeReturnBookmarkUrl(text)) return true;
+  return /^(?:https?:\/\/)?(?:www\.)?(?:localhost(?::\d+)?|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/:?#].*)?$/i.test(text);
+}
+
+function readableWebTabTitle(url) {
+  const normalized = normalizeReturnBookmarkUrl(url);
+  if (!normalized) return "";
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    let pathname = parsed.pathname || "";
+    try {
+      pathname = decodeURIComponent(pathname);
+    } catch {
+      // Keep the encoded path when it is not valid UTF-8.
+    }
+    pathname = pathname.replace(/^\/+|\/+$/g, "");
+    return normalizeReturnBookmarkTitle(`${host}${pathname ? `/${pathname}` : ""}`) || "网页";
+  } catch {
+    return "";
+  }
+}
+
+function resolveWebTabName(tab, pageTitle = "", currentUrl = "") {
+  const currentName = normalizeReturnBookmarkTitle(tab?.name);
+  const pageManaged = tab?.nameSource === "page";
+  if (tab?.nameSource === "custom" && currentName) return currentName;
+  if (!pageManaged && currentName && !isUrlLikeWebTabName(currentName)) return currentName;
+
+  const title = normalizeReturnBookmarkTitle(pageTitle);
+  if (title && !isUrlLikeWebTabName(title)) return title;
+  return readableWebTabTitle(currentUrl || tab?.lastVisitedUrl || tab?.url) || currentName || "网页";
+}
+
+function normalizeReturnBookmarkEntry(raw) {
+  const source = raw && typeof raw === "object" ? raw : { url: raw };
+  const url = normalizeReturnBookmarkUrl(source.url);
+  if (!url) return null;
+  return { url, title: normalizeReturnBookmarkTitle(source.title) };
+}
+
+function choosePageTabTitle(nextTitle = "", previousTitle = "") {
+  for (const value of [nextTitle, previousTitle]) {
+    const title = normalizeReturnBookmarkTitle(value);
+    if (title && !isUrlLikeWebTabName(title)) return title;
+  }
+  return "";
+}
+
+function pageTabDisplayTitle(entry) {
+  const title = choosePageTabTitle(entry?.title);
+  return title || "页面";
+}
+
+function normalizePageTabEntries(tab) {
+  const current = normalizeReturnBookmarkUrl(tab?.lastVisitedUrl || tab?.url);
+  const currentTitle = choosePageTabTitle(tab?.lastVisitedTitle);
+  const rawTabs = Array.isArray(tab?.pageTabs) ? tab.pageTabs : [];
+  const entries = [];
+  for (const raw of rawTabs) {
+    const entry = normalizeReturnBookmarkEntry(raw);
+    if (!entry || entries.some((item) => sameReturnBookmarkUrl(item.url, entry.url))) continue;
+    entry.title = choosePageTabTitle(entry.title);
+    entries.push(entry);
+    if (entries.length >= PAGE_TAB_LIMIT) break;
+  }
+  if (current) {
+    const existing = entries.find((item) => sameReturnBookmarkUrl(item.url, current));
+    if (existing) {
+      if (currentTitle) existing.title = currentTitle;
+    } else {
+      entries.push({ url: current, title: currentTitle });
+      if (entries.length > PAGE_TAB_LIMIT) entries.splice(0, entries.length - PAGE_TAB_LIMIT);
+    }
+  }
+  return entries;
+}
+
+function normalizeReturnBookmarkEntries(tab) {
+  const current = normalizeReturnBookmarkUrl(tab?.lastVisitedUrl || tab?.url);
+  return normalizePageTabEntries(tab).filter((entry) => !sameReturnBookmarkUrl(entry.url, current));
+}
+
+function normalizeReturnBookmarkHistory(tab) {
+  return normalizeReturnBookmarkEntries(tab).map((entry) => entry.url);
+}
+
+function writeReturnBookmarkHistory(tab, history) {
+  const current = normalizeReturnBookmarkUrl(tab?.lastVisitedUrl || tab?.url);
+  const normalized = [];
+  for (const raw of Array.isArray(history) ? history : []) {
+    const entry = normalizeReturnBookmarkEntry(raw);
+    if (!entry || sameReturnBookmarkUrl(entry.url, current) || normalized.some((item) => sameReturnBookmarkUrl(item.url, entry.url))) continue;
+    entry.title = choosePageTabTitle(entry.title);
+    normalized.push(entry);
+    if (normalized.length >= RETURN_BOOKMARK_HISTORY_LIMIT) break;
+  }
+  if (normalized.length) {
+    tab.returnBookmarkHistory = normalized;
+    tab.returnBookmarkUrl = normalized[0].url;
+    if (normalized[0].title) tab.returnBookmarkTitle = normalized[0].title;
+    else delete tab.returnBookmarkTitle;
+  } else {
+    delete tab.returnBookmarkHistory;
+    delete tab.returnBookmarkUrl;
+    delete tab.returnBookmarkTitle;
+  }
+  return normalized;
+}
+
+function writePageTabs(tab, entries, activeUrl = "") {
+  const current = normalizeReturnBookmarkUrl(activeUrl || tab?.lastVisitedUrl || tab?.url);
+  const normalized = [];
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const entry = normalizeReturnBookmarkEntry(raw);
+    if (!entry || normalized.some((item) => sameReturnBookmarkUrl(item.url, entry.url))) continue;
+    entry.title = choosePageTabTitle(entry.title);
+    normalized.push(entry);
+    if (normalized.length >= PAGE_TAB_LIMIT) break;
+  }
+  if (current && !normalized.some((item) => sameReturnBookmarkUrl(item.url, current))) {
+    normalized.push({
+      url: current,
+      title: choosePageTabTitle(tab?.lastVisitedTitle)
+    });
+  }
+  if (normalized.length) tab.pageTabs = normalized;
+  else delete tab.pageTabs;
+  writeReturnBookmarkHistory(tab, normalized.filter((entry) => !sameReturnBookmarkUrl(entry.url, current)));
+  return normalized;
+}
+
+function nextReturnBookmarkState(tab, nextUrl, nextTitle = "", options = {}) {
   const current = { ...(tab || {}) };
   const next = normalizeReturnBookmarkUrl(nextUrl);
   if (!current.returnBookmarkEnabled || !next) return current;
 
   const previous = normalizeReturnBookmarkUrl(current.lastVisitedUrl || current.url);
+  const previousTitle = choosePageTabTitle(current.lastVisitedTitle);
+  const incomingTitle = choosePageTabTitle(nextTitle);
+  const navigationType = typeof options === "string" ? options : options?.navigationType || "navigate";
+  let tabs = normalizePageTabEntries(current);
+
   current.lastVisitedUrl = next;
-  if (previous && previous !== next) {
-    current.returnBookmarkUrl = previous;
-  } else if (normalizeReturnBookmarkUrl(current.returnBookmarkUrl) === next) {
-    current.returnBookmarkUrl = "";
+  if (incomingTitle) current.lastVisitedTitle = incomingTitle;
+  else if (!sameReturnBookmarkUrl(next, previous)) current.lastVisitedTitle = previousTitle;
+
+  if (navigationType === "new-page") {
+    if (previous) {
+      const existingPrevious = tabs.find((entry) => sameReturnBookmarkUrl(entry.url, previous));
+      if (existingPrevious) {
+        if (previousTitle) existingPrevious.title = previousTitle;
+      } else {
+        tabs.push({ url: previous, title: previousTitle });
+      }
+    }
+    const existingNext = tabs.find((entry) => sameReturnBookmarkUrl(entry.url, next));
+    if (existingNext) {
+      if (incomingTitle) existingNext.title = incomingTitle;
+    } else {
+      tabs.push({ url: next, title: incomingTitle });
+    }
+  } else {
+    const existingNext = tabs.find((entry) => sameReturnBookmarkUrl(entry.url, next));
+    if (existingNext) {
+      if (incomingTitle) existingNext.title = incomingTitle;
+    } else {
+      const currentIndex = previous
+        ? tabs.findIndex((entry) => sameReturnBookmarkUrl(entry.url, previous))
+        : -1;
+      if (currentIndex >= 0) {
+        tabs[currentIndex] = {
+          url: next,
+          title: choosePageTabTitle(incomingTitle, tabs[currentIndex].title || previousTitle)
+        };
+      } else {
+        tabs.push({ url: next, title: incomingTitle || previousTitle });
+      }
+    }
   }
+
+  writePageTabs(current, tabs, next);
   return current;
 }
 
-function swapReturnBookmarkState(tab, currentUrl) {
+function swapReturnBookmarkState(tab, currentUrl, targetUrl = "") {
   const current = { ...(tab || {}) };
-  const target = normalizeReturnBookmarkUrl(current.returnBookmarkUrl);
   const from = normalizeReturnBookmarkUrl(currentUrl || current.lastVisitedUrl || current.url);
-  if (!current.returnBookmarkEnabled || !target || target === from) {
+  const fromTitle = choosePageTabTitle(current.lastVisitedTitle);
+  const tabs = normalizePageTabEntries(current);
+  const target = normalizeReturnBookmarkUrl(targetUrl);
+  const targetEntry = tabs.find((entry) => sameReturnBookmarkUrl(entry.url, target));
+  if (!current.returnBookmarkEnabled || !target || sameReturnBookmarkUrl(target, from) || !targetEntry) {
     return { tab: current, target: "" };
   }
+  const fromEntry = tabs.find((entry) => sameReturnBookmarkUrl(entry.url, from));
+  if (fromEntry && fromTitle) fromEntry.title = fromTitle;
   current.lastVisitedUrl = target;
-  current.returnBookmarkUrl = from && from !== target ? from : "";
+  current.lastVisitedTitle = choosePageTabTitle(targetEntry.title);
+  writePageTabs(current, tabs, target);
   return { tab: current, target };
 }
 
+function removeReturnBookmarkHistoryEntry(tab, targetUrl) {
+  const current = { ...(tab || {}) };
+  const target = normalizeReturnBookmarkUrl(targetUrl);
+  const tabs = normalizePageTabEntries(current).filter((entry) => !sameReturnBookmarkUrl(entry.url, target));
+  const active = normalizeReturnBookmarkUrl(current.lastVisitedUrl || current.url);
+  if (sameReturnBookmarkUrl(active, target)) {
+    const nextActive = tabs[0];
+    if (nextActive) {
+      current.lastVisitedUrl = nextActive.url;
+      current.lastVisitedTitle = choosePageTabTitle(nextActive.title);
+    }
+  }
+  writePageTabs(current, tabs, current.lastVisitedUrl);
+  return current;
+}
+
+function clearReturnBookmarkHistory(tab) {
+  const current = { ...(tab || {}) };
+  const active = normalizeReturnBookmarkUrl(current.lastVisitedUrl || current.url);
+  writePageTabs(current, active ? [{ url: active, title: choosePageTabTitle(current.lastVisitedTitle) }] : [], active);
+  return current;
+}
+
+// Decide what the toolbar "back" button should do. The webview's native
+// history is frequently empty because a tab is (re)opened by loading a deep
+// page as `src` (that wipes native back/forward), so we fall back to the
+// custom return-bookmark stack and finally to the tab's home URL. This
+// guarantees the user can always escape a page - the previous "stuck on a
+// page, cannot go back" bug.
+function resolveBackNavigation(tab, canGoBackNative) {
+  const current = tab || {};
+  if (canGoBackNative) return { type: "native" };
+  const home = normalizeReturnBookmarkUrl(current.url);
+  if (home) return { type: "home", url: home };
+  return { type: "none" };
+}
+
+// Decide how a tab's webview should be initially loaded when (re)opened, and
+// whether the previously visited page should be "replayed" AFTER the home
+// page finishes loading. Replaying (home -> last page) rebuilds a native back
+// history so `webview.goBack()` returns to the home page instead of being
+// empty - this fixes the "stuck on a deep page, cannot go back" bug at the
+// navigation layer, not just in the back-button handler.
+function buildInitialWebviewLoad(tab) {
+  const current = tab || {};
+  const home = normalizeReturnBookmarkUrl(current.url);
+  const saved =
+    normalizeReturnBookmarkUrl(current.lastSessionUrl) ||
+    normalizeReturnBookmarkUrl(current.lastVisitedUrl);
+
+  // A configured tab always starts from its configured entry. Saved navigation
+  // is retained as a manual page-return entry and must never be replayed on
+  // startup or on every tab switch.
+  if (!home) {
+    return { initialUrl: "", replayUrl: null, savedUrl: saved, error: "invalid-home" };
+  }
+  return { initialUrl: home, replayUrl: null, savedUrl: saved };
+}
+
+window.resolveBackNavigation = resolveBackNavigation;
+window.buildInitialWebviewLoad = buildInitialWebviewLoad;
+
 window.normalizeReturnBookmarkUrl = normalizeReturnBookmarkUrl;
+window.resolveWebTabName = resolveWebTabName;
+window.normalizeReturnBookmarkEntry = normalizeReturnBookmarkEntry;
+window.normalizeReturnBookmarkEntries = normalizeReturnBookmarkEntries;
+window.normalizePageTabEntries = normalizePageTabEntries;
+window.pageTabDisplayTitle = pageTabDisplayTitle;
+window.normalizeReturnBookmarkHistory = normalizeReturnBookmarkHistory;
+window.writeReturnBookmarkHistory = writeReturnBookmarkHistory;
 window.nextReturnBookmarkState = nextReturnBookmarkState;
 window.swapReturnBookmarkState = swapReturnBookmarkState;
+window.removeReturnBookmarkHistoryEntry = removeReturnBookmarkHistoryEntry;
+window.clearReturnBookmarkHistory = clearReturnBookmarkHistory;
 
 // 标签图标：按应用类别显示矢量图标，网页类标签拿到真实 favicon 后优先显示 favicon
 const TAB_ICON_SVG_ATTRS = 'width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -893,7 +1556,9 @@ function swapTabs(id1, id2) {
 function returnBookmarkDestinationLabel(url) {
   try {
     const parsed = new URL(url);
-    return parsed.hostname || parsed.pathname || url;
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    const label = `${parsed.hostname || parsed.protocol}${path}`;
+    return label.length > 96 ? `${label.slice(0, 93)}...` : label;
   } catch {
     return url;
   }
@@ -905,31 +1570,269 @@ function refreshReturnBookmarkControl(tab, rail, webview) {
   try {
     currentUrl = webview?.getURL?.() || currentUrl;
   } catch {}
-  const target = normalizeReturnBookmarkUrl(tab.returnBookmarkUrl);
+  const pages = normalizePageTabEntries({ ...tab, lastVisitedUrl: currentUrl });
   const visible = Boolean(
     tab.returnBookmarkEnabled
     && !tab.returnBookmarkHidden
-    && target
-    && target !== normalizeReturnBookmarkUrl(currentUrl)
+    && pages.length > 1
   );
   rail.hidden = !visible;
-  if (!visible) return;
-  const destination = returnBookmarkDestinationLabel(target);
+  const historyToggle = rail.querySelector(".page-return-history-toggle");
+  const historyCount = rail.querySelector(".page-return-count");
+  const historyMenu = rail.querySelector(".page-return-menu");
   const action = rail.querySelector(".page-return-action");
-  action.title = `返回上一页面：${destination}`;
-  action.setAttribute("aria-label", `返回上一页面：${destination}`);
+  if (historyCount) historyCount.textContent = pages.length > 9 ? "9+" : String(pages.length);
+  if (historyToggle) {
+    historyToggle.hidden = !visible;
+    historyToggle.setAttribute("aria-label", `查看已打开的 ${pages.length} 个页面`);
+    historyToggle.title = `已打开 ${pages.length} 个页面`;
+  }
+  if (action) {
+    const currentEntry = pages.find((entry) => sameReturnBookmarkUrl(entry.url, currentUrl)) || pages[0];
+    const label = pageTabDisplayTitle(currentEntry);
+    action.title = pages.length > 1 ? `已打开 ${pages.length} 个页面，当前：${label}` : label;
+    action.setAttribute("aria-label", action.title);
+  }
+  if (historyMenu) {
+    const wasOpen = !historyMenu.hidden;
+    historyMenu.hidden = true;
+    historyMenu.replaceChildren();
+    if (visible && pages.length) {
+      const header = document.createElement("div");
+      header.className = "page-return-menu-header";
+      const headerText = document.createElement("span");
+      headerText.textContent = "已打开的页面";
+      header.append(headerText);
+      historyMenu.append(header);
+
+      pages.forEach((entry, index) => {
+        const active = sameReturnBookmarkUrl(entry.url, currentUrl);
+        const item = document.createElement("div");
+        item.className = `page-return-menu-item page-tab-item${active ? " active" : ""}`;
+        item.dataset.returnIndex = String(index);
+        item.setAttribute("role", "option");
+        const titleText = pageTabDisplayTitle(entry);
+        item.title = titleText;
+
+        const openButton = document.createElement("button");
+        openButton.type = "button";
+        openButton.className = "page-return-menu-open page-tab-open";
+        openButton.setAttribute("aria-label", titleText);
+        openButton.setAttribute("aria-current", active ? "page" : "false");
+        const indexLabel = document.createElement("span");
+        indexLabel.className = "page-return-menu-index";
+        indexLabel.textContent = String(index + 1);
+        const label = document.createElement("span");
+        label.className = "page-return-menu-label";
+        const title = document.createElement("span");
+        title.className = "page-return-menu-title page-tab-title";
+        title.textContent = titleText;
+        label.append(title);
+        openButton.append(indexLabel, label);
+        openButton.addEventListener("click", () => rail._navigateReturnBookmark?.(entry.url));
+
+        const removeButton = document.createElement("button");
+        removeButton.type = "button";
+        removeButton.className = "page-return-menu-remove page-tab-close";
+        removeButton.textContent = "×";
+        removeButton.setAttribute("aria-label", `关闭 ${titleText}`);
+        removeButton.title = "关闭这个页面";
+        removeButton.addEventListener("click", (event) => {
+          event.stopPropagation();
+          rail._removeReturnBookmark?.(entry.url);
+        });
+        item.append(openButton, removeButton);
+        historyMenu.append(item);
+      });
+      if (wasOpen) historyMenu.hidden = false;
+    }
+  }
 }
 
-function recordReturnBookmarkNavigation(tab, nextUrl, rail, webview) {
+function recordReturnBookmarkNavigation(tab, nextUrl, rail, webview, navigationType = "") {
   if (!tab.returnBookmarkEnabled) return;
   const previousUrl = tab.lastVisitedUrl || "";
-  const previousBookmark = tab.returnBookmarkUrl || "";
-  const nextState = nextReturnBookmarkState(tab, nextUrl);
+  const previousTabs = JSON.stringify(tab.pageTabs || []);
+  const previousTitle = tab.lastVisitedTitle || "";
+  const liveTitle = choosePageTabTitle(tab.lastVisitedTitle);
+  const nextState = nextReturnBookmarkState(tab, nextUrl, liveTitle, { navigationType });
   Object.assign(tab, nextState);
-  if (tab.lastVisitedUrl !== previousUrl || tab.returnBookmarkUrl !== previousBookmark) {
+  if (
+    tab.lastVisitedUrl !== previousUrl
+    || JSON.stringify(tab.pageTabs || []) !== previousTabs
+    || tab.lastVisitedTitle !== previousTitle
+  ) {
     saveTabs();
   }
   refreshReturnBookmarkControl(tab, rail, webview);
+}
+
+function rememberTabSessionUrl(tab, nextUrl) {
+  const normalized = normalizeReturnBookmarkUrl(nextUrl);
+  if (!normalized || tab.lastSessionUrl === normalized) return false;
+  tab.lastSessionUrl = normalized;
+  return true;
+}
+
+const webviewNavigationIntents = new WeakMap();
+const pendingNewPages = new Map();
+const webviewReloads = new WeakSet();
+
+function rememberPendingNewPage(webContentsId, url) {
+  const id = Number(webContentsId);
+  const normalized = normalizeReturnBookmarkUrl(url) || String(url || "").trim();
+  if (!id || !normalized) return;
+  pendingNewPages.set(id, { url: normalized, expires: Date.now() + 2500 });
+}
+
+function consumePendingNewPage(webview, navigationUrl = "") {
+  if (!webview) return false;
+  let id = 0;
+  try { id = Number(webview.getWebContentsId?.()); } catch {}
+  if (!id || !pendingNewPages.has(id)) return false;
+  const pending = pendingNewPages.get(id);
+  pendingNewPages.delete(id);
+  if (!pending || Date.now() > pending.expires) return false;
+  return !navigationUrl || sameReturnBookmarkUrl(pending.url, navigationUrl) || Boolean(pending.url);
+}
+const webviewLoadRecovery = new WeakMap();
+const RETRYABLE_WEBVIEW_LOAD_ERRORS = new Set([
+  -2,   // ERR_FAILED
+  -21,  // ERR_NETWORK_CHANGED
+  -100, // ERR_CONNECTION_CLOSED
+  -101, // ERR_CONNECTION_RESET
+  -102, // ERR_CONNECTION_REFUSED
+  -103, // ERR_CONNECTION_ABORTED
+  -105, // ERR_NAME_NOT_RESOLVED
+  -106, // ERR_INTERNET_DISCONNECTED
+  -109, // ERR_ADDRESS_UNREACHABLE
+  -118, // ERR_TIMED_OUT
+  -324  // ERR_EMPTY_RESPONSE
+]);
+const WEBVIEW_LOAD_RETRY_DELAYS_MS = [300, 1000, 2500];
+
+function clearWebviewLoadRecovery(webview) {
+  if (!webview) return;
+  const state = webviewLoadRecovery.get(webview);
+  if (state?.timer) clearTimeout(state.timer);
+  webviewLoadRecovery.delete(webview);
+}
+
+function isWebviewLoadRecoveryPending(webview) {
+  const state = webviewLoadRecovery.get(webview);
+  return Boolean(state?.timer || state?.retrying);
+}
+
+function scheduleWebviewLoadRecovery(tab, webview, event) {
+  if (!tab || !webview || !event?.isMainFrame) return false;
+  const errorCode = Number(event.errorCode);
+  if (!RETRYABLE_WEBVIEW_LOAD_ERRORS.has(errorCode)) return false;
+
+  let targetUrl = String(event.validatedURL || "").trim();
+  if (!targetUrl) {
+    try { targetUrl = webview.getURL?.() || ""; } catch {}
+  }
+  targetUrl = normalizeWorkbenchWebviewUrl(
+    targetUrl || tab.lastSessionUrl || tab.lastVisitedUrl || tab.url || ""
+  );
+  if (!targetUrl) return false;
+
+  const previous = webviewLoadRecovery.get(webview);
+  if (previous?.targetUrl !== targetUrl && previous?.timer) clearTimeout(previous.timer);
+  const attempt = previous?.targetUrl === targetUrl ? previous.attempt + 1 : 1;
+  if (attempt > WEBVIEW_LOAD_RETRY_DELAYS_MS.length) {
+    clearWebviewLoadRecovery(webview);
+    if (tab.id === activeTabId) {
+      showToast("网页加载失败，请点击刷新重试", "error");
+    }
+    return false;
+  }
+
+  const state = { targetUrl, attempt, timer: null, retrying: false };
+  state.timer = setTimeout(() => {
+    if (webviewLoadRecovery.get(webview) !== state || !webview.isConnected) return;
+    state.timer = null;
+    state.retrying = true;
+    markWebviewNavigationIntent(webview, "retry");
+    webview.loadURL(targetUrl).catch(() => {});
+  }, WEBVIEW_LOAD_RETRY_DELAYS_MS[attempt - 1]);
+  webviewLoadRecovery.set(webview, state);
+  return true;
+}
+
+function markWebviewNavigationIntent(webview, navigationType) {
+  if (webview && navigationType) {
+    if (navigationType !== "retry") clearWebviewLoadRecovery(webview);
+    webviewNavigationIntents.set(webview, navigationType);
+  }
+}
+
+function takeWebviewNavigationIntent(webview) {
+  if (!webview) return "";
+  const intent = webviewNavigationIntents.get(webview) || "";
+  webviewNavigationIntents.delete(webview);
+  return intent;
+}
+
+function markWebviewReload(webview) {
+  if (!webview) return;
+  webviewReloads.add(webview);
+  markWebviewNavigationIntent(webview, "reload");
+}
+
+function isWebviewReloading(webview) {
+  return Boolean(webview && webviewReloads.has(webview));
+}
+
+function clearWebviewReload(webview) {
+  if (webview) webviewReloads.delete(webview);
+}
+
+// Teacher-center pages can briefly expose a standalone route
+// (/agent-course-full/...) before the qiankun shell route is applied
+// (/tch-hike/agent-course-full/...). Re-loading the canonical URL from a
+// navigation event creates a second native history entry. When the user then
+// clicks Back, Electron revisits the standalone entry and this handler loads
+// the same canonical page again, making Back appear to do nothing. Replace
+// only the current history entry so the visible URL stays canonical without
+// changing the browser history sequence.
+function replaceWebviewHistoryEntry(webview, sourceUrl, targetUrl) {
+  if (!webview || !sourceUrl || !targetUrl || sourceUrl === targetUrl) return;
+  try {
+    const source = new URL(sourceUrl);
+    const target = new URL(targetUrl);
+    if (source.origin !== target.origin) return;
+    const serializedTarget = JSON.stringify(target.href);
+    webview.executeJavaScript(`(() => {
+      try {
+        if (location.href !== ${serializedTarget}) {
+          history.replaceState(history.state, document.title, ${serializedTarget});
+        }
+        return location.href;
+      } catch {
+        return "";
+      }
+    })()`, true).catch((error) => {
+      console.warn("规范化网页历史地址失败:", error);
+    });
+  } catch {
+    // Ignore malformed or non-web URLs; the normal navigation state remains.
+  }
+}
+
+function updateWebTabNameFromPage(tab, webview, pageTitle = "") {
+  if (!tab || (tab.type && !["web", "local-web"].includes(tab.type))) return false;
+  let currentUrl = tab.lastVisitedUrl || tab.url || "";
+  try {
+    currentUrl = webview?.getURL?.() || currentUrl;
+  } catch {}
+  const nextName = resolveWebTabName(tab, pageTitle, currentUrl);
+  if (!nextName || nextName === tab.name) return false;
+  tab.name = nextName;
+  tab.nameSource = "page";
+  saveTabs();
+  renderTabs();
+  return true;
 }
 
 function createPageReturnBookmark(tab, webview) {
@@ -937,20 +1840,28 @@ function createPageReturnBookmark(tab, webview) {
   rail.className = "page-return-bookmark";
   rail.hidden = true;
   rail.innerHTML = `
-    <button class="page-return-action" type="button" aria-label="返回上一页面">
+    <button class="page-return-action" type="button" aria-label="已打开的页面">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="m15 18-6-6 6-6"></path>
-        <path d="M9 12h8"></path>
+        <rect x="4" y="5" width="16" height="4" rx="1.2"></rect>
+        <rect x="4" y="11" width="16" height="4" rx="1.2"></rect>
+        <rect x="4" y="17" width="11" height="4" rx="1.2"></rect>
       </svg>
     </button>
-    <button class="page-return-hide" type="button" aria-label="隐藏返回书签" title="隐藏这个书签">×</button>
+    <button class="page-return-history-toggle" type="button" aria-label="查看已打开的页面" aria-expanded="false" hidden>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 6h16M4 12h16M4 18h16"></path>
+      </svg>
+      <span class="page-return-count">0</span>
+    </button>
+    <div class="page-return-menu" role="listbox" aria-label="已打开的页面" hidden></div>
+    <button class="page-return-hide" type="button" aria-label="隐藏页面标签" title="隐藏页面标签">×</button>
   `;
-  rail.querySelector(".page-return-action").addEventListener("click", () => {
+  const navigateToReturnBookmark = (targetUrl = "") => {
     let currentUrl = tab.lastVisitedUrl || tab.url || "";
     try {
       currentUrl = webview.getURL() || currentUrl;
     } catch {}
-    const result = swapReturnBookmarkState(tab, currentUrl);
+    const result = swapReturnBookmarkState(tab, currentUrl, targetUrl);
     if (!result.target) {
       refreshReturnBookmarkControl(tab, rail, webview);
       return;
@@ -958,15 +1869,55 @@ function createPageReturnBookmark(tab, webview) {
     Object.assign(tab, result.tab);
     saveTabs();
     refreshReturnBookmarkControl(tab, rail, webview);
+    markWebviewNavigationIntent(webview, "page-tab");
     webview.loadURL(result.target).catch((error) => {
-      console.warn("返回书签导航失败:", error);
+      console.warn("切换页面标签失败:", error);
     });
-  });
+  };
+
+  const closeReturnBookmarkMenu = () => {
+    const menu = rail.querySelector(".page-return-menu");
+    const toggle = rail.querySelector(".page-return-history-toggle");
+    if (menu) menu.hidden = true;
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  };
+  const openReturnBookmarkMenu = () => {
+    const menu = rail.querySelector(".page-return-menu");
+    const toggle = rail.querySelector(".page-return-history-toggle");
+    if (!menu || !toggle || toggle.hidden) return;
+    const shouldOpen = menu.hidden;
+    menu.hidden = !shouldOpen;
+    toggle.setAttribute("aria-expanded", String(shouldOpen));
+  };
+  rail._navigateReturnBookmark = (targetUrl) => {
+    closeReturnBookmarkMenu();
+    navigateToReturnBookmark(targetUrl);
+  };
+  rail._removeReturnBookmark = (targetUrl) => {
+    const currentUrl = normalizeReturnBookmarkUrl(tab.lastVisitedUrl || tab.url);
+    const nextTab = removeReturnBookmarkHistoryEntry(tab, targetUrl);
+    delete tab.pageTabs;
+    delete tab.returnBookmarkHistory;
+    delete tab.returnBookmarkUrl;
+    delete tab.returnBookmarkTitle;
+    Object.assign(tab, nextTab);
+    saveTabs();
+    refreshReturnBookmarkControl(tab, rail, webview);
+    if (sameReturnBookmarkUrl(currentUrl, targetUrl) && tab.lastVisitedUrl && !sameReturnBookmarkUrl(tab.lastVisitedUrl, currentUrl)) {
+      markWebviewNavigationIntent(webview, "page-tab");
+      webview.loadURL(tab.lastVisitedUrl).catch((error) => {
+        console.warn("关闭页面后切换失败:", error);
+      });
+    }
+  };
+  rail.querySelector(".page-return-action").addEventListener("click", () => openReturnBookmarkMenu());
+  rail.querySelector(".page-return-history-toggle").addEventListener("click", () => openReturnBookmarkMenu());
   rail.querySelector(".page-return-hide").addEventListener("click", () => {
     tab.returnBookmarkHidden = true;
     saveTabs();
     refreshReturnBookmarkControl(tab, rail, webview);
   });
+  refreshReturnBookmarkControl(tab, rail, webview);
   return rail;
 }
 
@@ -976,45 +1927,96 @@ function createTabViewport(tab, { deferWeb = true } = {}) {
   viewport.dataset.id = tab.id;
 
   const type = tab.type || "web";
+  const webTab = type === "web" || type === "local-web";
 
-  if ((type === "web" || type === "local-web") && deferWeb) {
+  if (webTab && (deferWeb || !sessionPartitionsByTabId.has(tab.id))) {
     viewport.dataset.webDeferred = "true";
     const placeholder = document.createElement("div");
     placeholder.className = "webview-placeholder";
-    placeholder.textContent = "正在启动网页工作区…";
+    placeholder.textContent = tabSessionMigrationError
+      ? `网页会话迁移失败：${tabSessionMigrationError}`
+      : !normalizeReturnBookmarkUrl(tab.url)
+        ? "此网页标签没有有效的配置入口，请编辑标签后重试。"
+        : "正在启动网页工作区…";
     viewport.append(placeholder);
-  } else if (type === "web" || type === "local-web") {
+  } else if (webTab) {
     const localAppRegistration = type === "local-web" && tab.localPath
       ? window.workbench.registerLocalApp(tab.id, tab.localPath)
       : Promise.resolve(true);
 
     const webview = document.createElement("webview");
     webview.className = "tab-webview";
-    webview.src = tab.returnBookmarkEnabled
-      ? (normalizeReturnBookmarkUrl(tab.lastVisitedUrl) || tab.url || "")
-      : (tab.url || "");
-    webview.partition = "persist:personal-workbench";
-    webview.setAttribute("allowpopups", "false");
+    // A new webview starts at the configured entry. Electron keeps its live
+    // page, form and scroll state while the viewport is moved between panes.
+    const loadPlan = buildInitialWebviewLoad(tab);
+    const initialUrl = normalizeWorkbenchWebviewUrl(loadPlan.initialUrl);
+    const partition = sessionPartitionsByTabId.get(tab.id);
+    let initialNavigationPending = Boolean(initialUrl);
+    webview.partition = partition;
+    webview.preload = new URL("./training-pro-autopilot-bridge.js", window.location.href).href;
+    // Let Electron deliver target=_blank/window.open to the main-process policy
+    // handler. The handler denies child windows and reuses this webview, so the
+    // page still opens inside the workbench and can be recorded by the bookmark rail.
+    webview.setAttribute("allowpopups", "true");
     webview.setAttribute("webpreferences", "contextIsolation=no");
 
     webview.addEventListener("did-start-loading", () => {
       if (tab.id === activeTabId) elements.reloadButton.classList.add("loading");
     });
     webview.addEventListener("did-stop-loading", () => {
+      const recoveryPending = isWebviewLoadRecoveryPending(webview);
+      if (!recoveryPending) clearWebviewLoadRecovery(webview);
       if (tab.id === activeTabId) {
         elements.reloadButton.classList.remove("loading");
         updateAddressFromWebview(webview);
       }
+      if (recoveryPending) {
+        clearWebviewReload(webview);
+        return;
+      }
+      clearWebviewReload(webview);
+    });
+    webview.addEventListener("did-fail-load", (event) => {
+      scheduleWebviewLoadRecovery(tab, webview, event);
+      if (event.isMainFrame) clearWebviewReload(webview);
     });
     const returnBookmark = createPageReturnBookmark(tab, webview);
-    const handleMainFrameNavigation = (event) => {
+    const handleMainFrameNavigation = (event, inPage = false) => {
       if (event.isMainFrame === false) return;
-      recordReturnBookmarkNavigation(tab, event.url, returnBookmark, webview);
+      const navigationIntent = takeWebviewNavigationIntent(webview);
+      clearWebviewLoadRecovery(webview);
+      const normalizedUrl = normalizeWorkbenchWebviewUrl(event.url);
+      const navigationUrl = normalizedUrl && normalizedUrl !== event.url
+        ? normalizedUrl
+        : event.url;
+      if (normalizedUrl && normalizedUrl !== event.url) {
+        replaceWebviewHistoryEntry(webview, event.url, normalizedUrl);
+      }
+      if (initialNavigationPending) {
+        initialNavigationPending = false;
+        updateWebTabNameFromPage(tab, webview);
+        updateAddressFromWebview(webview);
+        return;
+      }
+      const sessionChanged = rememberTabSessionUrl(tab, navigationUrl);
+      if (tab.returnBookmarkEnabled) {
+        let navigationType = isWebviewReloading(webview) ? "reload" : navigationIntent;
+        if (consumePendingNewPage(webview, navigationUrl)) navigationType = "new-page";
+        if (!navigationType) navigationType = inPage ? "in-page" : "navigate";
+        recordReturnBookmarkNavigation(tab, navigationUrl, returnBookmark, webview, navigationType);
+      }
+      else if (sessionChanged) saveTabs();
+      updateWebTabNameFromPage(tab, webview);
       updateAddressFromWebview(webview);
+      if (pageFindReplaceWebview === webview) schedulePageFindReplaceInspect();
     };
-    webview.addEventListener("did-navigate", handleMainFrameNavigation);
-    webview.addEventListener("did-navigate-in-page", handleMainFrameNavigation);
+    webview.addEventListener("did-navigate", (event) => handleMainFrameNavigation(event, false));
+    webview.addEventListener("did-navigate-in-page", (event) => handleMainFrameNavigation(event, true));
     webview.addEventListener("dom-ready", () => {
+      try {
+        const webContentsId = webview.getWebContentsId?.();
+        if (webContentsId) void window.workbench.registerTabWebContents(tab.id, webContentsId);
+      } catch {}
       fitWebviewZoom();
       const currentUrl = webview.getURL() || tab.url || "";
       if (isRegisteredLocalAppUrl(tab, currentUrl)) {
@@ -1023,9 +2025,26 @@ function createTabViewport(tab, { deferWeb = true } = {}) {
           webview.executeJavaScript(`window.__workbenchSessionToken = ${JSON.stringify(token)};`).catch(() => {});
         });
       }
+      if (pageFindReplaceWebview === webview) schedulePageFindReplaceInspect();
     });
     webview.addEventListener("page-title-updated", (event) => {
-      if (tab.id === activeTabId && event.title) elements.activeTitle.textContent = tab.name;
+      const rawTitle = normalizeReturnBookmarkTitle(event.title);
+      const title = rawTitle && !isUrlLikeWebTabName(rawTitle) ? rawTitle : "";
+      updateWebTabNameFromPage(tab, webview, title);
+      if (title && tab.returnBookmarkEnabled) {
+        let currentUrl = tab.lastVisitedUrl || tab.url || "";
+        try { currentUrl = webview.getURL?.() || currentUrl; } catch {}
+        const pages = normalizePageTabEntries(tab).map((entry) => (
+          sameReturnBookmarkUrl(entry.url, currentUrl)
+            ? { ...entry, title }
+            : entry
+        ));
+        tab.lastVisitedTitle = title;
+        writePageTabs(tab, pages, currentUrl);
+        saveTabs();
+        refreshReturnBookmarkControl(tab, returnBookmark, webview);
+      }
+      if (tab.id === activeTabId && (title || rawTitle)) elements.activeTitle.textContent = tab.name;
     });
     webview.addEventListener("page-favicon-updated", (event) => {
       const favicon = (event.favicons || []).find((url) => isSafeFaviconUrl(url)) || "";
@@ -1101,6 +2120,14 @@ function createTabViewport(tab, { deferWeb = true } = {}) {
     viewport.append(webview);
     viewport.append(resizer);
     viewport.append(extPanel);
+
+    // Configure the session before attaching the initial URL. Assigning src
+    // while detached can race a slow remote page and leave a blank webview.
+    if (initialUrl) {
+      queueMicrotask(() => {
+        if (webview.isConnected) webview.src = initialUrl;
+      });
+    }
 
   } else if (type === "desktop-app") {
     const embedMode = !!tab.embedMode;
@@ -1583,6 +2610,19 @@ function ensureTabViewportLoaded(tabId) {
   const tab = tabs.find((candidate) => candidate.id === tabId);
   if (!tab) return viewport;
 
+  if (!sessionPartitionsByTabId.has(tab.id)) {
+    void prepareOneRendererTabSession(tab).then((ready) => {
+      const currentViewport = document.querySelector(`.tab-viewport[data-id="${tab.id}"]`);
+      if (!ready || !currentViewport?.dataset.webDeferred) return;
+      const loaded = createTabViewport(tab, { deferWeb: false });
+      currentViewport.replaceWith(loaded);
+      if (tab.id === activeTabId || tab.id === rightSplitTabId || tab.id === bottomSplitTabId) {
+        activateTab(tab.id, { autoExpand: false });
+      }
+    });
+    return viewport;
+  }
+
   const loadedViewport = createTabViewport(tab, { deferWeb: false });
   viewport.remove();
   return loadedViewport;
@@ -1987,16 +3027,1805 @@ async function renderHomeworkVarianceCenter() {
   }
 }
 
+function setHomeworkInjectorStatus(message, state = "") {
+  if (!elements.homeworkInjectorStatus) return;
+  elements.homeworkInjectorStatus.textContent = message;
+  elements.homeworkInjectorStatus.dataset.state = state;
+}
+
+async function renderHomeworkInjectorCenter() {
+  if (!elements.homeworkInjectorFrame || homeworkInjectorLoaded) return;
+  if (homeworkInjectorStartPromise) return homeworkInjectorStartPromise;
+
+  setHomeworkInjectorStatus("正在准备本地注入服务…", "loading");
+  if (elements.homeworkInjectorRetry) elements.homeworkInjectorRetry.hidden = true;
+  homeworkInjectorStartPromise = (async () => {
+    const result = await window.workbench.startHomeworkInjector();
+    if (!result?.success || !result.url) {
+      throw new Error(result?.error || "作业注入服务启动失败");
+    }
+    elements.homeworkInjectorFrame.src = result.url;
+    elements.homeworkInjectorFrame.hidden = false;
+    if (elements.homeworkInjectorEmpty) elements.homeworkInjectorEmpty.hidden = true;
+    homeworkInjectorLoaded = true;
+    setHomeworkInjectorStatus("本地注入服务已就绪，数据保存在工作台用户目录。", "ready");
+  })();
+  try {
+    await homeworkInjectorStartPromise;
+  } catch (error) {
+    homeworkInjectorLoaded = false;
+    if (elements.homeworkInjectorFrame) {
+      elements.homeworkInjectorFrame.hidden = true;
+      elements.homeworkInjectorFrame.removeAttribute("src");
+    }
+    if (elements.homeworkInjectorEmpty) elements.homeworkInjectorEmpty.hidden = false;
+    setHomeworkInjectorStatus(error?.message || String(error), "error");
+    if (elements.homeworkInjectorRetry) elements.homeworkInjectorRetry.hidden = false;
+  } finally {
+    homeworkInjectorStartPromise = null;
+  }
+}
+
+function setTrainingStatus(message, state = "") {
+  if (!elements.trainingContextStatus) return;
+  elements.trainingContextStatus.textContent = message;
+  elements.trainingContextStatus.dataset.state = state;
+}
+
+function trainingContextUnavailableMessage(context) {
+  if (!context?.ok) return context?.error || "无法读取当前网页上下文";
+  if (context.isPlatform) {
+    return "当前工作台网页标签是教师平台主页，不是具体能力训练任务页。请在工作台网页标签内进入带 trainTaskId 的任务页，再刷新页面上下文；外部 Edge 标签不会自动同步。";
+  }
+  try {
+    if (new URL(String(context.url || "")).hostname.toLowerCase() === "login.zhihuishu.com") {
+      return "当前工作台网页标签是教师平台登录页。请先完成登录，然后在工作台网页标签内打开 URL 含 trainTaskId 的能力训练任务页，再刷新页面上下文；外部 Edge 标签不会自动同步。";
+    }
+  } catch {}
+  return "当前工作台活动页不是教师平台训练页。请点击“打开教师平台”，在工作台网页标签内登录并进入带 trainTaskId 的能力训练任务页，再刷新页面上下文；外部 Edge 标签不会自动同步。";
+}
+
+function renderTrainingSteps() {
+  if (!elements.trainingStepList) return;
+  elements.trainingStepList.replaceChildren();
+  if (elements.trainingStepCount) elements.trainingStepCount.textContent = `${trainingSteps.length} 步`;
+  if (!trainingSteps.length) {
+    const empty = document.createElement("div");
+    empty.className = "training-empty";
+    empty.textContent = trainingContext?.isPro
+      ? "Pro 页面不使用普通脚本步骤；点击“连接 Pro”开始实时训练。"
+      : trainingContext?.isTraining
+      ? "当前接口没有返回可显示的脚本步骤。"
+      : "先打开带有 trainTaskId 的能力训练页面，再读取步骤。";
+    elements.trainingStepList.append(empty);
+    return;
+  }
+
+  trainingSteps.forEach((step, index) => {
+    const item = document.createElement("div");
+    item.className = "training-step-item";
+
+    const order = document.createElement("span");
+    order.className = "training-step-order";
+    order.textContent = String(index + 1);
+
+    const nameWrap = document.createElement("div");
+    nameWrap.style.minWidth = "0";
+    const name = document.createElement("div");
+    name.className = "training-step-name";
+    name.textContent = step.name || "未命名步骤";
+    const id = document.createElement("div");
+    id.className = "training-step-id";
+    id.textContent = step.id;
+    nameWrap.append(name, id);
+
+    const type = document.createElement("span");
+    type.className = "training-step-type";
+    type.textContent = step.type || "STEP";
+    item.append(order, nameWrap, type);
+    if (trainingContext?.isTraining && !trainingContext.isPro && !["SCRIPT_START", "SCRIPT_END"].includes(step.type)) {
+      const debug = document.createElement("button");
+      debug.className = "btn btn-ghost btn-sm training-step-debug";
+      debug.type = "button";
+      debug.dataset.trainingDebugStep = step.id;
+      debug.textContent = "调试运行";
+      debug.disabled = trainingChatBusy || trainingAutoRunning;
+      item.append(debug);
+    }
+    elements.trainingStepList.append(item);
+  });
+}
+
+const TRAINING_PROMPT_REFERENCE_MAX_BYTES = 64 * 1024;
+const TRAINING_PROMPT_REFERENCE_MAX_FILE_BYTES = 256 * 1024;
+
+function trainingPromptReferenceByteLength(value) {
+  const text = String(value ?? "");
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).byteLength;
+  return unescape(encodeURIComponent(text)).length;
+}
+
+function clipTrainingPromptReference(value) {
+  const text = String(value ?? "").replace(/\r\n?/g, "\n").trim();
+  if (trainingPromptReferenceByteLength(text) <= TRAINING_PROMPT_REFERENCE_MAX_BYTES) return text;
+  const encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+  let clipped = "";
+  let bytes = 0;
+  for (const character of text) {
+    const characterBytes = encoder ? encoder.encode(character).byteLength : unescape(encodeURIComponent(character)).length;
+    if (bytes + characterBytes > TRAINING_PROMPT_REFERENCE_MAX_BYTES) break;
+    clipped += character;
+    bytes += characterBytes;
+  }
+  return clipped;
+}
+
+function readTrainingPromptFile(file) {
+  if (typeof file?.text === "function") return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error || new Error("无法读取参考文件"));
+    reader.readAsText(file, "UTF-8");
+  });
+}
+
+function trainingPromptReferenceExtensionAllowed(kind, fileName) {
+  const name = String(fileName || "").trim();
+  return kind === "report"
+    ? /\.(?:md|txt)$/i.test(name)
+    : /\.(?:md|txt|doc|docx)$/i.test(name);
+}
+
+function setTrainingPromptReference(kind, fileName = "", content = "") {
+  const isReport = kind === "report";
+  const name = String(fileName || "");
+  const value = String(content || "");
+  if (isReport) {
+    trainingPromptReportFileName = name;
+    trainingPromptReportContent = value;
+  } else {
+    trainingPromptTaskDocFileName = name;
+    trainingPromptTaskDocContent = value;
+  }
+  const nameElement = isReport ? elements.trainingPromptReportName : elements.trainingPromptTaskDocName;
+  const clearElement = isReport ? elements.trainingPromptReportClear : elements.trainingPromptTaskDocClear;
+  if (nameElement) {
+    nameElement.textContent = name
+      ? `${name}（${trainingPromptReferenceByteLength(value)} bytes${trainingPromptReferenceByteLength(value) >= TRAINING_PROMPT_REFERENCE_MAX_BYTES ? "，已截断" : ""}）`
+      : "未选择文件";
+  }
+  if (clearElement) clearElement.hidden = !name;
+}
+
+function clearTrainingPromptReference(kind) {
+  const isReport = kind === "report";
+  const input = isReport ? elements.trainingPromptReportFile : elements.trainingPromptTaskDocFile;
+  if (input) input.value = "";
+  setTrainingPromptReference(kind);
+}
+
+async function loadTrainingPromptReference(kind, file) {
+  if (!file) {
+    clearTrainingPromptReference(kind);
+    return { ok: true, empty: true };
+  }
+  if (!trainingPromptReferenceExtensionAllowed(kind, file.name)
+    || Number(file.size) > TRAINING_PROMPT_REFERENCE_MAX_FILE_BYTES) {
+    clearTrainingPromptReference(kind);
+    const limit = `${Math.round(TRAINING_PROMPT_REFERENCE_MAX_FILE_BYTES / 1024)} KiB`;
+    const accepted = kind === "report" ? ".md/.txt" : ".md/.txt/.doc/.docx";
+    const error = trainingPromptReferenceExtensionAllowed(kind, file.name)
+      ? `Prompt 参考文件不能超过 ${limit}`
+      : `Prompt 参考文件只支持 ${accepted}`;
+    setTrainingStatus(error, "error");
+    return { ok: false, error };
+  }
+  try {
+    const content = clipTrainingPromptReference(await readTrainingPromptFile(file));
+    setTrainingPromptReference(kind, file.name || "参考文件", content);
+    return { ok: true, fileName: file.name || "参考文件", content };
+  } catch (error) {
+    clearTrainingPromptReference(kind);
+    setTrainingStatus(`读取 Prompt 参考文件失败：${error?.message || String(error)}`, "error");
+    return { ok: false, error: error?.message || String(error) };
+  }
+}
+
+function renderTrainingCards() {
+  if (!elements.trainingCardEditor) return;
+  elements.trainingCardEditor.replaceChildren();
+  if (elements.trainingCardCount) elements.trainingCardCount.textContent = `${trainingCards.length} 张`;
+  if (!trainingCards.length) {
+    const empty = document.createElement("div");
+    empty.className = "training-empty";
+    empty.textContent = trainingContext?.isTraining
+      ? "当前接口没有返回可编辑的卡片提示词。"
+      : "读取训练页面后，可按卡片查看和编辑提示词。";
+    elements.trainingCardEditor.append(empty);
+  } else {
+    trainingCards.forEach((card, index) => {
+      const row = document.createElement("article");
+      row.className = "training-card-row";
+      row.dataset.stepId = card.id;
+      const head = document.createElement("div");
+      head.className = "training-card-row-head";
+      const title = document.createElement("label");
+      title.className = "training-card-row-title";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "training-card-select";
+      checkbox.dataset.stepId = card.id;
+      checkbox.disabled = !card.hasPrompt;
+      const titleText = document.createElement("span");
+      titleText.textContent = `${index + 1}. ${card.name || "未命名卡片"}`;
+      const id = document.createElement("small");
+      id.className = "training-card-row-id";
+      id.textContent = card.id;
+      title.append(checkbox, titleText, id);
+      head.append(title);
+      const textarea = document.createElement("textarea");
+      textarea.className = "training-card-prompt";
+      textarea.dataset.stepId = card.id;
+      textarea.maxLength = 131072;
+      textarea.value = card.prompt || "";
+      textarea.placeholder = "该卡片没有提示词，无法提交修改";
+      const actions = document.createElement("div");
+      actions.className = "training-card-row-actions";
+      const hint = document.createElement("small");
+      hint.textContent = card.hasPrompt ? "保存前会重新读取平台原卡片并合并 llmPrompt" : "平台未返回 llmPrompt";
+      const save = document.createElement("button");
+      save.className = "btn btn-ghost btn-sm";
+      save.type = "button";
+      save.dataset.trainingCardSave = card.id;
+      save.textContent = "保存这张卡片";
+      save.disabled = !card.hasPrompt;
+      actions.append(hint, save);
+      row.append(head, textarea, actions);
+      elements.trainingCardEditor.append(row);
+    });
+  }
+  const enabled = Boolean(trainingContext?.ok && trainingContext.isTraining && !trainingContext.isPro && trainingCards.length);
+  if (elements.trainingPromptAiModify) elements.trainingPromptAiModify.disabled = !enabled || trainingPromptModifyBusy;
+  if (elements.trainingPromptHistory) elements.trainingPromptHistory.disabled = !trainingContext?.isTraining;
+  if (elements.trainingPromptClearHistory) elements.trainingPromptClearHistory.disabled = !trainingContext?.isTraining;
+  if (elements.trainingPromptDownload) elements.trainingPromptDownload.disabled = !trainingCards.some((card) => card.hasPrompt);
+  if (elements.trainingPromptDownloadAll) elements.trainingPromptDownloadAll.disabled = !trainingCards.some((card) => card.hasPrompt);
+  if (elements.trainingPromptDownloadSelected) elements.trainingPromptDownloadSelected.disabled = !trainingCards.some((card) => card.hasPrompt);
+  renderTrainingPromptHistory();
+}
+
+async function loadTrainingCards() {
+  if (!trainingContext?.ok || !trainingContext.isTraining) {
+    trainingCards = [];
+    renderTrainingCards();
+    return { ok: false, error: "当前没有可用的能力训练上下文" };
+  }
+  if (elements.trainingCardRefresh) elements.trainingCardRefresh.disabled = true;
+  setTrainingStatus("正在读取平台卡片提示词…", "loading");
+  try {
+    const result = await window.workbench.trainingApiRequest({
+      requestId: `training-cards-${++trainingRequestSequence}`,
+      endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
+      method: "POST",
+      body: {
+        trainTaskId: trainingContext.trainTaskId,
+        courseId: trainingContext.courseId || "",
+        trainSubType: "ability"
+      }
+    });
+    if (!result?.ok) {
+      trainingCards = [];
+      renderTrainingCards();
+      setTrainingStatus(result?.error || "读取卡片提示词失败", "error");
+      return result || { ok: false, error: "读取卡片提示词失败" };
+    }
+    trainingCards = getTrainingCardHelpers().normalizeTrainingCardList?.(result.data) || [];
+    renderTrainingCards();
+    setTrainingStatus(`已读取 ${trainingCards.length} 张可编辑卡片`, "success");
+    return { ok: true, cards: trainingCards };
+  } finally {
+    if (elements.trainingCardRefresh) elements.trainingCardRefresh.disabled = Boolean(trainingContext?.isPro) || !(trainingContext?.ok && trainingContext.isTraining);
+  }
+}
+
+async function saveTrainingCardPrompt(stepId, prompt, options = {}) {
+  const id = String(stepId || "").trim();
+  const text = String(prompt || "").trim();
+  if (!id || !text) {
+    setTrainingStatus("卡片 ID 或提示词不能为空", "error");
+    return { ok: false, error: "卡片 ID 或提示词不能为空" };
+  }
+  if (options.confirm !== false && !window.confirm("确认把这张卡片的提示词写回平台吗？写回后仍建议在平台页面复核。")) {
+    return { ok: false, canceled: true };
+  }
+  const result = await window.workbench.saveTrainingCardPrompt({ stepId: id, prompt: text, confirmed: true }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingStatus(result?.error || "保存卡片提示词失败", "error");
+    return result || { ok: false, error: "保存卡片提示词失败" };
+  }
+  const card = trainingCards.find((item) => item.id === id);
+  if (card) {
+    card.prompt = text;
+    card.hasPrompt = true;
+  }
+  renderTrainingCards();
+  setTrainingStatus(`卡片「${card?.name || id}」已写回平台`, "success");
+  return result;
+}
+
+function selectedTrainingPromptHistoryEntry() {
+  return trainingPromptHistoryEntries.find((entry) => entry.id === trainingPromptHistorySelection) || null;
+}
+
+function renderTrainingPromptHistory() {
+  const select = elements.trainingPromptHistorySelect;
+  if (!select) return;
+  const entries = Array.isArray(trainingPromptHistoryEntries) ? trainingPromptHistoryEntries : [];
+  const selected = entries.find((entry) => entry.id === trainingPromptHistorySelection) || entries[entries.length - 1] || null;
+  trainingPromptHistorySelection = selected?.id || "";
+  select.replaceChildren();
+  for (const entry of [...entries].reverse()) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    const createdAt = Number(entry.createdAt);
+    const timestamp = Number.isFinite(createdAt) ? new Date(createdAt).toLocaleString("zh-CN") : "未记录时间";
+    const count = Array.isArray(entry.modifications) ? entry.modifications.length : 0;
+    option.textContent = `${timestamp} · ${entry.taskId || "未绑定任务"} · ${count} 张卡片`;
+    select.append(option);
+  }
+  select.value = trainingPromptHistorySelection;
+  select.hidden = entries.length === 0;
+  const currentTaskId = String(trainingContext?.trainTaskId || "");
+  const canManage = Boolean(trainingContext?.ok && trainingContext.isTraining && !trainingContext.isPro);
+  const rollbackList = selected ? (getTrainingCardHelpers().buildPromptRollbackList?.(selected) || []) : [];
+  if (elements.trainingPromptHistoryRollback) {
+    elements.trainingPromptHistoryRollback.disabled = !canManage
+      || !selected
+      || !currentTaskId
+      || String(selected.taskId || "") !== currentTaskId
+      || rollbackList.length === 0;
+  }
+  if (elements.trainingPromptHistoryDelete) elements.trainingPromptHistoryDelete.disabled = !selected;
+}
+
+function renderTrainingPromptPreview() {
+  if (!elements.trainingPromptPreview) return;
+  elements.trainingPromptPreview.replaceChildren();
+  const modifications = Array.isArray(trainingPromptModifications) ? trainingPromptModifications : [];
+  if (!modifications.length) {
+    elements.trainingPromptPreview.hidden = true;
+    return;
+  }
+  elements.trainingPromptPreview.hidden = false;
+  const heading = document.createElement("div");
+  heading.className = "training-prompt-tool-actions";
+  const label = document.createElement("strong");
+  label.textContent = `修改预览（${modifications.length} 张）`;
+  const applyAll = document.createElement("button");
+  applyAll.className = "btn btn-teal btn-sm";
+  applyAll.type = "button";
+  applyAll.dataset.trainingPromptApplyAll = "true";
+  applyAll.textContent = "确认应用全部";
+  heading.append(label, applyAll);
+  elements.trainingPromptPreview.append(heading);
+  modifications.forEach((modification) => {
+    const row = document.createElement("article");
+    row.className = "training-prompt-preview-row";
+    const title = document.createElement("strong");
+    title.textContent = `${modification.stepName || modification.stepId}`;
+    const summary = document.createElement("small");
+    summary.textContent = modification.modificationSummary || "模型未提供修改摘要";
+    const prompt = document.createElement("pre");
+    prompt.textContent = modification.modifiedPrompt;
+    const apply = document.createElement("button");
+    apply.className = "btn btn-ghost btn-sm";
+    apply.type = "button";
+    apply.dataset.trainingPromptApply = modification.stepId;
+    apply.textContent = "确认应用这张卡片";
+    row.append(title, summary, prompt, apply);
+    elements.trainingPromptPreview.append(row);
+  });
+}
+
+async function modifyTrainingPromptsWithAi() {
+  if (trainingPromptModifyBusy) {
+    return;
+  }
+  const selectedCards = [...document.querySelectorAll(".training-card-select:checked")].map((checkbox) => {
+    const row = checkbox.closest(".training-card-row");
+    const id = checkbox.dataset.stepId || "";
+    return {
+      stepId: id,
+      stepName: trainingCards.find((card) => card.id === id)?.name || id,
+      currentPrompt: row?.querySelector(".training-card-prompt")?.value || ""
+    };
+  });
+  if (!selectedCards.length) {
+    setTrainingStatus("请先勾选至少一张有提示词的卡片", "error");
+    return;
+  }
+  trainingPromptModifyBusy = true;
+  if (elements.trainingPromptAiModify) {
+    elements.trainingPromptAiModify.disabled = true;
+    elements.trainingPromptAiModify.textContent = "生成中…";
+  }
+  try {
+    const result = await window.workbench.modifyTrainingPrompts({
+      requestId: `training-prompt-${++trainingRequestSequence}`,
+      modelId: elements.trainingPromptModel?.value || "",
+      userInput: elements.trainingPromptFeedback?.value || "",
+      reportContent: trainingPromptReportContent,
+      taskDocContent: trainingPromptTaskDocContent,
+      selectedCards
+    });
+    if (!result?.ok) {
+      setTrainingStatus(result?.error || "生成 Prompt 修改失败", "error");
+      return;
+    }
+    trainingPromptModifications = result.modifications || [];
+    renderTrainingPromptPreview();
+    await window.workbench.saveTrainingPromptHistory({
+      taskId: trainingContext?.trainTaskId || "",
+      feedback: elements.trainingPromptFeedback?.value || "",
+      modifications: trainingPromptModifications
+    }).catch(() => {});
+    setTrainingStatus(`已生成 ${trainingPromptModifications.length} 张卡片的修改预览，请确认后写回`, "success");
+  } catch (error) {
+    setTrainingStatus(error?.message || String(error), "error");
+  } finally {
+    trainingPromptModifyBusy = false;
+    renderTrainingCards();
+    if (elements.trainingPromptAiModify) elements.trainingPromptAiModify.textContent = "AI 生成修改预览";
+  }
+}
+
+async function applyTrainingPromptModification(modification) {
+  if (!modification) return;
+  await saveTrainingCardPrompt(modification.stepId, modification.modifiedPrompt);
+}
+
+async function showTrainingPromptHistory() {
+  const result = await window.workbench.getTrainingPromptHistory().catch(() => ({ ok: false }));
+  if (!result?.ok) {
+    setTrainingStatus("读取 Prompt 修改历史失败", "error");
+    return;
+  }
+  const entries = Array.isArray(result.entries) ? result.entries : [];
+  trainingPromptHistoryEntries = entries;
+  if (!entries.length) {
+    trainingPromptHistorySelection = "";
+    trainingPromptModifications = [];
+    renderTrainingPromptHistory();
+    renderTrainingPromptPreview();
+    setTrainingStatus("暂无 Prompt 修改历史", "success");
+    return;
+  }
+  trainingPromptHistorySelection = entries[entries.length - 1].id || "";
+  trainingPromptModifications = selectedTrainingPromptHistoryEntry()?.modifications || [];
+  renderTrainingPromptHistory();
+  renderTrainingPromptPreview();
+  setTrainingStatus(`已加载最近一次 Prompt 修改历史（共 ${entries.length} 条），包含 ${trainingPromptModifications.length} 张卡片`, "success");
+}
+
+async function clearTrainingPromptHistory() {
+  if (!window.confirm("确认清空本机保存的 Prompt 修改历史吗？")) return;
+  const result = await window.workbench.clearTrainingPromptHistory().catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingStatus(result?.error || "清空 Prompt 历史失败", "error");
+    return;
+  }
+  trainingPromptModifications = [];
+  trainingPromptHistoryEntries = [];
+  trainingPromptHistorySelection = "";
+  renderTrainingPromptHistory();
+  renderTrainingPromptPreview();
+  setTrainingStatus("Prompt 修改历史已清空", "success");
+}
+
+async function deleteTrainingPromptHistoryEntry() {
+  const entry = selectedTrainingPromptHistoryEntry();
+  if (!entry) return;
+  if (!window.confirm("确认删除选中的 Prompt 修改历史吗？")) return;
+  const result = await window.workbench.deleteTrainingPromptHistory(entry.id).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingStatus(result?.error || "删除 Prompt 修改历史失败", "error");
+    return;
+  }
+  trainingPromptHistoryEntries = Array.isArray(result.entries) ? result.entries : [];
+  trainingPromptHistorySelection = trainingPromptHistoryEntries[trainingPromptHistoryEntries.length - 1]?.id || "";
+  trainingPromptModifications = selectedTrainingPromptHistoryEntry()?.modifications || [];
+  renderTrainingPromptHistory();
+  renderTrainingPromptPreview();
+  setTrainingStatus("已删除选中的 Prompt 修改历史", "success");
+}
+
+async function rollbackTrainingPromptHistory() {
+  const entry = selectedTrainingPromptHistoryEntry();
+  const currentTaskId = String(trainingContext?.trainTaskId || "");
+  if (!entry || !currentTaskId || String(entry.taskId || "") !== currentTaskId) {
+    setTrainingStatus("只能恢复当前训练任务的 Prompt 历史", "error");
+    return;
+  }
+  const rollbackList = getTrainingCardHelpers().buildPromptRollbackList?.(entry) || [];
+  if (!rollbackList.length) {
+    setTrainingStatus("选中的历史没有可恢复的原始 Prompt", "error");
+    return;
+  }
+  if (!window.confirm(`确认恢复这次历史中的 ${rollbackList.length} 张卡片 Prompt 吗？`)) return;
+  if (elements.trainingPromptHistoryRollback) elements.trainingPromptHistoryRollback.disabled = true;
+  const failures = [];
+  try {
+    for (const item of rollbackList) {
+      const result = await saveTrainingCardPrompt(item.stepId, item.originalPrompt, { confirm: false });
+      if (!result?.ok) failures.push(`${item.stepName || item.stepId}: ${result?.error || "写回失败"}`);
+    }
+    const refreshed = await loadTrainingCards();
+    if (!refreshed?.ok) failures.push(refreshed?.error || "刷新卡片失败");
+    trainingPromptModifications = [];
+    renderTrainingPromptPreview();
+    if (failures.length) {
+      setTrainingStatus(`Prompt 历史已部分恢复：${failures.join("；")}`, "error");
+    } else {
+      setTrainingStatus(`已恢复历史中的 ${rollbackList.length} 张卡片 Prompt`, "success");
+    }
+  } finally {
+    renderTrainingPromptHistory();
+  }
+}
+
+function setTrainingInjectionStatus(message, state = "") {
+  if (!elements.trainingInjectionSourceStatus) return;
+  elements.trainingInjectionSourceStatus.textContent = message;
+  elements.trainingInjectionSourceStatus.dataset.state = state;
+}
+
+function renderTrainingInjectionPreview() {
+  if (!elements.trainingInjectionPreview) return;
+  elements.trainingInjectionPreview.replaceChildren();
+  const preview = trainingInjectionPreview;
+  if (!preview?.ok) {
+    elements.trainingInjectionPreview.hidden = true;
+    return;
+  }
+  elements.trainingInjectionPreview.hidden = false;
+  const summary = document.createElement("div");
+  summary.className = "training-injection-summary";
+  summary.textContent = `预览：${preview.summary.nodeCount} 个节点、${preview.summary.flowCount} 条连线、${preview.summary.evaluationCount} 个评价项；任务：${preview.taskName || "未命名"}`;
+  const warning = document.createElement("small");
+  warning.textContent = preview.warnings?.[0] || "尚未写入平台";
+  const list = document.createElement("ul");
+  list.className = "training-injection-step-list";
+  for (const step of preview.steps || []) {
+    const item = document.createElement("li");
+    item.textContent = `${step.stageNum || ""} · ${step.name || step.id}`;
+    list.append(item);
+  }
+  elements.trainingInjectionPreview.append(summary, warning, list);
+  if (elements.trainingInjectionApply) elements.trainingInjectionApply.disabled = false;
+}
+
+async function loadTrainingInjectionSource() {
+  const result = await window.workbench.readTrainingCardsDocument?.().catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    trainingInjectionSource = "";
+    trainingInjectionPreview = null;
+    renderTrainingInjectionPreview();
+    setTrainingInjectionStatus(result?.error || "读取 cards.md 失败", "error");
+    return result || { ok: false, error: "读取 cards.md 失败" };
+  }
+  trainingInjectionSource = String(result.text || "");
+  trainingInjectionPreview = null;
+  renderTrainingInjectionPreview();
+  setTrainingInjectionStatus(`已载入 ${result.path ? result.path.split(/[\\/]/).pop() : "cards.md"}，等待预览`, "success");
+  return { ok: true, text: trainingInjectionSource };
+}
+
+async function loadTrainingScriptHistory() {
+  const result = await window.workbench.getCardsHistory?.().catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingInjectionStatus(result?.error || "读取剧本历史失败", "error");
+    return result || { ok: false, error: "读取剧本历史失败" };
+  }
+  trainingScriptHistory = Array.isArray(result.entries) ? result.entries : [];
+  const select = elements.trainingScriptHistorySelect;
+  if (select) {
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = trainingScriptHistory.length ? "选择一条生成历史…" : "暂无生成历史";
+    select.append(placeholder);
+    for (const entry of [...trainingScriptHistory].reverse()) {
+      const option = document.createElement("option");
+      option.value = entry.id;
+      option.textContent = `${new Date(entry.createdAt).toLocaleString("zh-CN")} · ${entry.sourceName || "剧本"}`;
+      select.append(option);
+    }
+    select.hidden = !trainingScriptHistory.length;
+  }
+  setTrainingInjectionStatus(`已有 ${trainingScriptHistory.length} 条剧本生成历史`, "success");
+  return result;
+}
+
+async function loadTrainingScriptHistoryEntry(historyId) {
+  const result = await window.workbench.loadCardsHistory?.(historyId).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingInjectionStatus(result?.error || "读取剧本历史失败", "error");
+    return result || { ok: false, error: "读取剧本历史失败" };
+  }
+  trainingInjectionSource = String(result.entry?.content || "");
+  trainingInjectionPreview = null;
+  renderTrainingInjectionPreview();
+  setTrainingInjectionStatus(`已载入历史剧本：${result.entry?.sourceName || "剧本"}，等待预览`, "success");
+  return result;
+}
+
+async function readTrainingCardConfig() {
+  try {
+    const prefs = await window.workbench.getWorkbenchPrefs();
+    return window.trainingInjectionHelpers?.normalizeCardConfig?.(prefs?.trainingCardConfig) || prefs?.trainingCardConfig || {};
+  } catch {
+    return {};
+  }
+}
+
+function promptExportCards(selectedOnly = false) {
+  const selectedIds = new Set([...document.querySelectorAll(".training-card-select:checked")]
+    .map((checkbox) => checkbox.dataset.stepId)
+    .filter(Boolean));
+  return trainingCards
+    .filter((card) => card.hasPrompt && (!selectedOnly || selectedIds.has(card.id)))
+    .map((card) => ({ stepId: card.id, stepName: card.name || card.id, prompt: card.prompt }));
+}
+
+async function exportTrainingPromptFiles(selectedOnly = false) {
+  const cards = promptExportCards(selectedOnly);
+  if (!cards.length) {
+    setTrainingStatus(selectedOnly ? "请先勾选至少一张有提示词的卡片" : "当前没有可导出的卡片 Prompt", "error");
+    return { ok: false, error: "没有可导出的卡片 Prompt" };
+  }
+  if (!window.workbench?.exportTrainingPrompts) {
+    setTrainingStatus("当前版本不支持独立 TXT 导出", "error");
+    return { ok: false, error: "当前版本不支持独立 TXT 导出" };
+  }
+  if (elements.trainingPromptDownloadStatus) elements.trainingPromptDownloadStatus.textContent = "正在准备导出目录…";
+  const result = await window.workbench.exportTrainingPrompts({
+    subdirectory: elements.trainingPromptDownloadPath?.value || "",
+    cards
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (result?.cancelled) {
+    if (elements.trainingPromptDownloadStatus) elements.trainingPromptDownloadStatus.textContent = "已取消导出";
+    return result;
+  }
+  if (!result?.ok) {
+    const message = result?.error || "Prompt 独立 TXT 导出失败";
+    if (elements.trainingPromptDownloadStatus) elements.trainingPromptDownloadStatus.textContent = message;
+    setTrainingStatus(message, "error");
+    return result;
+  }
+  const message = `已导出 ${result.successCount || 0} 个独立 Prompt TXT${result.failures?.length ? `，失败 ${result.failures.length} 个` : ""}`;
+  if (elements.trainingPromptDownloadStatus) elements.trainingPromptDownloadStatus.textContent = message;
+  setTrainingStatus(message, result.failures?.length ? "error" : "success");
+  return result;
+}
+
+function downloadTrainingPrompts() {
+  const cards = trainingCards.filter((card) => card.hasPrompt);
+  if (!cards.length) return;
+  const content = cards.map((card, index) => `# ${index + 1}. ${card.name || card.id}\n\n<!-- stepId: ${card.id} -->\n\n${card.prompt}`).join("\n\n---\n\n");
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `training-prompts-${trainingContext?.trainTaskId || "export"}.md`;
+  link.click();
+  URL.revokeObjectURL(url);
+  setTrainingStatus(`已导出 ${cards.length} 张卡片 Prompt`, "success");
+}
+
+async function testTrainingPromptModel() {
+  const modelId = elements.trainingPromptModel?.value || "";
+  if (!modelId || !window.workbench?.aiTestModel) return;
+  if (elements.trainingPromptModelTest) elements.trainingPromptModelTest.disabled = true;
+  if (elements.trainingPromptModelStatus) elements.trainingPromptModelStatus.textContent = `正在测试 ${modelId} …`;
+  try {
+    const result = await window.workbench.aiTestModel(modelId);
+    if (elements.trainingPromptModelStatus) {
+      elements.trainingPromptModelStatus.textContent = result?.ok
+        ? `✓ ${modelId} 连接正常（${result.latencyMs}ms）`
+        : `✗ ${modelId} 测试失败：${result?.error || "未知错误"}`;
+    }
+  } catch (error) {
+    if (elements.trainingPromptModelStatus) elements.trainingPromptModelStatus.textContent = `✗ 测试调用失败：${error?.message || String(error)}`;
+  } finally {
+    if (elements.trainingPromptModelTest) elements.trainingPromptModelTest.disabled = false;
+  }
+}
+
+async function previewTrainingInjection() {
+  if (!trainingInjectionSource) {
+    const loaded = await loadTrainingInjectionSource();
+    if (!loaded?.ok) return loaded;
+  }
+  if (elements.trainingInjectionPreview) elements.trainingInjectionPreview.hidden = true;
+  if (elements.trainingInjectionPreview) elements.trainingInjectionPreview.textContent = "正在读取平台节点并生成 dry-run…";
+  if (elements.trainingInjectionPreview) elements.trainingInjectionPreview.hidden = false;
+  const result = await window.workbench.previewTrainingInjection({ cardsMarkdown: trainingInjectionSource, cardConfig: await readTrainingCardConfig() }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    trainingInjectionPreview = null;
+    renderTrainingInjectionPreview();
+    setTrainingInjectionStatus(result?.error || "生成注入预览失败", "error");
+    return result || { ok: false, error: "生成注入预览失败" };
+  }
+  trainingInjectionPreview = result;
+  renderTrainingInjectionPreview();
+  setTrainingInjectionStatus("dry-run 已完成；确认后才会写入平台", "success");
+  return result;
+}
+
+async function applyTrainingInjection() {
+  if (!trainingInjectionSource) {
+    const loaded = await loadTrainingInjectionSource();
+    if (!loaded?.ok) return loaded;
+  }
+  if (!trainingInjectionPreview?.ok) {
+    const preview = await previewTrainingInjection();
+    if (!preview?.ok) return preview;
+  }
+  if (!window.confirm("确认把 cards.md 注入当前能力训练任务吗？平台写入不能由工作台自动回滚，请先核对 dry-run 预览。")) return { ok: false, cancelled: true };
+  if (elements.trainingInjectionApply) {
+    elements.trainingInjectionApply.disabled = true;
+    elements.trainingInjectionApply.textContent = "写入中…";
+  }
+  try {
+    const result = await window.workbench.applyTrainingInjection({ cardsMarkdown: trainingInjectionSource, cardConfig: await readTrainingCardConfig(), confirmed: true }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+    if (!result?.ok) {
+      setTrainingInjectionStatus(result?.partial ? `平台已部分写入：${result.error}` : (result?.error || "平台注入失败"), "error");
+      return result || { ok: false, error: "平台注入失败" };
+    }
+    trainingInjectedSteps = Array.isArray(result.steps) ? result.steps : [];
+    setTrainingInjectionStatus(`平台写入完成：${result.summary.nodeCount} 个节点、${result.summary.flowCount} 条连线、${result.summary.evaluationCount} 个评价项`, "success");
+    if (elements.trainingBackgroundGenerate) elements.trainingBackgroundGenerate.disabled = !trainingInjectedSteps.length;
+    return result;
+  } finally {
+    if (elements.trainingInjectionApply) {
+      elements.trainingInjectionApply.disabled = !trainingInjectionPreview?.ok;
+      elements.trainingInjectionApply.textContent = "确认写入平台";
+    }
+  }
+}
+
+async function loadTrainingPlatformConfig() {
+  const result = await window.workbench.getTrainingPlatformConfig?.().catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    setTrainingInjectionStatus(result?.error || "读取平台配置失败", "error");
+    return result || { ok: false, error: "读取平台配置失败" };
+  }
+  const ids = [result.startNodeId && `开始 ${result.startNodeId}`, result.endNodeId && `结束 ${result.endNodeId}`].filter(Boolean).join("；");
+  setTrainingInjectionStatus(`平台配置：${result.taskName || result.trainTaskId}${ids ? `（${ids}）` : ""}`, "success");
+  return result;
+}
+
+async function generateTrainingBackgrounds() {
+  if (!trainingInjectedSteps.length) {
+    setTrainingInjectionStatus("请先完成平台节点注入", "error");
+    return;
+  }
+  if (!window.confirm(`确认为 ${trainingInjectedSteps.length} 个已注入节点生成 AI 背景图并写回平台吗？`)) return;
+  if (elements.trainingBackgroundGenerate) {
+    elements.trainingBackgroundGenerate.disabled = true;
+    elements.trainingBackgroundGenerate.textContent = "生成中…";
+  }
+  try {
+    const result = await window.workbench.generateTrainingBackgrounds({
+      steps: trainingInjectedSteps,
+      trainName: trainingInjectionPreview?.taskName || "训练任务",
+      trainDescription: trainingInjectionPreview?.taskDescription || "",
+      confirmed: true
+    }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+    if (!result?.ok) {
+      setTrainingInjectionStatus(result?.error || `背景图部分失败（成功 ${result?.okCount || 0}/${result?.total || 0}）`, "error");
+      return result;
+    }
+    setTrainingInjectionStatus(`背景图已生成并写回：${result.okCount}/${result.total}`, "success");
+    return result;
+  } finally {
+    if (elements.trainingBackgroundGenerate) {
+      elements.trainingBackgroundGenerate.disabled = !trainingInjectedSteps.length;
+      elements.trainingBackgroundGenerate.textContent = "生成 AI 背景图";
+    }
+  }
+}
+
+function getTrainingAgentHelpers() {
+  return window.trainingAgentHelpers || {};
+}
+
+function getTrainingLlmHelpers() {
+  return window.trainingLlmHelpers || {};
+}
+
+function getTrainingCardHelpers() {
+  return window.trainingCardHelpers || {};
+}
+
+function defaultTrainingSession(taskId = "") {
+  return getTrainingAgentHelpers().defaultTrainingSession?.(taskId) || {
+    taskId: String(taskId || ""),
+    sessionId: "",
+    currentStepId: "",
+    workflowState: "IDLE",
+    dialogueRound: 0,
+    messages: [],
+    updatedAt: Date.now()
+  };
+}
+
+function readTrainingSession(taskId) {
+  const fallback = defaultTrainingSession(taskId);
+  try {
+    const raw = JSON.parse(localStorage.getItem(trainingSessionStorageKey) || "null");
+    const normalized = getTrainingAgentHelpers().normalizeTrainingSession?.(raw, taskId) || fallback;
+    return normalized.taskId === taskId ? normalized : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function persistTrainingSession() {
+  if (!trainingSession) return;
+  try {
+    localStorage.setItem(trainingSessionStorageKey, JSON.stringify(trainingSession));
+  } catch (error) {
+    console.warn("训练会话保存失败:", error);
+  }
+}
+
+function readTrainingSessionHistory() {
+  try {
+    return getTrainingAgentHelpers().normalizeTrainingSessionHistory?.(
+      JSON.parse(localStorage.getItem(trainingSessionHistoryStorageKey) || "[]")
+    ) || [];
+  } catch {
+    return [];
+  }
+}
+
+function sortedTrainingSessionHistory(entries = trainingSessionHistoryEntries) {
+  return [...(Array.isArray(entries) ? entries : [])]
+    .sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
+}
+
+function selectedTrainingSessionHistory() {
+  return trainingSessionHistoryEntries.find((entry) => entry.sessionId === trainingSessionHistorySelection) || null;
+}
+
+function setTrainingSessionHistoryStatus(message = "", state = "") {
+  if (!elements.trainingSessionHistoryStatus) return;
+  elements.trainingSessionHistoryStatus.textContent = message;
+  elements.trainingSessionHistoryStatus.dataset.state = state;
+}
+
+function trainingSessionRoleLabel(role) {
+  return role === "assistant" ? "训练助手" : role === "user" ? "我" : "系统";
+}
+
+function trainingSessionStepLabel(session, message) {
+  return message?.stepName || session?.stepNameMapping?.[message?.stepId] || message?.stepId || "未标注步骤";
+}
+
+function renderTrainingSessionHistoryList() {
+  const list = elements.trainingSessionHistoryList;
+  if (!list) return;
+  list.replaceChildren();
+  const entries = sortedTrainingSessionHistory();
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "training-empty";
+    empty.textContent = "暂无历史记录";
+    list.append(empty);
+    return;
+  }
+  for (const entry of entries) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "training-session-history-item";
+    button.dataset.sessionId = entry.sessionId;
+    button.dataset.active = String(entry.sessionId === trainingSessionHistorySelection);
+    const title = document.createElement("strong");
+    title.textContent = getTrainingAgentHelpers().trainingSessionDisplayName?.(entry)
+      || entry.taskName || entry.taskId || entry.sessionId || "未命名训练会话";
+    const time = document.createElement("small");
+    time.textContent = `${new Date(entry.updatedAt || Date.now()).toLocaleString("zh-CN")} · ${entry.messages.length} 条消息`;
+    button.append(title, time);
+    button.addEventListener("click", () => {
+      trainingSessionHistorySelection = entry.sessionId;
+      trainingSessionHistoryExpandedIndex = -1;
+      trainingSessionHistoryEditing = false;
+      renderTrainingSessionHistory();
+    });
+    list.append(button);
+  }
+}
+
+function renderTrainingSessionHistoryDetail() {
+  const selected = selectedTrainingSessionHistory();
+  const actionButtons = [
+    elements.trainingSessionHistoryRename,
+    elements.trainingSessionHistoryRestore,
+    elements.trainingSessionHistoryExportTxt,
+    elements.trainingSessionHistoryExportDocx,
+    elements.trainingSessionHistoryDelete
+  ];
+  actionButtons.forEach((button) => {
+    if (button) button.disabled = !selected;
+  });
+  if (elements.trainingSessionHistoryRename) {
+    elements.trainingSessionHistoryRename.disabled = !selected || trainingSessionHistoryEditing;
+  }
+  if (elements.trainingSessionHistoryRenameForm) {
+    elements.trainingSessionHistoryRenameForm.hidden = !selected || !trainingSessionHistoryEditing;
+  }
+  if (elements.trainingSessionHistoryNameInput && selected && !trainingSessionHistoryEditing) {
+    elements.trainingSessionHistoryNameInput.value = selected.taskName || "";
+  }
+  if (elements.trainingSessionHistoryTitle) {
+    elements.trainingSessionHistoryTitle.textContent = selected
+      ? (getTrainingAgentHelpers().trainingSessionDisplayName?.(selected) || selected.taskId || selected.sessionId)
+      : "未选择日志";
+  }
+  if (elements.trainingSessionHistoryMeta) {
+    elements.trainingSessionHistoryMeta.textContent = selected
+      ? `创建于 ${new Date(selected.updatedAt || Date.now()).toLocaleString("zh-CN")} · ${selected.taskId || "无 taskId"}`
+      : "";
+  }
+  const detail = elements.trainingSessionHistoryDetail;
+  if (!detail) return;
+  detail.replaceChildren();
+  if (!selected) {
+    const empty = document.createElement("div");
+    empty.className = "training-empty";
+    empty.textContent = "请选择一条日志记录查看详情。";
+    detail.append(empty);
+    return;
+  }
+  const summary = document.createElement("div");
+  summary.className = "training-session-history-summary";
+  summary.textContent = `会话 ID：${selected.sessionId || "—"} · 状态：${selected.workflowState || "IDLE"} · 共 ${selected.messages.length} 条消息`;
+  detail.append(summary);
+  const start = Math.max(0, selected.messages.length - 6);
+  selected.messages.slice(start).forEach((message, offset) => {
+    const index = start + offset;
+    const article = document.createElement("article");
+    article.className = "training-session-history-message";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    const label = document.createElement("span");
+    label.textContent = `${trainingSessionRoleLabel(message.role)} · ${trainingSessionStepLabel(selected, message)}`;
+    const time = document.createElement("small");
+    time.textContent = `${new Date(message.timestamp || Date.now()).toLocaleString("zh-CN")} ${trainingSessionHistoryExpandedIndex === index ? "收起" : "展开"}`;
+    toggle.append(label, time);
+    toggle.addEventListener("click", () => {
+      trainingSessionHistoryExpandedIndex = trainingSessionHistoryExpandedIndex === index ? -1 : index;
+      renderTrainingSessionHistoryDetail();
+    });
+    article.append(toggle);
+    if (trainingSessionHistoryExpandedIndex === index) {
+      const body = document.createElement("pre");
+      body.textContent = message.content;
+      article.append(body);
+    }
+    detail.append(article);
+  });
+}
+
+function renderTrainingSessionHistory() {
+  renderTrainingSessionHistoryList();
+  renderTrainingSessionHistoryDetail();
+  if (elements.trainingSessionHistoryClear) elements.trainingSessionHistoryClear.disabled = !trainingSessionHistoryEntries.length;
+}
+
+function saveTrainingSessionHistory(entries) {
+  const normalized = getTrainingAgentHelpers().normalizeTrainingSessionHistory?.(entries) || [];
+  trainingSessionHistoryEntries = normalized;
+  try {
+    localStorage.setItem(trainingSessionHistoryStorageKey, JSON.stringify(normalized));
+    return normalized;
+  } catch (error) {
+    console.warn("训练历史保存失败:", error);
+    setTrainingSessionHistoryStatus(`训练历史保存失败：${error?.message || String(error)}`, "error");
+    return normalized;
+  }
+}
+
+function rememberTrainingSession(session = trainingSession) {
+  if (!session?.taskId || !session.messages?.length) return;
+  try {
+    const history = readTrainingSessionHistory();
+    const next = getTrainingAgentHelpers().upsertTrainingSessionHistory?.(history, session)
+      || [...history.filter((entry) => entry.sessionId !== session.sessionId), session];
+    saveTrainingSessionHistory(next);
+  } catch (error) {
+    console.warn("训练历史保存失败:", error);
+  }
+}
+
+function loadLatestTrainingSessionHistory() {
+  const latest = readTrainingSessionHistory().at(-1);
+  if (!latest) {
+    setTrainingStatus("暂无可恢复的历史训练日志", "success");
+    return;
+  }
+  trainingSession = latest;
+  persistTrainingSession();
+  renderTrainingChat();
+  setTrainingStatus(`已恢复历史日志：${latest.sessionId || latest.taskId}`, "success");
+}
+
+function exportTrainingSessionLog(session = trainingSession) {
+  if (!session?.messages?.length) return false;
+  const helpers = getTrainingAgentHelpers();
+  const content = helpers.trainingLogText?.(session) || session.messages.map((message) => `${message.role}: ${message.content}`).join("\n");
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  const displayName = helpers.trainingSessionDisplayName?.(session) || session.taskId || "session";
+  link.download = `training-${String(displayName).replace(/[^\w\u4e00-\u9fff-]+/g, "_")}.txt`;
+  link.click();
+  URL.revokeObjectURL(url);
+  setTrainingSessionHistoryStatus("训练日志已导出为 TXT", "success");
+  setTrainingStatus("训练日志已导出为 TXT", "success");
+  return true;
+}
+
+async function exportTrainingSessionDocx(session = selectedTrainingSessionHistory()) {
+  if (!session?.messages?.length || !window.workbench?.exportTrainingSessionDocx) return;
+  const result = await window.workbench.exportTrainingSessionDocx(session).catch((error) => ({
+    ok: false,
+    error: error?.message || String(error)
+  }));
+  if (result?.cancelled) return;
+  if (!result?.ok) {
+    setTrainingSessionHistoryStatus(result?.error || "训练日志 DOCX 导出失败", "error");
+    return;
+  }
+  setTrainingSessionHistoryStatus("训练日志已导出为 DOCX", "success");
+  setTrainingStatus("训练日志已导出为 DOCX", "success");
+}
+
+function openTrainingSessionHistory() {
+  rememberTrainingSession(trainingSession);
+  trainingSessionHistoryEntries = readTrainingSessionHistory();
+  const latest = sortedTrainingSessionHistory()[0];
+  trainingSessionHistorySelection = latest?.sessionId || "";
+  trainingSessionHistoryExpandedIndex = -1;
+  renderTrainingSessionHistory();
+  setTrainingSessionHistoryStatus(trainingSessionHistoryEntries.length ? "已加载本机历史日志" : "暂无可恢复的历史训练日志", "success");
+  elements.trainingSessionHistoryDialog?.showModal();
+}
+
+function closeTrainingSessionHistory() {
+  elements.trainingSessionHistoryDialog?.close();
+}
+
+function beginRenameSelectedTrainingSession() {
+  const selected = selectedTrainingSessionHistory();
+  if (!selected) return;
+  trainingSessionHistoryEditing = true;
+  if (elements.trainingSessionHistoryNameInput) {
+    elements.trainingSessionHistoryNameInput.value = selected.taskName || "";
+  }
+  renderTrainingSessionHistoryDetail();
+  elements.trainingSessionHistoryNameInput?.focus();
+}
+
+function commitRenameSelectedTrainingSession() {
+  const selected = selectedTrainingSessionHistory();
+  if (!selected) return;
+  const nextName = elements.trainingSessionHistoryNameInput?.value || "";
+  const entries = getTrainingAgentHelpers().updateTrainingSessionHistoryEntry?.(
+    trainingSessionHistoryEntries,
+    selected.sessionId,
+    { taskName: nextName }
+  ) || trainingSessionHistoryEntries;
+  saveTrainingSessionHistory(entries);
+  if (trainingSession?.sessionId === selected.sessionId) {
+    trainingSession = getTrainingAgentHelpers().normalizeTrainingSession?.({ ...trainingSession, taskName: nextName }, trainingSession.taskId) || trainingSession;
+    persistTrainingSession();
+  }
+  trainingSessionHistoryEditing = false;
+  renderTrainingSessionHistory();
+  setTrainingSessionHistoryStatus("训练历史名称已更新", "success");
+}
+
+function cancelRenameSelectedTrainingSession() {
+  trainingSessionHistoryEditing = false;
+  renderTrainingSessionHistoryDetail();
+}
+
+function deleteSelectedTrainingSession() {
+  const selected = selectedTrainingSessionHistory();
+  if (!selected) return;
+  if (!window.confirm("确认删除选中的训练历史吗？")) return;
+  const entries = getTrainingAgentHelpers().removeTrainingSessionHistoryEntry?.(
+    trainingSessionHistoryEntries,
+    selected.sessionId
+  ) || trainingSessionHistoryEntries.filter((entry) => entry.sessionId !== selected.sessionId);
+  saveTrainingSessionHistory(entries);
+  trainingSessionHistorySelection = sortedTrainingSessionHistory(entries)[0]?.sessionId || "";
+  trainingSessionHistoryExpandedIndex = -1;
+  renderTrainingSessionHistory();
+  setTrainingSessionHistoryStatus("已删除选中的训练历史", "success");
+}
+
+function clearTrainingSessionHistory() {
+  if (!trainingSessionHistoryEntries.length) return;
+  if (!window.confirm("确认清空全部训练历史吗？此操作不可撤销。")) return;
+  saveTrainingSessionHistory([]);
+  trainingSessionHistorySelection = "";
+  trainingSessionHistoryExpandedIndex = -1;
+  renderTrainingSessionHistory();
+  setTrainingSessionHistoryStatus("训练历史已清空", "success");
+}
+
+function restoreSelectedTrainingSession() {
+  const selected = selectedTrainingSessionHistory();
+  const currentTaskId = String(trainingContext?.trainTaskId || "");
+  if (!selected || !currentTaskId) return;
+  if (selected.taskId !== currentTaskId) {
+    setTrainingSessionHistoryStatus("只能把当前训练任务的历史恢复到当前对话", "error");
+    return;
+  }
+  if (trainingSession?.messages?.length && trainingSession.sessionId !== selected.sessionId
+    && !window.confirm("恢复历史会替换当前对话，是否继续？")) return;
+  trainingSession = getTrainingAgentHelpers().normalizeTrainingSession?.(selected, currentTaskId) || selected;
+  persistTrainingSession();
+  renderTrainingChat();
+  closeTrainingSessionHistory();
+  setTrainingStatus("已恢复选中的训练历史", "success");
+}
+
+function updateTrainingSession(patch = {}) {
+  const taskId = String(trainingContext?.trainTaskId || trainingSession?.taskId || "");
+  const current = trainingSession || defaultTrainingSession(taskId);
+  trainingSession = getTrainingAgentHelpers().normalizeTrainingSession?.({ ...current, ...patch }, taskId)
+    || { ...current, ...patch, taskId };
+  persistTrainingSession();
+  renderTrainingChat();
+  return trainingSession;
+}
+
+function appendTrainingChatMessage(role, content, options = {}) {
+  const taskId = String(trainingContext?.trainTaskId || trainingSession?.taskId || "");
+  const current = trainingSession || defaultTrainingSession(taskId);
+  trainingSession = getTrainingAgentHelpers().appendTrainingMessage?.(current, role, content, options)
+    || current;
+  persistTrainingSession();
+  renderTrainingChat();
+  return trainingSession;
+}
+
+function renderTrainingChat() {
+  const context = trainingContext;
+  const session = trainingSession || defaultTrainingSession(context?.trainTaskId || "");
+  const isTraining = Boolean(context?.ok && context.isTraining);
+  const state = session.workflowState || "IDLE";
+  const stateLabels = {
+    IDLE: "尚未开始",
+    FETCHING_STEPS: "读取步骤中",
+    RUNNING_CARD: "启动卡片中",
+    CHATTING: "对话进行中",
+    COMPLETED: "训练已完成",
+    ERROR: "需要重试"
+  };
+  if (elements.trainingChatState) elements.trainingChatState.textContent = stateLabels[state] || state;
+  if (elements.trainingChatMessages) {
+    elements.trainingChatMessages.replaceChildren();
+    if (!session.messages.length) {
+      const empty = document.createElement("div");
+      empty.className = "training-empty";
+      empty.textContent = isTraining
+        ? context?.isPro
+          ? "Pro 页面无需读取普通脚本步骤，点击“连接 Pro”开始实时训练。"
+          : "读取到训练步骤后，可以在这里启动普通能力训练对话。"
+        : "读取到训练步骤后，可以在这里启动普通能力训练对话。";
+      elements.trainingChatMessages.append(empty);
+    } else {
+      const roleLabels = { user: "我", assistant: "训练助手", system: "系统" };
+      session.messages.forEach((message) => {
+        const item = document.createElement("div");
+        item.className = "training-chat-message";
+        item.dataset.role = message.role;
+        const label = document.createElement("span");
+        label.className = "training-chat-message-label";
+        label.textContent = roleLabels[message.role] || "系统";
+        const body = document.createElement("div");
+        body.className = "training-chat-message-body";
+        body.textContent = message.content;
+        item.append(label, body);
+        elements.trainingChatMessages.append(item);
+      });
+      elements.trainingChatMessages.scrollTop = elements.trainingChatMessages.scrollHeight;
+    }
+  }
+  const canStart = isTraining && !trainingChatBusy && (context.isPro || trainingSteps.length > 0);
+  const canChat = isTraining && state === "CHATTING" && Boolean(session.sessionId && session.currentStepId) && !trainingChatBusy;
+  const conversation = getTrainingLlmHelpers().trainingConversationFromMessages?.(session.messages) || { question: "" };
+  const canAutoAnswer = isTraining && state === "CHATTING"
+    && Boolean(session.sessionId && session.currentStepId && conversation.question)
+    && !trainingChatBusy && !trainingAnswerBusy;
+  const canAutoRun = isTraining && state === "CHATTING"
+    && Boolean(session.sessionId && session.currentStepId)
+    && !trainingChatBusy && !trainingAnswerBusy;
+  if (elements.trainingChatStart) {
+    elements.trainingChatStart.disabled = !canStart;
+    elements.trainingChatStart.textContent = context?.isPro
+      ? (state === "IDLE" ? "连接 Pro" : "重连 Pro")
+      : (state === "IDLE" ? "开始训练" : "重新开始");
+  }
+  if (elements.trainingChatAutoAnswer) {
+    elements.trainingChatAutoAnswer.disabled = trainingAnswerBusy ? false : !canAutoAnswer;
+    elements.trainingChatAutoAnswer.textContent = trainingAnswerBusy ? "取消 AI" : "AI 自动回答";
+  }
+  if (elements.trainingChatAutoRun) {
+    elements.trainingChatAutoRun.disabled = trainingAutoRunning ? false : !canAutoRun;
+    elements.trainingChatAutoRun.textContent = trainingAutoRunning ? "停止自动运行" : "自动运行";
+  }
+  if (elements.trainingChatHistory) elements.trainingChatHistory.disabled = !isTraining;
+  if (elements.trainingChatExport) elements.trainingChatExport.disabled = !session.messages.length;
+  if (elements.trainingChatReset) elements.trainingChatReset.disabled = !session.messages.length && !session.sessionId;
+  if (elements.trainingChatInput) elements.trainingChatInput.disabled = !canChat;
+  if (elements.trainingChatSend) elements.trainingChatSend.disabled = !canChat;
+}
+
+function renderTrainingContext() {
+  const context = trainingContext;
+  const isTraining = Boolean(context?.ok && context.isTraining);
+  if (isTraining) {
+    const persistedSession = readTrainingSession(context.trainTaskId);
+    if (trainingSession?.taskId !== context.trainTaskId || persistedSession.messages.length > 0) {
+      trainingSession = persistedSession;
+    }
+  } else if (!isTraining) {
+    trainingSession = defaultTrainingSession();
+  }
+  if (elements.trainingTaskId) elements.trainingTaskId.textContent = context?.trainTaskId || "—";
+  if (elements.trainingCourseId) elements.trainingCourseId.textContent = context?.courseId || "—";
+  if (elements.trainingTaskKind) {
+    elements.trainingTaskKind.textContent = isTraining
+      ? context.isPro ? "能力训练 Pro" : "能力训练"
+      : context?.isPlatform ? "平台页面，但缺少 trainTaskId" : "当前不是能力训练页面";
+  }
+  if (elements.trainingAuthState) {
+    elements.trainingAuthState.textContent = context?.authenticated ? "已检测到登录状态" : "未检测到平台登录状态";
+  }
+  if (elements.trainingPageTitle) elements.trainingPageTitle.textContent = context?.title || "—";
+  if (elements.trainingPageUrl) elements.trainingPageUrl.textContent = context?.url || "—";
+  if (elements.trainingStepRefresh) elements.trainingStepRefresh.disabled = !isTraining || Boolean(context.isPro);
+  if (elements.trainingCardRefresh) elements.trainingCardRefresh.disabled = !isTraining || Boolean(context.isPro);
+  const canUsePlatformWorkflow = isTraining && !context.isPro;
+  if (elements.trainingPlatformConfig) elements.trainingPlatformConfig.disabled = !canUsePlatformWorkflow;
+  if (elements.trainingInjectionLoad) elements.trainingInjectionLoad.disabled = !canUsePlatformWorkflow;
+  if (elements.trainingInjectionPreviewRun) elements.trainingInjectionPreviewRun.disabled = !canUsePlatformWorkflow;
+  if (elements.trainingScriptHistory) elements.trainingScriptHistory.disabled = !canUsePlatformWorkflow;
+  if (elements.trainingBackgroundGenerate) elements.trainingBackgroundGenerate.disabled = !canUsePlatformWorkflow || !trainingInjectedSteps.length;
+  renderTrainingSteps();
+  renderTrainingCards();
+  renderTrainingChat();
+}
+
+async function loadTrainingSteps() {
+  if (!trainingContext?.ok || !trainingContext.isTraining) {
+    trainingSteps = [];
+    renderTrainingSteps();
+    return { ok: false, error: "当前没有可用的能力训练上下文" };
+  }
+  if (trainingContext.isPro) {
+    trainingSteps = [];
+    renderTrainingSteps();
+    renderTrainingChat();
+    setTrainingStatus("已识别能力训练 Pro 页面；普通脚本步骤不适用，请点击“连接 Pro”开始实时训练。", "success");
+    return { ok: true, steps: [], isPro: true };
+  }
+  const requestId = `training-steps-${++trainingRequestSequence}`;
+  const result = await window.workbench.trainingApiRequest({
+    requestId,
+    endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
+    method: "POST",
+    body: {
+      trainTaskId: trainingContext.trainTaskId,
+      courseId: trainingContext.courseId || "",
+      trainSubType: "ability"
+    }
+  });
+  if (!result?.ok) {
+    trainingSteps = [];
+    renderTrainingSteps();
+    setTrainingStatus(result?.error || "读取训练脚本步骤失败", "error");
+    return result || { ok: false, error: "读取训练脚本步骤失败" };
+  }
+  const helper = window.trainingStepHelpers;
+  trainingSteps = helper?.normalizeTrainingStepList(result.data) || [];
+  renderTrainingSteps();
+  renderTrainingChat();
+  setTrainingStatus(`已读取 ${trainingSteps.length} 个脚本步骤${trainingContext.isPro ? "（Pro 页面）" : ""}`, "success");
+  return { ok: true, steps: trainingSteps };
+}
+
+function trainingStepById(stepId) {
+  return trainingSteps.find((step) => step.id === stepId) || null;
+}
+
+function trainingSourceWebview() {
+  const sourceId = String(lastWebTabInfo?.tabId || "");
+  if (!sourceId) return null;
+  const viewport = [...document.querySelectorAll(".tab-viewport[data-id]")]
+    .find((candidate) => candidate.dataset.id === sourceId);
+  return viewport?.querySelector(".tab-webview") || null;
+}
+
+function trainingSourceWebContentsId() {
+  const webview = trainingSourceWebview();
+  try {
+    const id = Number(webview?.getWebContentsId?.());
+    return Number.isInteger(id) && id > 0 ? id : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function createTrainingSessionId() {
+  try {
+    if (window.crypto?.randomUUID) return window.crypto.randomUUID().replace(/-/g, "");
+  } catch {}
+  return `pw-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
+}
+
+function stopTrainingProPolling() {
+  trainingProPolling = false;
+  trainingProPollPromise = null;
+}
+
+function closeTrainingProBridge(sessionId = trainingSession?.sessionId, webContentsId = trainingProWebContentsId) {
+  if (!sessionId || !webContentsId || !window.workbench?.trainingProCommand) return Promise.resolve();
+  return window.workbench.trainingProCommand({
+    webContentsId,
+    command: "close",
+    sessionId
+  }).catch(() => {});
+}
+
+function handleTrainingProEvents(events = []) {
+  const sessionId = String(trainingSession?.sessionId || "");
+  for (const event of Array.isArray(events) ? events : []) {
+    if (event?.sessionId && sessionId && event.sessionId !== sessionId) continue;
+    if (event?.kind === "open") {
+      updateTrainingSession({ workflowState: "CHATTING" });
+      appendTrainingChatMessage("system", "Pro 实时通道已连接，请输入你的回答。", { stepId: trainingSession?.currentStepId });
+    } else if (event?.kind === "step") {
+      const stepId = String(event.stepId || "").trim();
+      if (stepId) {
+        updateTrainingSession({ currentStepId: stepId, workflowState: "CHATTING" });
+        appendTrainingChatMessage("system", `Pro 进入步骤：${trainingStepById(stepId)?.name || stepId}`, { stepId });
+      }
+    } else if (event?.kind === "assistant" && event.content) {
+      appendTrainingChatMessage("assistant", event.content, { stepId: trainingSession?.currentStepId });
+    } else if (event?.kind === "stepEnd") {
+      updateTrainingSession({ currentStepId: "" });
+      appendTrainingChatMessage("system", "当前 Pro 步骤已结束，等待下一步。", { stepId: event.stepId || "" });
+    } else if (event?.kind === "end") {
+      const endingSessionId = String(trainingSession?.sessionId || "");
+      const endingWebContentsId = trainingProWebContentsId;
+      stopTrainingProPolling();
+      void closeTrainingProBridge(endingSessionId, endingWebContentsId);
+      trainingProWebContentsId = 0;
+      updateTrainingSession({ workflowState: "COMPLETED" });
+      appendTrainingChatMessage("system", "Pro 训练已完成。");
+    } else if (event?.kind === "error") {
+      updateTrainingSession({ workflowState: "ERROR" });
+      appendTrainingChatMessage("system", event.message || "Pro 实时通道连接失败。");
+      setTrainingStatus(event.message || "Pro 实时通道连接失败", "error");
+    } else if (event?.kind === "close" && trainingSession?.workflowState !== "COMPLETED") {
+      stopTrainingProPolling();
+      updateTrainingSession({ workflowState: "ERROR" });
+      appendTrainingChatMessage("system", event.message || "Pro 实时通道已断开。");
+    }
+  }
+}
+
+async function pollTrainingProEvents() {
+  if (trainingProPollPromise || !trainingProPolling) return trainingProPollPromise;
+  trainingProPollPromise = (async () => {
+    while (trainingProPolling && trainingSession?.sessionId && trainingContext?.isPro) {
+      const result = await window.workbench.trainingProPoll(trainingProWebContentsId).catch((error) => ({
+        ok: false,
+        error: error?.message || String(error)
+      }));
+      if (!result?.ok) {
+        handleTrainingProEvents([{ kind: "error", sessionId: trainingSession.sessionId, message: result?.error || "读取 Pro 事件失败" }]);
+        break;
+      }
+      handleTrainingProEvents(result.events);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  })().finally(() => {
+    trainingProPollPromise = null;
+  });
+  return trainingProPollPromise;
+}
+
+async function startTrainingProConversation() {
+  if (trainingChatBusy || !trainingContext?.ok || !trainingContext.isPro) return;
+  const webContentsId = trainingSourceWebContentsId();
+  if (!webContentsId) {
+    setTrainingStatus("当前训练页面尚未挂载，无法启动 Pro 实时通道", "error");
+    return;
+  }
+  trainingChatBusy = true;
+  trainingProWebContentsId = webContentsId;
+  void closeTrainingProBridge(trainingSession?.sessionId, trainingProWebContentsId);
+  stopTrainingProPolling();
+  rememberTrainingSession(trainingSession);
+  trainingAutoRunning = false;
+  trainingAutoRunToken += 1;
+  trainingSession = defaultTrainingSession(trainingContext.trainTaskId);
+  persistTrainingSession();
+  renderTrainingChat();
+  const sessionId = createTrainingSessionId();
+  try {
+    appendTrainingChatMessage("system", "正在安装受控 Pro 页面桥接…");
+    const install = await window.workbench.trainingProCommand({ webContentsId, command: "install" });
+    if (!install?.ok) throw new Error(install?.error || "Pro 页面桥接安装失败");
+    updateTrainingSession({ sessionId, workflowState: "RUNNING_CARD" });
+    appendTrainingChatMessage("system", "正在连接 Pro 实时通道…");
+    const connect = await window.workbench.trainingProCommand({
+      webContentsId,
+      command: "connect",
+      taskId: trainingContext.trainTaskId,
+      sessionId
+    });
+    if (!connect?.ok) throw new Error(connect?.error || "Pro 实时通道连接失败");
+    trainingProPolling = true;
+    void pollTrainingProEvents();
+  } catch (error) {
+    updateTrainingSession({ workflowState: "ERROR" });
+    appendTrainingChatMessage("system", `Pro 启动失败：${error?.message || String(error)}`);
+    setTrainingStatus(error?.message || String(error), "error");
+  } finally {
+    trainingChatBusy = false;
+    renderTrainingChat();
+  }
+}
+
+async function runTrainingCard(stepId, sessionOverride = "") {
+  const helpers = getTrainingAgentHelpers();
+  const current = updateTrainingSession({
+    workflowState: "RUNNING_CARD",
+    currentStepId: stepId,
+    ...(sessionOverride ? { sessionId: sessionOverride } : {})
+  });
+  const result = await window.workbench.trainingApiRequest({
+    requestId: `training-card-${++trainingRequestSequence}`,
+    endpoint: "/ai-tools/trainRun/runCard",
+    method: "POST",
+    body: helpers.buildRunCardBody(trainingContext, current)
+  });
+  if (!result?.ok) throw new Error(result?.error || "启动训练卡片失败");
+  const data = helpers.unwrapTrainingData(result);
+  if (!data?.sessionId) throw new Error("训练平台未返回会话 ID");
+  updateTrainingSession({
+    sessionId: String(data.sessionId),
+    currentStepId: stepId,
+    workflowState: "CHATTING",
+    dialogueRound: Math.max(1, trainingSession?.dialogueRound || 0)
+  });
+  if (data.text) appendTrainingChatMessage("assistant", data.text, { stepId });
+
+  if (data.needSkipStep && data.nextStepId) {
+    const nextStepId = String(data.nextStepId);
+    const nextStep = trainingStepById(nextStepId);
+    appendTrainingChatMessage("system", `进入下一个阶段：${nextStep?.name || nextStepId}`, { stepId: nextStepId });
+    if (helpers.isTerminalTrainingStep(nextStep) || nextStepId === "defaultStepName") {
+      updateTrainingSession({ workflowState: "COMPLETED", currentStepId: nextStepId });
+      appendTrainingChatMessage("system", "训练已完成。");
+    } else {
+      await runTrainingCard(nextStepId, String(data.sessionId));
+    }
+  }
+  return data;
+}
+
+async function startTrainingConversation() {
+  if (trainingChatBusy || !trainingContext?.ok || !trainingContext.isTraining) return;
+  if (trainingContext.isPro) {
+    await startTrainingProConversation();
+    return;
+  }
+  if (!trainingSteps.length) {
+    setTrainingStatus("请先读取脚本步骤", "error");
+    return;
+  }
+  trainingChatBusy = true;
+  renderTrainingChat();
+  try {
+    const helpers = getTrainingAgentHelpers();
+    rememberTrainingSession(trainingSession);
+    trainingAutoRunning = false;
+    trainingAutoRunToken += 1;
+    trainingSession = defaultTrainingSession(trainingContext.trainTaskId);
+    persistTrainingSession();
+    renderTrainingChat();
+    appendTrainingChatMessage("system", "正在准备训练对话…");
+    updateTrainingSession({ workflowState: "FETCHING_STEPS" });
+    const flowResult = await window.workbench.trainingApiRequest({
+      requestId: `training-flow-${++trainingRequestSequence}`,
+      endpoint: "/teacher-course/abilityTrain/queryScriptStepFlowList",
+      method: "POST",
+      body: { trainTaskId: trainingContext.trainTaskId }
+    });
+    const firstStep = helpers.selectFirstTrainingStep(
+      trainingSteps,
+      flowResult?.ok ? flowResult.data : null
+    );
+    if (!firstStep) throw new Error("无法确定首个训练步骤");
+    appendTrainingChatMessage("system", `正在启动步骤：${firstStep.name || firstStep.id}`, { stepId: firstStep.id });
+    await runTrainingCard(firstStep.id);
+    if (trainingSession?.workflowState === "CHATTING") {
+      appendTrainingChatMessage("system", "对话已开始，请输入你的回答。");
+    }
+  } catch (error) {
+    updateTrainingSession({ workflowState: "ERROR" });
+    appendTrainingChatMessage("system", `启动失败：${error?.message || String(error)}`);
+    setTrainingStatus(error?.message || String(error), "error");
+  } finally {
+    trainingChatBusy = false;
+    renderTrainingChat();
+  }
+}
+
+async function sendTrainingMessage(content) {
+  const text = String(content || "").trim();
+  if (!text || trainingChatBusy || !trainingContext?.isTraining || !trainingSession?.sessionId || trainingSession.workflowState !== "CHATTING") return;
+  const helpers = getTrainingAgentHelpers();
+  trainingChatBusy = true;
+  appendTrainingChatMessage("user", text, {
+    stepId: trainingSession.currentStepId
+  });
+  try {
+    const current = updateTrainingSession({ dialogueRound: (trainingSession.dialogueRound || 0) + 1 });
+    if (trainingContext.isPro) {
+      const webContentsId = trainingProWebContentsId || trainingSourceWebContentsId();
+      const result = await window.workbench.trainingProCommand({
+        webContentsId,
+        command: "sendUserInput",
+        sessionId: current.sessionId,
+        text
+      });
+      if (!result?.ok) throw new Error(result?.error || "发送 Pro 训练回答失败");
+      return;
+    }
+    const result = await window.workbench.trainingApiRequest({
+      requestId: `training-chat-${++trainingRequestSequence}`,
+      endpoint: "/ai-tools/trainRun/chat",
+      method: "POST",
+      body: helpers.buildChatBody(trainingContext, current, text)
+    });
+    if (!result?.ok) throw new Error(result?.error || "发送训练回答失败");
+    const data = helpers.unwrapTrainingData(result) || {};
+    if (data.text) appendTrainingChatMessage("assistant", data.text, { stepId: current.currentStepId });
+    const transition = helpers.classifyChatResponse(data);
+    if (transition === "COMPLETED") {
+      updateTrainingSession({ workflowState: "COMPLETED" });
+      appendTrainingChatMessage("system", "训练已完成。");
+    } else if (transition === "NEXT_STEP") {
+      const nextStepId = String(data.nextStepId);
+      const nextStep = trainingStepById(nextStepId);
+      appendTrainingChatMessage("system", `进入下一个阶段：${nextStep?.name || nextStepId}`, { stepId: nextStepId });
+      if (helpers.isTerminalTrainingStep(nextStep) || nextStepId === "defaultStepName") {
+        updateTrainingSession({ workflowState: "COMPLETED", currentStepId: nextStepId });
+        appendTrainingChatMessage("system", "训练已完成。");
+      } else {
+        await runTrainingCard(nextStepId, current.sessionId);
+      }
+    }
+  } catch (error) {
+    updateTrainingSession({ workflowState: "ERROR" });
+    appendTrainingChatMessage("system", `发送失败：${error?.message || String(error)}`);
+    setTrainingStatus(error?.message || String(error), "error");
+  } finally {
+    trainingChatBusy = false;
+    renderTrainingChat();
+  }
+}
+
+async function runTrainingDebugStep(stepId) {
+  if (trainingChatBusy || trainingAutoRunning || !trainingContext?.isTraining || trainingContext.isPro) return;
+  const step = trainingStepById(stepId);
+  if (!step || ["SCRIPT_START", "SCRIPT_END"].includes(step.type)) return;
+  trainingChatBusy = true;
+  rememberTrainingSession(trainingSession);
+  if (!trainingSession || trainingSession.taskId !== trainingContext.trainTaskId) {
+    trainingSession = defaultTrainingSession(trainingContext.trainTaskId);
+  }
+  renderTrainingChat();
+  try {
+    appendTrainingChatMessage("system", `调试模式：正在重新运行步骤 ${step.name || step.id}`, { stepId: step.id });
+    await runTrainingCard(step.id, trainingSession.sessionId || "");
+  } catch (error) {
+    updateTrainingSession({ workflowState: "ERROR" });
+    appendTrainingChatMessage("system", `调试运行失败：${error?.message || String(error)}`);
+    setTrainingStatus(error?.message || String(error), "error");
+  } finally {
+    trainingChatBusy = false;
+    renderTrainingSteps();
+    renderTrainingChat();
+  }
+}
+
+async function generateTrainingAnswer() {
+  if (trainingAnswerBusy || trainingChatBusy || !trainingContext?.isTraining) return;
+  const session = trainingSession;
+  const conversation = getTrainingLlmHelpers().trainingConversationFromMessages?.(session?.messages) || { question: "", history: [] };
+  if (!conversation.question || !session?.sessionId || !session.currentStepId || session.workflowState !== "CHATTING") {
+    appendTrainingChatMessage("system", "当前没有可供 AI 回答的训练问题。请先启动训练并等待训练助手提问。");
+    return;
+  }
+  trainingAnswerBusy = true;
+  trainingChatBusy = true;
+  trainingAnswerRequestId = `training-answer-${++trainingRequestSequence}`;
+  appendTrainingChatMessage("system", "正在使用当前模型生成训练回答…");
+  renderTrainingChat();
+  let generatedAnswer = "";
+  try {
+    const result = await window.workbench.generateTrainingAnswer({
+      requestId: trainingAnswerRequestId,
+      question: conversation.question,
+      history: conversation.history
+    });
+    if (!result?.ok) {
+      if (result?.cancelled) {
+        appendTrainingChatMessage("system", "AI 自动回答已取消。");
+      } else {
+        appendTrainingChatMessage("system", `AI 自动回答失败：${result?.error || "未知错误"}`);
+      }
+      return;
+    }
+    generatedAnswer = String(result.content || "").trim();
+    if (!generatedAnswer) {
+      appendTrainingChatMessage("system", "模型没有生成有效回答。");
+      return;
+    }
+  } catch (error) {
+    appendTrainingChatMessage("system", `AI 自动回答失败：${error?.message || String(error)}`);
+  } finally {
+    trainingAnswerBusy = false;
+    trainingAnswerRequestId = "";
+    trainingChatBusy = false;
+    renderTrainingChat();
+  }
+  if (generatedAnswer) await sendTrainingMessage(generatedAnswer);
+}
+
+async function toggleTrainingAutoRun() {
+  if (trainingAutoRunning) {
+    trainingAutoRunning = false;
+    trainingAutoRunToken += 1;
+    await cancelTrainingAnswer();
+    appendTrainingChatMessage("system", "自动运行已停止。");
+    renderTrainingChat();
+    return;
+  }
+  if (!trainingSession?.sessionId || !trainingSession.currentStepId || trainingSession.workflowState !== "CHATTING") {
+    setTrainingStatus("请先启动训练并等待训练助手提问", "error");
+    return;
+  }
+  trainingAutoRunning = true;
+  const token = ++trainingAutoRunToken;
+  appendTrainingChatMessage("system", "自动运行已开始：模型回答后会自动提交，直到完成或停止。");
+  renderTrainingChat();
+  try {
+    while (trainingAutoRunning && token === trainingAutoRunToken && trainingSession?.workflowState === "CHATTING") {
+      const before = trainingSession.messages.length;
+      await generateTrainingAnswer();
+      if (!trainingAutoRunning || token !== trainingAutoRunToken) break;
+      if (trainingSession?.workflowState !== "CHATTING" || trainingSession.messages.length <= before) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  } finally {
+    if (token === trainingAutoRunToken) trainingAutoRunning = false;
+    renderTrainingChat();
+  }
+}
+
+async function cancelTrainingAnswer() {
+  if (!trainingAnswerBusy || !trainingAnswerRequestId) return;
+  await window.workbench.cancelTrainingAnswer(trainingAnswerRequestId).catch(() => {});
+}
+
+function resetTrainingConversation() {
+  const previousSessionId = trainingSession?.sessionId || "";
+  rememberTrainingSession(trainingSession);
+  trainingAutoRunning = false;
+  trainingAutoRunToken += 1;
+  if (trainingContext?.isPro && previousSessionId && trainingProWebContentsId) {
+    void closeTrainingProBridge(previousSessionId, trainingProWebContentsId);
+  }
+  stopTrainingProPolling();
+  trainingProWebContentsId = 0;
+  trainingSession = defaultTrainingSession(trainingContext?.trainTaskId || "");
+  persistTrainingSession();
+  renderTrainingChat();
+  setTrainingStatus(trainingContext?.isTraining ? "训练上下文已保留，会话已重置" : "尚未读取当前网页上下文", trainingContext?.isTraining ? "success" : "");
+}
+
+let trainingContextLoading = false;
+async function refreshTrainingContext({ loadSteps = true } = {}) {
+  if (trainingContextLoading) return;
+  trainingContextLoading = true;
+  if (elements.trainingContextRefresh) elements.trainingContextRefresh.disabled = true;
+  setTrainingStatus("正在读取当前活动网页上下文…", "loading");
+  try {
+    const result = await window.workbench.getTrainingContext();
+    const previousWasPro = Boolean(trainingContext?.isPro);
+    const previousSessionId = trainingSession?.sessionId || "";
+    const previousWebContentsId = trainingProWebContentsId;
+    if (previousWasPro && previousSessionId && previousWebContentsId) {
+      void closeTrainingProBridge(previousSessionId, previousWebContentsId);
+    }
+    stopTrainingProPolling();
+    trainingProWebContentsId = 0;
+    const previousTaskId = trainingContext?.trainTaskId || "";
+    if (previousTaskId && previousTaskId !== result?.trainTaskId) rememberTrainingSession(trainingSession);
+    trainingContext = result?.ok ? result : { ok: false, error: result?.error || "无法读取网页上下文" };
+    trainingSteps = [];
+    trainingCards = [];
+    trainingPromptModifications = [];
+    trainingPromptHistoryEntries = [];
+    trainingPromptHistorySelection = "";
+    clearTrainingPromptReference("report");
+    clearTrainingPromptReference("taskDoc");
+    trainingInjectionSource = "";
+    trainingInjectionPreview = null;
+    trainingInjectedSteps = [];
+    renderTrainingInjectionPreview();
+    renderTrainingPromptHistory();
+    setTrainingInjectionStatus("尚未载入 cards.md", "");
+    renderTrainingContext();
+    if (!trainingContext.ok || !trainingContext.isTraining) {
+      setTrainingStatus(trainingContextUnavailableMessage(trainingContext), "error");
+      return trainingContext;
+    }
+    setTrainingStatus("已识别能力训练页面，准备读取脚本步骤…", "loading");
+    if (loadSteps) return await loadTrainingSteps();
+    setTrainingStatus("训练页面上下文已就绪", "success");
+    return trainingContext;
+  } catch (error) {
+    trainingContext = { ok: false, error: error?.message || String(error) };
+    trainingSteps = [];
+    renderTrainingContext();
+    setTrainingStatus(trainingContext.error, "error");
+    return trainingContext;
+  } finally {
+    trainingContextLoading = false;
+    if (elements.trainingContextRefresh) elements.trainingContextRefresh.disabled = false;
+    if (elements.trainingStepRefresh) elements.trainingStepRefresh.disabled = !(trainingContext?.ok && trainingContext.isTraining) || Boolean(trainingContext?.isPro);
+  }
+}
+
 let isActivatingTab = false;
 function activateTab(id, { autoExpand = true } = {}) {
   if (isActivatingTab) return;
   isActivatingTab = true;
   try {
     const isTaskCenter = id === TASK_CENTER_ID;
+    const isTrainingAssistant = id === TRAINING_ASSISTANT_ID;
     const isWeeklyReport = id === WEEKLY_REPORT_ID;
     const isTokenbox = id === TOKENBOX_ID;
     const isHomeworkVariance = id === HOMEWORK_VARIANCE_ID;
-    const isBuiltinView = isTaskCenter || isWeeklyReport || isTokenbox || isHomeworkVariance;
+    const isHomeworkInjector = id === HOMEWORK_INJECTOR_ID;
+    const isDiagnostics = id === DIAGNOSTICS_ID;
+    const isBuiltinView = isTaskCenter || isTrainingAssistant || isWeeklyReport || isTokenbox || isHomeworkVariance || isHomeworkInjector || isDiagnostics;
     if (isBuiltinView) {
       rightSplitTabId = null;
       bottomSplitTabId = null;
@@ -2034,13 +4863,19 @@ function activateTab(id, { autoExpand = true } = {}) {
     }
 
     elements.workspace.classList.toggle("task-center-active", isTaskCenter);
+    elements.workspace.classList.toggle("training-assistant-active", isTrainingAssistant);
     elements.workspace.classList.toggle("weekly-report-active", isWeeklyReport);
     elements.workspace.classList.toggle("tokenbox-active", isTokenbox);
     elements.workspace.classList.toggle("homework-variance-active", isHomeworkVariance);
+    elements.workspace.classList.toggle("homework-injector-active", isHomeworkInjector);
+    elements.workspace.classList.toggle("diagnostics-active", isDiagnostics);
     elements.navTaskCenter?.classList.toggle("active", isTaskCenter);
+    elements.navTrainingAssistant?.classList.toggle("active", isTrainingAssistant);
     elements.navWeeklyReport?.classList.toggle("active", isWeeklyReport);
     elements.navTokenbox?.classList.toggle("active", isTokenbox);
     elements.navHomeworkVariance?.classList.toggle("active", isHomeworkVariance);
+    elements.navHomeworkInjector?.classList.toggle("active", isHomeworkInjector);
+    elements.navDiagnostics?.classList.toggle("active", isDiagnostics);
     document.querySelectorAll(".tab-item").forEach((item) => {
       item.classList.toggle("active", !isBuiltinView && item.dataset.id === id);
       item.classList.toggle("split-active", item.dataset.id === rightSplitTabId || item.dataset.id === bottomSplitTabId);
@@ -2073,8 +4908,15 @@ function activateTab(id, { autoExpand = true } = {}) {
     });
 
     updateTopbarForActive(tab);
+    void refreshExtensionsForTab(isBuiltinView ? "" : id);
+    if (pageFindReplaceWebview && pageFindReplaceWebview !== activeWebview()) {
+      closePageFindReplacePanel();
+    }
     if (isTaskCenter) {
       renderTaskCenter();
+    }
+    if (isTrainingAssistant) {
+      setTimeout(() => void refreshTrainingContext(), 0);
     }
     if (isWeeklyReport) {
       renderWeeklyReportCenter();
@@ -2084,6 +4926,15 @@ function activateTab(id, { autoExpand = true } = {}) {
     }
     if (isHomeworkVariance) {
       void renderHomeworkVarianceCenter();
+    }
+    if (isHomeworkInjector) {
+      void renderHomeworkInjectorCenter();
+    }
+    if (isDiagnostics) {
+      void refreshDiagnosticsEvents();
+      void refreshDiagnosticsAiConfig();
+      void refreshDiagnosticsShareStatus();
+      renderDiagnosticsCenter();
     }
     updateActiveTabInfo();
     fitWebviewZoom();
@@ -2127,13 +4978,26 @@ function activateTab(id, { autoExpand = true } = {}) {
       }
     });
   } finally {
+    saveWorkspaceState();
     isActivatingTab = false;
   }
 }
 
 // 顶栏面包屑与地址栏显隐：任务中心隐藏地址栏，webview 标签显示地址栏
 function updateTopbarForActive(tab = null) {
+  // Async built-in view renders may finish after a web tab has been restored.
+  // Resolve an omitted tab from the current active id so stale renders cannot
+  // hide the browser controls for the active web/desktop/CLI tab.
+  if (!tab && !isBuiltinViewId(activeTabId)) {
+    tab = tabs.find((candidate) => candidate.id === activeTabId) || null;
+  }
   if (!tab) {
+    if (activeTabId === TRAINING_ASSISTANT_ID) {
+      elements.activeTitle.textContent = "能力训练助手";
+      elements.crumbSub.textContent = "训练上下文 · 步骤读取 · 安全 API 边界";
+      elements.addressBar.style.display = "none";
+      return;
+    }
     if (activeTabId === TOKENBOX_ID) {
       elements.activeTitle.textContent = "Token 统计";
       elements.crumbSub.textContent = "本机日志账本 · Codex / Claude Code";
@@ -2143,6 +5007,18 @@ function updateTopbarForActive(tab = null) {
     if (activeTabId === HOMEWORK_VARIANCE_ID) {
       elements.activeTitle.textContent = "作业批阅方差";
       elements.crumbSub.textContent = "多次独立批阅 · 均值与总体方差";
+      elements.addressBar.style.display = "none";
+      return;
+    }
+    if (activeTabId === HOMEWORK_INJECTOR_ID) {
+      elements.activeTitle.textContent = "作业注入";
+      elements.crumbSub.textContent = "文档解析 · 模型生成 · 平台草稿写入";
+      elements.addressBar.style.display = "none";
+      return;
+    }
+    if (activeTabId === DIAGNOSTICS_ID) {
+      elements.activeTitle.textContent = "日志大厅";
+      elements.crumbSub.textContent = "本地持续采证 · 按需只读 AI 诊断";
       elements.addressBar.style.display = "none";
       return;
     }
@@ -2201,32 +5077,773 @@ function updateAddressFromWebview(webview) {
 
 function updateActiveTabInfo() {
   if (isBuiltinViewId(activeTabId)) {
-    window.workbench.updateActiveTabInfo({
-      url: "",
-      title: activeTabId === WEEKLY_REPORT_ID
-        ? "周报中心"
-        : activeTabId === TOKENBOX_ID
-          ? "Token 统计"
-          : activeTabId === HOMEWORK_VARIANCE_ID ? "作业批阅方差" : "任务中心"
-    });
+    if (activeTabId === TRAINING_ASSISTANT_ID && lastWebTabInfo.url) {
+      window.workbench.updateActiveTabInfo(lastWebTabInfo);
+    } else {
+      window.workbench.updateActiveTabInfo({
+        url: "",
+        title: activeTabId === WEEKLY_REPORT_ID
+          ? "周报中心"
+          : activeTabId === TRAINING_ASSISTANT_ID
+            ? "能力训练助手"
+            : activeTabId === TOKENBOX_ID
+              ? "Token 统计"
+              : activeTabId === HOMEWORK_VARIANCE_ID
+                ? "作业批阅方差"
+                : activeTabId === HOMEWORK_INJECTOR_ID
+                  ? "作业注入"
+                : activeTabId === DIAGNOSTICS_ID ? "日志大厅" : "任务中心"
+      });
+    }
     return;
   }
   const tab = tabs.find((candidate) => candidate.id === activeTabId);
   let activeUrl = "";
+  let webContentsId = 0;
   try {
-    activeUrl = activeWebview()?.getURL?.() || tab?.url || "";
+    const webview = activeWebview();
+    activeUrl = webview?.getURL?.() || tab?.url || "";
+    webContentsId = Number(webview?.getWebContentsId?.()) || 0;
   } catch (error) {
     activeUrl = tab?.url || "";
   }
-  window.workbench.updateActiveTabInfo({
+  const nextInfo = {
     url: activeUrl,
-    title: tab?.name || ""
+    title: tab?.name || "",
+    tabId: tab?.id || "",
+    webContentsId
+  };
+  if (activeUrl) lastWebTabInfo = nextInfo;
+  window.workbench.updateActiveTabInfo(nextInfo);
+}
+
+function isPageFindReplaceWebTab(tab) {
+  return Boolean(tab && (tab.type === "web" || tab.type === "local-web" || !tab.type));
+}
+
+function pageFindReplaceTarget(targetWebContentsId = 0) {
+  const requestedId = Number(targetWebContentsId) || 0;
+  if (requestedId) {
+    for (const webview of document.querySelectorAll(".tab-webview")) {
+      try {
+        if (Number(webview.getWebContentsId?.()) === requestedId) return webview;
+      } catch {}
+    }
+  }
+  const tab = tabs.find((candidate) => candidate.id === activeTabId);
+  return isPageFindReplaceWebTab(tab) ? activeWebview() : null;
+}
+
+function setPageFindReplaceStatus(message, state = "") {
+  if (!elements.pageFindReplaceStatus) return;
+  elements.pageFindReplaceStatus.textContent = message;
+  if (state) elements.pageFindReplaceStatus.dataset.state = state;
+  else delete elements.pageFindReplaceStatus.dataset.state;
+}
+
+function renderPageFindReplaceResult(result) {
+  if (!result || !elements.pageFindQuery) return;
+  const query = elements.pageFindQuery.value;
+  const total = Number(result.totalMatches) || 0;
+  const editable = Number(result.editableMatches) || 0;
+  const current = Number(result.currentIndex);
+  const currentLabel = current >= 0 && total ? ` · 当前 ${current + 1}/${total}` : "";
+  let message = "";
+  let state = "";
+  if (!query) {
+    message = "输入要查找的文字";
+  } else if (result.error) {
+    message = `${result.error}${total ? `（共找到 ${total} 处，可替换 ${editable} 处）` : ""}`;
+    state = "error";
+  } else if (result.action === "replace" && Number(result.replacedCount) > 0) {
+    message = `已替换 1 处${total ? ` · 剩余 ${total} 处` : ""}${currentLabel}`;
+    state = "success";
+  } else if (result.action === "replaceAll") {
+    message = `已全部替换 ${Number(result.replacedCount) || 0} 处${total ? ` · 剩余 ${total} 处` : ""}`;
+    state = "success";
+  } else if (!total) {
+    message = "当前页面没有找到匹配文字";
+    state = "error";
+  } else {
+    message = `找到 ${total} 处，可替换 ${editable} 处${currentLabel}`;
+  }
+  setPageFindReplaceStatus(message, state);
+  const hasQuery = Boolean(query);
+  if (elements.pageFindPrevious) elements.pageFindPrevious.disabled = !hasQuery || !total;
+  if (elements.pageFindNext) elements.pageFindNext.disabled = !hasQuery || !total;
+  if (elements.pageReplaceOne) elements.pageReplaceOne.disabled = !hasQuery || !editable;
+  if (elements.pageReplaceAll) elements.pageReplaceAll.disabled = !hasQuery || !editable;
+}
+
+async function executePageFindReplace(action = "inspect") {
+  const webview = pageFindReplaceWebview || pageFindReplaceTarget();
+  const query = elements.pageFindQuery?.value || "";
+  const replacement = elements.pageReplaceValue?.value || "";
+  if (!webview || !window.workbenchFindReplace?.buildFindReplaceScript) {
+    setPageFindReplaceStatus("当前没有可操作的网页标签", "error");
+    return null;
+  }
+  pageFindReplaceWebview = webview;
+  const requestId = ++pageFindReplaceRequestId;
+  try {
+    const script = window.workbenchFindReplace.buildFindReplaceScript({ action, query, replacement });
+    const result = await webview.executeJavaScript(script, true);
+    if (requestId !== pageFindReplaceRequestId) return null;
+    renderPageFindReplaceResult(result);
+    return result;
+  } catch (error) {
+    if (requestId !== pageFindReplaceRequestId) return null;
+    setPageFindReplaceStatus(`当前网页暂时无法执行查找：${error?.message || "页面尚未准备好"}`, "error");
+    return null;
+  }
+}
+
+function schedulePageFindReplaceInspect() {
+  clearTimeout(pageFindReplaceInspectTimer);
+  if (elements.pageFindReplacePanel?.hidden || !pageFindReplaceWebview) return;
+  pageFindReplaceInspectTimer = setTimeout(() => {
+    pageFindReplaceInspectTimer = null;
+    void executePageFindReplace("inspect");
+  }, 120);
+}
+
+function closePageFindReplacePanel() {
+  clearTimeout(pageFindReplaceInspectTimer);
+  pageFindReplaceInspectTimer = null;
+  pageFindReplaceRequestId += 1;
+  const webview = pageFindReplaceWebview;
+  pageFindReplaceWebview = null;
+  if (webview?.executeJavaScript && window.workbenchFindReplace?.buildFindReplaceScript) {
+    try {
+      webview.executeJavaScript(window.workbenchFindReplace.buildFindReplaceScript({ action: "clear" }), true).catch(() => {});
+    } catch {}
+  }
+  elements.pageFindReplacePanel?.setAttribute("hidden", "");
+  elements.pageFindReplaceButton?.classList.remove("active");
+  elements.menuMorePop?.classList.remove("open");
+}
+
+function openPageFindReplacePanel(targetWebContentsId = 0) {
+  const webview = pageFindReplaceTarget(targetWebContentsId);
+  if (!webview) {
+    showToast("请先切换到网页标签，再使用查找与替换", "error");
+    return false;
+  }
+  pageFindReplaceWebview = webview;
+  elements.pageFindReplacePanel?.removeAttribute("hidden");
+  elements.pageFindReplaceButton?.classList.add("active");
+  elements.pageFindQuery?.focus();
+  void executePageFindReplace("inspect");
+  return true;
+}
+
+function togglePageFindReplacePanel(targetWebContentsId = 0) {
+  if (!elements.pageFindReplacePanel?.hidden && !targetWebContentsId) {
+    elements.pageFindQuery?.focus();
+    elements.pageFindQuery?.select();
+    return;
+  }
+  openPageFindReplacePanel(targetWebContentsId);
+}
+
+function diagnosticsSafeUrl(value) {
+  try {
+    const parsed = new URL(String(value || ""));
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+function diagnosticsActiveTabSnapshot() {
+  const tab = tabs.find((candidate) => candidate.id === activeTabId);
+  return {
+    viewId: activeTabId,
+    tabId: tab?.id || "",
+    tabType: tab?.type || (isBuiltinViewId(activeTabId) ? "builtin" : "unknown"),
+    url: diagnosticsSafeUrl(tab?.url || lastWebTabInfo.url)
+  };
+}
+
+function collectDiagnosticsDomSnapshot() {
+  const elementsSnapshot = [];
+  document.querySelectorAll("[id]").forEach((node) => {
+    if (elementsSnapshot.length >= 200) return;
+    const rect = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    elementsSnapshot.push({
+      id: node.id.slice(0, 128),
+      tag: node.tagName.toLowerCase(),
+      role: node.getAttribute("role") || "",
+      rect: {
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      },
+      visible: style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0,
+      position: style.position,
+      zIndex: style.zIndex,
+      overflow: style.overflow
+    });
   });
+  const focused = document.activeElement;
+  return {
+    schemaVersion: 1,
+    viewport: { width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio || 1 },
+    scroll: { x: window.scrollX, y: window.scrollY },
+    focused: { id: focused?.id || "", tag: focused?.tagName?.toLowerCase() || "", role: focused?.getAttribute?.("role") || "" },
+    elements: elementsSnapshot
+  };
+}
+
+function collectDiagnosticsWebviewMeta() {
+  const webview = activeWebview?.();
+  if (!webview) return { active: false };
+  const rect = webview.getBoundingClientRect();
+  const style = getComputedStyle(webview);
+  let loading = false;
+  let canGoBack = false;
+  let canGoForward = false;
+  let webContentsId = 0;
+  try { loading = webview.isLoading?.() === true; } catch {}
+  try { canGoBack = webview.canGoBack?.() === true; } catch {}
+  try { canGoForward = webview.canGoForward?.() === true; } catch {}
+  try { webContentsId = Number(webview.getWebContentsId?.()) || 0; } catch {}
+  return {
+    active: true,
+    tabId: webview.closest(".tab-viewport")?.dataset.id || "",
+    url: diagnosticsSafeUrl(webview.getURL?.() || ""),
+    rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+    connected: webview.isConnected === true,
+    visible: style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0,
+    loading,
+    canGoBack,
+    canGoForward,
+    webContentsId
+  };
+}
+
+function collectDiagnosticsStateSnapshot() {
+  return {
+    schemaVersion: 1,
+    capturedAt: new Date().toISOString(),
+    active: diagnosticsActiveTabSnapshot(),
+    rightSplitTabId: rightSplitTabId || "",
+    bottomSplitTabId: bottomSplitTabId || "",
+    terminalOpen: elements.terminalPanel?.classList.contains("open") === true,
+    sidebarCollapsed: elements.appShell?.classList.contains("sidebar-collapsed") === true,
+    taskRailCollapsed: Boolean(taskRailCollapsed)
+  };
+}
+
+function diagnosticsSourceHints() {
+  const domIds = [...document.querySelectorAll("[id]")].slice(0, 100).map((node) => node.id).filter(Boolean);
+  const category = activeTabId === DIAGNOSTICS_ID
+    ? "diagnostics"
+    : isBuiltinViewId(activeTabId)
+      ? "ui"
+      : "webview";
+  return { category, stack: diagnosticsLastErrorStack, domIds };
+}
+
+function diagnosticsFilterCategory(value) {
+  return ({ runtime: "lifecycle", interaction: "ui", storage: "filesystem" }[value] || value || "");
+}
+
+function diagnosticsEventTime(event) {
+  const time = Date.parse(event?.timestamp || "");
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function renderDiagnosticsEventDetail() {
+  const event = diagnosticsSelectedEvent;
+  if (!elements.diagnosticsEventDetail) return;
+  if (!event) {
+    elements.diagnosticsEventDetail.innerHTML = '<div class="diagnostics-panel-heading"><div><span class="eyebrow">EVENT DETAIL</span><h2>选择一条事件</h2></div><span class="diagnostics-muted-label">只读</span></div><p class="diagnostics-placeholder-copy">从左侧时间线选择事件后，这里会显示时间、来源、关联信息和脱敏详情。</p>';
+    return;
+  }
+  elements.diagnosticsEventDetail.innerHTML = `
+    <div class="diagnostics-panel-heading"><div><span class="eyebrow">EVENT DETAIL</span><h2>${escapeHtml(event.name || "事件")}</h2></div><span class="diagnostics-event-level level-${escapeHtml(event.level || "info")}">${escapeHtml(event.level || "info")}</span></div>
+    <dl class="diagnostics-detail-list">
+      <div><dt>时间</dt><dd>${escapeHtml(event.timestamp || "—")}</dd></div>
+      <div><dt>来源</dt><dd>${escapeHtml(event.source || "unknown")} · ${escapeHtml(event.category || "unknown")}</dd></div>
+      <div><dt>事件 ID</dt><dd><code>${escapeHtml(event.eventId || "")}</code></dd></div>
+      <div><dt>关联 ID</dt><dd><code>${escapeHtml(event.correlationId || "—")}</code></dd></div>
+    </dl>
+    <p class="diagnostics-event-message">${escapeHtml(event.message || "（无可展示摘要）")}</p>
+    <pre>${escapeHtml(JSON.stringify({ context: event.context || {}, details: event.details || {} }, null, 2))}</pre>`;
+}
+
+function renderDiagnosticsEventList() {
+  if (!elements.diagnosticsEventList) return;
+  const visible = diagnosticsEvents.slice().sort((a, b) => diagnosticsEventTime(b) - diagnosticsEventTime(a));
+  if (!visible.length) {
+    elements.diagnosticsEventList.innerHTML = '<div class="diagnostics-empty-state" role="status">当前筛选没有事件。</div>';
+  } else {
+    elements.diagnosticsEventList.innerHTML = visible.map((event) => `
+      <button class="diagnostics-event-item${diagnosticsSelectedEvent?.eventId === event.eventId ? " active" : ""}" type="button" data-diagnostics-event-id="${escapeHtml(event.eventId || "")}" role="listitem">
+        <span class="diagnostics-event-dot level-${escapeHtml(event.level || "info")}"></span>
+        <span class="diagnostics-event-main"><strong>${escapeHtml(event.name || "事件")}</strong><small>${escapeHtml(event.source || "unknown")} · ${escapeHtml(event.category || "unknown")} · ${escapeHtml(event.timestamp || "")}</small><em>${escapeHtml(event.message || "")}</em></span>
+      </button>`).join("");
+    elements.diagnosticsEventList.querySelectorAll("[data-diagnostics-event-id]").forEach((button) => {
+      button.addEventListener("click", () => {
+        diagnosticsSelectedEvent = diagnosticsEvents.find((event) => event.eventId === button.dataset.diagnosticsEventId) || null;
+        renderDiagnosticsEventList();
+        renderDiagnosticsEventDetail();
+      });
+    });
+  }
+  const severeCount = diagnosticsEvents.filter((event) => ["error", "fatal"].includes(event.level)).length;
+  if (elements.diagnosticsBadge) {
+    elements.diagnosticsBadge.hidden = severeCount === 0;
+    elements.diagnosticsBadge.textContent = severeCount > 99 ? "99+" : String(severeCount);
+  }
+}
+
+function renderDiagnosticsScreenshot() {
+  if (!elements.diagnosticsScreenshotPreview) return;
+  const image = elements.diagnosticsScreenshotToggle?.checked !== false
+    ? diagnosticsIncident?.screenshotDataUrl
+    : "";
+  elements.diagnosticsScreenshotPreview.innerHTML = `<div class="diagnostics-panel-heading"><h2>截图预览</h2><span class="diagnostics-muted-label">${image ? "已采集" : "未采集"}</span></div>${image ? `<img src="${escapeHtml(image)}" alt="当前工作台截图预览" />` : '<div class="diagnostics-screenshot-placeholder">采集问题后显示当前工作台画面</div>'}`;
+}
+
+function diagnosticsDisclosureOptions() {
+  return {
+    includeScreenshot: elements.diagnosticsScreenshotToggle?.checked !== false,
+    includeSource: elements.diagnosticsSourceToggle?.checked !== false
+  };
+}
+
+function diagnosticsIncidentForDisclosure() {
+  if (!diagnosticsIncident) return {};
+  const options = diagnosticsDisclosureOptions();
+  return {
+    ...diagnosticsIncident,
+    screenshotIncluded: options.includeScreenshot && diagnosticsIncident.screenshotIncluded === true,
+    screenshotDataUrl: options.includeScreenshot ? diagnosticsIncident.screenshotDataUrl || "" : "",
+    sourceIncluded: options.includeSource && diagnosticsIncident.sourceIncluded === true,
+    sourceEvidence: options.includeSource && Array.isArray(diagnosticsIncident.sourceEvidence)
+      ? diagnosticsIncident.sourceEvidence
+      : []
+  };
+}
+
+function renderDiagnosticsChat() {
+  if (!elements.diagnosticsChat) return;
+  if (!diagnosticsChat.length) {
+    elements.diagnosticsChat.textContent = diagnosticsIncident ? "证据已采集。你可以请求 AI 分析，或补充一个具体问题。" : "请先采集证据，再向 AI 描述问题。";
+    return;
+  }
+  elements.diagnosticsChat.textContent = diagnosticsChat.map((item) => `${item.role === "assistant" ? "AI" : "你"}：\n${item.content}`).join("\n\n");
+  elements.diagnosticsChat.scrollTop = elements.diagnosticsChat.scrollHeight;
+}
+
+function renderDiagnosticsReport() {
+  if (!elements.diagnosticsReport) return;
+  const content = diagnosticsReport || diagnosticsIncident?.report || "";
+  const placeholder = content ? `<pre>${escapeHtml(content)}</pre>` : '<div class="diagnostics-report-placeholder">报告会区分已确认事实、推断根因、复现步骤、最小修复方案和回归测试。</div>';
+  elements.diagnosticsReport.innerHTML = `<div class="diagnostics-panel-heading"><h2>修复建议</h2><span class="diagnostics-muted-label">${content ? "只读定稿" : "等待 AI 分析"}</span></div>${placeholder}<div class="diagnostics-report-actions"><button id="diagnostics-copy-json" class="btn btn-ghost btn-sm" type="button" aria-label="复制诊断证据 JSON">复制证据 JSON</button><button id="diagnostics-copy-report" class="btn btn-ghost btn-sm" type="button" aria-label="复制修复建议报告"${content ? "" : " disabled"}>复制修复建议</button><button id="diagnostics-export-button" class="btn btn-ghost btn-sm" type="button" aria-label="导出诊断证据包"${diagnosticsIncident ? "" : " disabled"}>导出诊断包</button></div>`;
+  elements.diagnosticsCopyJson = document.querySelector("#diagnostics-copy-json");
+  elements.diagnosticsCopyReport = document.querySelector("#diagnostics-copy-report");
+  elements.diagnosticsExportButton = document.querySelector("#diagnostics-export-button");
+  elements.diagnosticsCopyJson?.addEventListener("click", () => copyDiagnosticsText(JSON.stringify(diagnosticsIncidentForDisclosure(), null, 2), "证据 JSON 已复制"));
+  elements.diagnosticsCopyReport?.addEventListener("click", () => copyDiagnosticsText(content, "修复建议已复制"));
+  elements.diagnosticsExportButton?.addEventListener("click", exportDiagnosticsIncident);
+}
+
+function renderDiagnosticsAiStatus() {
+  if (!elements.diagnosticsAiStatus) return;
+  if (diagnosticsAiConfig.error) {
+    elements.diagnosticsAiStatus.textContent = "AI 配置读取失败，请打开偏好设置检查";
+    elements.diagnosticsAiStatus.dataset.state = "error";
+    return;
+  }
+  if (diagnosticsAiConfig.configured === null) {
+    elements.diagnosticsAiStatus.textContent = "正在读取 AI 配置…";
+    elements.diagnosticsAiStatus.dataset.state = "loading";
+    return;
+  }
+  if (!diagnosticsAiConfig.configured) {
+    elements.diagnosticsAiStatus.textContent = "未配置 API key，请先在偏好设置配置";
+    elements.diagnosticsAiStatus.dataset.state = "unconfigured";
+    return;
+  }
+  const model = diagnosticsAiConfig.defaultModel || "默认模型待选择";
+  elements.diagnosticsAiStatus.textContent = `AI 已配置 · ${model} · 仅手动调用`;
+  elements.diagnosticsAiStatus.dataset.state = "ready";
+}
+
+function diagnosticsShareExpiryLabel(value) {
+  const time = Date.parse(value || "");
+  if (!Number.isFinite(time)) return "";
+  return new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+function scheduleDiagnosticsShareExpiry() {
+  if (diagnosticsShareExpiryTimer) clearTimeout(diagnosticsShareExpiryTimer);
+  diagnosticsShareExpiryTimer = null;
+  if (!diagnosticsShare.active) return;
+  const remaining = Date.parse(diagnosticsShare.expiresAt || "") - Date.now();
+  if (remaining <= 0) {
+    diagnosticsShare = { active: false };
+    renderDiagnosticsShareStatus();
+    return;
+  }
+  diagnosticsShareExpiryTimer = setTimeout(() => void refreshDiagnosticsShareStatus(), Math.min(remaining + 50, 10 * 60 * 1000));
+}
+
+function renderDiagnosticsShareStatus() {
+  const active = diagnosticsShare.active === true && Date.parse(diagnosticsShare.expiresAt || "") > Date.now();
+  const sameIncident = active && diagnosticsIncident?.id === diagnosticsShare.incidentId;
+  if (elements.diagnosticsShareStatus) {
+    if (diagnosticsShare.error) {
+      elements.diagnosticsShareStatus.textContent = "无法读取共享状态，请稍后重试";
+    } else if (active) {
+      const target = sameIncident ? "当前现场" : "另一份现场";
+      const scope = `${diagnosticsShare.includeScreenshot ? "含截图" : "不含截图"}、${diagnosticsShare.includeSource ? "含源码" : "不含源码"}`;
+      elements.diagnosticsShareStatus.textContent = `${target}已共享（${scope}），${diagnosticsShareExpiryLabel(diagnosticsShare.expiresAt)} 自动停止`;
+    } else {
+      elements.diagnosticsShareStatus.textContent = "未共享给 Codex";
+    }
+  }
+  if (elements.diagnosticsShareButton) {
+    elements.diagnosticsShareButton.disabled = !diagnosticsIncident || diagnosticsShareBusy || diagnosticsCaptureBusy;
+    elements.diagnosticsShareButton.textContent = active
+      ? sameIncident ? "续时共享 10 分钟" : "改为共享当前现场"
+      : "共享给 Codex 10 分钟";
+  }
+  if (elements.diagnosticsRevokeShareButton) {
+    elements.diagnosticsRevokeShareButton.disabled = !active || diagnosticsShareBusy;
+  }
+  if (elements.diagnosticsScreenshotToggle) {
+    elements.diagnosticsScreenshotToggle.disabled = diagnosticsCaptureBusy || diagnosticsShareBusy;
+  }
+  if (elements.diagnosticsSourceToggle) {
+    elements.diagnosticsSourceToggle.disabled = diagnosticsCaptureBusy || diagnosticsShareBusy;
+  }
+}
+
+async function refreshDiagnosticsShareStatus() {
+  if (typeof window.workbench?.diagnosticsGetShareStatus !== "function") {
+    diagnosticsShare = { active: false, error: true };
+    renderDiagnosticsShareStatus();
+    return;
+  }
+  try {
+    diagnosticsShare = await window.workbench.diagnosticsGetShareStatus() || { active: false };
+  } catch {
+    diagnosticsShare = { active: false, error: true };
+  }
+  scheduleDiagnosticsShareExpiry();
+  renderDiagnosticsShareStatus();
+}
+
+function renderDiagnosticsCenter() {
+  renderDiagnosticsEventList();
+  renderDiagnosticsEventDetail();
+  renderDiagnosticsScreenshot();
+  renderDiagnosticsChat();
+  renderDiagnosticsReport();
+  renderDiagnosticsAiStatus();
+  renderDiagnosticsShareStatus();
+  const aiUnavailable = diagnosticsAiConfig.configured === false;
+  if (elements.diagnosticsAnalyzeButton) elements.diagnosticsAnalyzeButton.disabled = !diagnosticsIncident || diagnosticsAnalysisBusy || aiUnavailable;
+  if (elements.diagnosticsCancelButton) elements.diagnosticsCancelButton.disabled = !diagnosticsAnalysisBusy;
+  if (elements.diagnosticsFinalizeButton) elements.diagnosticsFinalizeButton.disabled = !diagnosticsIncident || diagnosticsAnalysisBusy || aiUnavailable;
+  if (elements.diagnosticsCaptureButton) elements.diagnosticsCaptureButton.disabled = diagnosticsAnalysisBusy || diagnosticsCaptureBusy;
+}
+
+async function refreshDiagnosticsAiConfig() {
+  if (typeof window.workbench?.aiGetConfig !== "function") {
+    diagnosticsAiConfig = { configured: false, defaultModel: "", error: true };
+    renderDiagnosticsCenter();
+    return;
+  }
+  try {
+    const config = await window.workbench.aiGetConfig();
+    diagnosticsAiConfig = {
+      configured: config?.configured === true,
+      defaultModel: typeof config?.defaultModel === "string" ? config.defaultModel : "",
+      error: false
+    };
+  } catch {
+    diagnosticsAiConfig = { configured: null, defaultModel: "", error: true };
+  }
+  renderDiagnosticsCenter();
+}
+
+async function refreshDiagnosticsEvents() {
+  if (!window.workbench.diagnosticsQuery) return;
+  const result = await window.workbench.diagnosticsQuery({
+    ...diagnosticsFilters,
+    category: diagnosticsFilterCategory(diagnosticsFilters.category),
+    limit: 1000
+  }).catch(() => ({ ok: false }));
+  if (result?.ok) {
+    diagnosticsEvents = Array.isArray(result.events) ? result.events : [];
+    renderDiagnosticsEventList();
+  }
+}
+
+async function captureDiagnosticsIncident(options = {}) {
+  if (!window.workbench.diagnosticsCreateIncident || diagnosticsCaptureBusy) return null;
+  const description = Object.hasOwn(options, "description")
+    ? String(options.description || "")
+    : elements.diagnosticsIncidentDescription?.value || "";
+  const lookbackMinutes = Number(elements.diagnosticsLookback?.value || 15);
+  const disclosure = diagnosticsDisclosureOptions();
+  const originEvidence = {
+    stateSnapshot: collectDiagnosticsStateSnapshot(),
+    domSnapshot: collectDiagnosticsDomSnapshot(),
+    webviewMeta: collectDiagnosticsWebviewMeta(),
+    sourceHints: disclosure.includeSource ? diagnosticsSourceHints() : {}
+  };
+  diagnosticsCaptureBusy = true;
+  renderDiagnosticsCenter();
+  const result = await window.workbench.diagnosticsCreateIncident({
+    description,
+    lookbackMinutes,
+    includeScreenshot: disclosure.includeScreenshot,
+    stateSnapshot: originEvidence.stateSnapshot,
+    domSnapshot: originEvidence.domSnapshot,
+    webviewMeta: originEvidence.webviewMeta,
+    includeSource: disclosure.includeSource,
+    sourceHints: originEvidence.sourceHints
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  diagnosticsCaptureBusy = false;
+  if (!result?.ok) {
+    showToast(result?.error || "采集证据失败", "error");
+    renderDiagnosticsCenter();
+    return null;
+  }
+  diagnosticsIncident = result.incident;
+  diagnosticsChat = [];
+  diagnosticsReport = "";
+  renderDiagnosticsCenter();
+  if (options.announce !== false) {
+    showToast(diagnosticsIncident.screenshotDataUrl ? "当前画面已采集，请预览后决定是否共享" : "现场已采集，但截图未能包含", "success");
+  }
+  return diagnosticsIncident;
+}
+
+async function captureCurrentViewForCodex() {
+  if (diagnosticsCaptureBusy) return;
+  if (elements.diagnosticsScreenshotToggle) elements.diagnosticsScreenshotToggle.checked = true;
+  if (elements.diagnosticsSourceToggle) elements.diagnosticsSourceToggle.checked = true;
+  const incident = await captureDiagnosticsIncident({ description: "", announce: false });
+  if (!incident) return;
+  if (elements.diagnosticsIncidentDescription) elements.diagnosticsIncidentDescription.value = "";
+  activateTab(DIAGNOSTICS_ID);
+  await refreshDiagnosticsShareStatus();
+  setTimeout(() => elements.diagnosticsIncidentDescription?.focus(), 0);
+  showToast(incident.screenshotDataUrl ? "已保存刚才的画面；确认预览后再共享给 Codex" : "已保存刚才的状态，但截图采集失败", incident.screenshotDataUrl ? "success" : "error");
+}
+
+async function persistDiagnosticsDescription() {
+  if (!diagnosticsIncident || typeof window.workbench?.diagnosticsUpdateIncidentDescription !== "function") return true;
+  const description = elements.diagnosticsIncidentDescription?.value || "";
+  if (description === (diagnosticsIncident.description || "")) return true;
+  const result = await window.workbench.diagnosticsUpdateIncidentDescription({
+    incidentId: diagnosticsIncident.id,
+    description
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (!result?.ok) {
+    showToast(result?.error || "保存现场描述失败", "error");
+    return false;
+  }
+  diagnosticsIncident.description = description;
+  return true;
+}
+
+async function shareDiagnosticsIncident() {
+  if (!diagnosticsIncident || diagnosticsShareBusy || typeof window.workbench?.diagnosticsShareIncident !== "function") return;
+  diagnosticsShareBusy = true;
+  renderDiagnosticsShareStatus();
+  if (!await persistDiagnosticsDescription()) {
+    diagnosticsShareBusy = false;
+    renderDiagnosticsShareStatus();
+    return;
+  }
+  const result = await window.workbench.diagnosticsShareIncident({
+    incidentId: diagnosticsIncident.id,
+    description: diagnosticsIncident.description || "",
+    includeScreenshot: elements.diagnosticsScreenshotToggle?.checked !== false,
+    includeSource: elements.diagnosticsSourceToggle?.checked !== false
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  diagnosticsShareBusy = false;
+  if (!result?.ok) {
+    showToast(result?.error || "共享现场失败", "error");
+    renderDiagnosticsShareStatus();
+    return;
+  }
+  diagnosticsShare = result.share || { active: false };
+  scheduleDiagnosticsShareExpiry();
+  renderDiagnosticsShareStatus();
+  showToast(`当前现场已共享，${diagnosticsShareExpiryLabel(diagnosticsShare.expiresAt)} 自动停止`, "success");
+}
+
+async function revokeDiagnosticsShare(options = {}) {
+  if (diagnosticsShareBusy || typeof window.workbench?.diagnosticsRevokeShare !== "function") return;
+  diagnosticsShareBusy = true;
+  renderDiagnosticsShareStatus();
+  const result = await window.workbench.diagnosticsRevokeShare().catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  diagnosticsShareBusy = false;
+  if (!result?.ok) {
+    showToast(result?.error || "停止共享失败", "error");
+    renderDiagnosticsShareStatus();
+    return;
+  }
+  diagnosticsShare = { active: false };
+  scheduleDiagnosticsShareExpiry();
+  renderDiagnosticsShareStatus();
+  showToast(options.message || "已停止向 Codex 共享现场", "success");
+}
+
+function handleDiagnosticsDisclosureChange() {
+  renderDiagnosticsScreenshot();
+  renderDiagnosticsCenter();
+  if (diagnosticsShare.active === true) {
+    void revokeDiagnosticsShare({ message: "共享范围已更改，旧共享已停止；确认后可重新共享" });
+  }
+}
+
+async function sendDiagnosticsQuestion(finalize = false) {
+  if (!diagnosticsIncident || diagnosticsAnalysisBusy) return;
+  if (!await persistDiagnosticsDescription()) return;
+  const input = elements.diagnosticsChatInput?.value?.trim() || "";
+  const message = finalize ? "" : input || "请分析当前证据，说明最可能的根因和下一步验证方法。";
+  const roleMessage = finalize ? "请生成最终修复建议" : message;
+  diagnosticsChat.push({ role: "user", content: roleMessage });
+  renderDiagnosticsChat();
+  if (elements.diagnosticsChatInput) elements.diagnosticsChatInput.value = "";
+  diagnosticsAnalysisBusy = true;
+  diagnosticsAnalysisRequestId = `diagnostics-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  renderDiagnosticsCenter();
+  const history = diagnosticsChat.slice(-12);
+  const invoke = finalize ? window.workbench.diagnosticsFinalizeReport : window.workbench.diagnosticsAnalyze;
+  const result = await invoke({
+    incidentId: diagnosticsIncident.id,
+    requestId: diagnosticsAnalysisRequestId,
+    message,
+    includeScreenshot: elements.diagnosticsScreenshotToggle?.checked !== false,
+    includeSource: elements.diagnosticsSourceToggle?.checked !== false,
+    history
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  diagnosticsAnalysisBusy = false;
+  if (result?.cancelled) {
+    showToast("已取消诊断", "success");
+    renderDiagnosticsCenter();
+    return;
+  }
+  if (!result?.ok) {
+    const errorMessage = result?.error || "AI 诊断失败";
+    diagnosticsChat.push({
+      role: "assistant",
+      content: `诊断请求未完成：${errorMessage}\n\n${diagnosticsAiConfig.configured === false ? "请打开偏好设置中的 AI 模型配置，设置 API key 后重试。" : "请检查默认模型和模型网关状态后重试。"}`
+    });
+    showToast(errorMessage, "error");
+    if (result?.content) diagnosticsChat.push({ role: "assistant", content: result.content });
+    renderDiagnosticsCenter();
+    return;
+  }
+  diagnosticsChat.push({ role: "assistant", content: `${result.visionViewed ? "[AI 已查看截图]" : "[AI 未查看截图]"}\n${result.content}` });
+  if (finalize) {
+    diagnosticsReport = result.content;
+    diagnosticsIncident.report = result.content;
+  }
+  renderDiagnosticsCenter();
+  showToast(finalize ? "修复建议已生成" : "AI 已返回诊断分析", "success");
+}
+
+async function cancelDiagnosticsAnalysis() {
+  if (!diagnosticsAnalysisRequestId) return;
+  await window.workbench.diagnosticsCancelAnalysis?.(diagnosticsAnalysisRequestId).catch(() => {});
+  diagnosticsAnalysisBusy = false;
+  renderDiagnosticsCenter();
+}
+
+async function copyDiagnosticsText(text, successMessage) {
+  try {
+    await navigator.clipboard.writeText(String(text || ""));
+    showToast(successMessage, "success");
+  } catch {
+    showToast("复制失败，请重试", "error");
+  }
+}
+
+async function exportDiagnosticsIncident() {
+  if (!diagnosticsIncident) return;
+  const result = await window.workbench.diagnosticsExportIncident?.({
+    incidentId: diagnosticsIncident.id,
+    ...diagnosticsDisclosureOptions()
+  }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
+  if (result?.ok) showToast("诊断包已导出", "success");
+  else if (!result?.cancelled) showToast(result?.error || "导出失败", "error");
+}
+
+function installDiagnosticsRuntimeHooks() {
+  if (!window.workbench?.diagnosticsRecord || window.__diagnosticsHooksInstalled) return;
+  window.__diagnosticsHooksInstalled = true;
+  for (const level of ["log", "warn", "error"]) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      original(...args);
+      window.workbench.diagnosticsRecord({
+        level: level === "error" ? "error" : level === "warn" ? "warn" : "info",
+        category: "system",
+        name: `console.${level}`,
+        message: `console.${level}`,
+        details: {
+          argumentTypes: args.map((value) => Array.isArray(value) ? "array" : value === null ? "null" : typeof value),
+          objectKeys: [...new Set(args
+            .filter((value) => value && typeof value === "object" && !Array.isArray(value))
+            .flatMap((value) => Object.keys(value).slice(0, 20)))].slice(0, 40)
+        }
+      });
+    };
+  }
+  window.addEventListener("error", (event) => {
+    diagnosticsLastErrorStack = String(event.error?.stack || event.message || "").slice(0, 16000);
+    window.workbench.diagnosticsRecord({
+      level: "error",
+      category: "ui",
+      name: "window-error",
+      message: String(event.message || "renderer 运行时错误").slice(0, 512),
+      details: { source: diagnosticsSafeUrl(event.filename || ""), line: Number(event.lineno) || 0, column: Number(event.colno) || 0 }
+    });
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    diagnosticsLastErrorStack = String(reason?.stack || reason?.message || reason || "").slice(0, 16000);
+    window.workbench.diagnosticsRecord({
+      level: "error",
+      category: "ui",
+      name: "unhandled-rejection",
+      message: String(reason?.message || reason || "未处理 Promise 拒绝").slice(0, 512)
+    });
+  });
+  document.addEventListener("click", (event) => {
+    const target = event.target?.closest?.("button, [role='button'], [data-command], [data-id]");
+    if (!target) return;
+    const elementId = target.id || target.dataset.command || target.dataset.id || target.getAttribute("aria-label") || "anonymous-control";
+    window.workbench.diagnosticsRecord({
+      level: "info",
+      category: "ui",
+      name: "ui-click",
+      message: "工作台控件点击",
+      details: { elementId: String(elementId).slice(0, 128), action: target.dataset.command || target.dataset.action || "click" }
+    });
+  }, true);
 }
 
 function navigateToAddress() {
   const webview = activeWebview();
-  if (webview) webview.loadURL(normalizeUrl(elements.addressInput.value));
+  if (webview) {
+    markWebviewNavigationIntent(webview, "navigate");
+    webview.loadURL(normalizeUrl(elements.addressInput.value));
+  }
 }
 
 function switchTabFormType(type) {
@@ -2296,6 +5913,7 @@ function toggleTerminal(force) {
   const open = typeof force === "boolean" ? force : !elements.terminalPanel.classList.contains("open");
   elements.terminalPanel.classList.toggle("open", open);
   elements.sbTerminal?.classList.toggle("on", open);
+  saveWorkspaceState();
   if (open) {
     setTimeout(() => {
       fitAddon.fit();
@@ -3297,6 +6915,7 @@ const CARD_FIELD_LABEL_TEXT = {
 };
 let railCardsState = { taskId: null, parsed: null, mtime: 0, missing: true, error: "" };
 let railCardsStreamOn = false;
+let railCardsGenerating = false;
 
 // cards.md 同步：mtime 未变不重渲（保留折叠/高亮状态）；force = 手动「重新解析」
 async function syncRailCards(task, cardsFile, force = false) {
@@ -3477,6 +7096,85 @@ function renderRailCards(task) {
   updateCardStreamHighlight();
 }
 
+function setRailCardsGenerating(busy) {
+  railCardsGenerating = Boolean(busy);
+  const button = elements.railCardsGenerate;
+  if (!button) return;
+  button.textContent = railCardsGenerating ? "×" : "✦";
+  button.title = railCardsGenerating ? "取消生成 cards.md" : "从 Markdown/TXT 剧本生成 cards.md";
+  button.setAttribute("aria-label", button.title);
+}
+
+async function generateCardsFromScript() {
+  if (railCardsGenerating) {
+    await window.workbench.cancelCardsGeneration?.();
+    return;
+  }
+  if (!pipelineState.active) {
+    showToast("请先执行并激活一个任务", "error");
+    return;
+  }
+  const task = weeklyTasks.find((candidate) => candidate.id === pipelineState.taskId);
+  const folder = pipelineState.taskFolder || task?.taskFolder || "";
+  if (!task || !folder) {
+    showToast("当前任务没有可用的任务文件夹", "error");
+    return;
+  }
+
+  setRailCardsGenerating(true);
+  showToast("请选择 Markdown/TXT 剧本，正在准备生成…", "success");
+  try {
+    const result = await window.workbench.generateCardsFromScript({
+      taskFolder: folder,
+      taskName: task.course || "",
+      taskDescription: task.note || ""
+    });
+    if (result?.canceled) return;
+    if (result?.cancelled) {
+      showToast("已取消 cards.md 生成", "success");
+      return;
+    }
+    if (!result?.ok) {
+      showToast(result?.error || "生成 cards.md 失败", "error");
+      return;
+    }
+
+    const content = String(result.content || "");
+    const parsed = parseCardsDocument(content);
+    const invalidCard = parsed.cards.find((card) => !card.name.trim() || !card.prompt.trim());
+    if (!parsed.cards.length || invalidCard) {
+      showToast("模型返回内容未形成可用卡片，未写入 cards.md", "error");
+      return;
+    }
+
+    let saved = await window.workbench.saveGeneratedCards({ taskFolder: folder, content });
+    if (saved?.error === "already-exists") {
+      if (!window.confirm("当前任务已有 cards.md，确认覆盖吗？")) return;
+      saved = await window.workbench.saveGeneratedCards({ taskFolder: folder, content, overwrite: true });
+    }
+    if (!saved?.ok) {
+      showToast(saved?.error || "保存 cards.md 失败", "error");
+      return;
+    }
+
+    let files = [];
+    try {
+      files = (await window.workbench.listTaskFiles(folder)) || [];
+    } catch (error) {
+      console.warn("生成后读取任务文件失败:", error);
+    }
+    const cardsFile = files.find((file) => /^cards\.md$/i.test(file.name));
+    await syncRailCards(task, cardsFile || null, true);
+    scheduleArtifactRefresh(task.id, { force: true });
+    showToast(`已生成 cards.md：${parsed.cards.length} 张卡片`, "success");
+  } catch (error) {
+    console.error("生成 cards.md 失败:", error);
+    showToast(`生成 cards.md 失败：${error?.message || error}`, "error");
+  } finally {
+    setRailCardsGenerating(false);
+  }
+}
+
 // 任务舱渲染：展开态主体 + 收起态把手；无活动任务时整体隐藏
 function renderTaskRail(task = null) {
   const active = Boolean(task && pipelineState.active);
@@ -3509,11 +7207,13 @@ function expandTaskRail() {
     toggleRightSidebar(false);
   }
   taskRailCollapsed = false;
+  saveWorkspaceState();
   renderTaskRail(weeklyTasks.find((candidate) => candidate.id === pipelineState.taskId) || null);
 }
 
 function collapseTaskRail() {
   taskRailCollapsed = true;
+  saveWorkspaceState();
   renderTaskRail(weeklyTasks.find((candidate) => candidate.id === pipelineState.taskId) || null);
 }
 
@@ -4513,6 +8213,145 @@ function setupHomeworkVarianceEvents() {
   });
   elements.homeworkVarianceFrame?.addEventListener("load", () => {
     if (homeworkVarianceLoaded) setHomeworkVarianceStatus("批阅台已加载，可以创建批阅任务。", "ready");
+  });
+}
+
+function setupHomeworkInjectorEvents() {
+  elements.navHomeworkInjector?.addEventListener("click", () => activateTab(HOMEWORK_INJECTOR_ID));
+  elements.homeworkInjectorRetry?.addEventListener("click", () => {
+    homeworkInjectorLoaded = false;
+    void renderHomeworkInjectorCenter();
+  });
+  elements.homeworkInjectorFrame?.addEventListener("load", () => {
+    if (homeworkInjectorLoaded) setHomeworkInjectorStatus("注入器已加载，可以上传文档并写入草稿。", "ready");
+  });
+}
+
+function setupTrainingAssistantEvents() {
+  elements.navTrainingAssistant?.addEventListener("click", () => activateTab(TRAINING_ASSISTANT_ID));
+  elements.trainingOpenPlatform?.addEventListener("click", () => openTrainingPlatformPage());
+  elements.trainingOpenTaskUrl?.addEventListener("click", () => openTrainingTaskPage());
+  elements.trainingTaskUrl?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") openTrainingTaskPage();
+  });
+  elements.trainingContextRefresh?.addEventListener("click", () => void refreshTrainingContext());
+  elements.trainingChatStart?.addEventListener("click", () => void startTrainingConversation());
+  elements.trainingChatAutoAnswer?.addEventListener("click", () => {
+    if (trainingAnswerBusy) void cancelTrainingAnswer();
+    else void generateTrainingAnswer();
+  });
+  elements.trainingChatAutoRun?.addEventListener("click", () => void toggleTrainingAutoRun());
+  elements.trainingChatHistory?.addEventListener("click", () => openTrainingSessionHistory());
+  elements.trainingChatExport?.addEventListener("click", () => exportTrainingSessionLog());
+  elements.trainingChatReset?.addEventListener("click", () => resetTrainingConversation());
+  elements.trainingSessionHistoryClose?.addEventListener("click", () => closeTrainingSessionHistory());
+  elements.trainingSessionHistoryCloseBottom?.addEventListener("click", () => closeTrainingSessionHistory());
+  elements.trainingSessionHistoryClear?.addEventListener("click", () => clearTrainingSessionHistory());
+  elements.trainingSessionHistoryRename?.addEventListener("click", () => beginRenameSelectedTrainingSession());
+  elements.trainingSessionHistoryRenameSave?.addEventListener("click", () => commitRenameSelectedTrainingSession());
+  elements.trainingSessionHistoryRenameCancel?.addEventListener("click", () => cancelRenameSelectedTrainingSession());
+  elements.trainingSessionHistoryNameInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitRenameSelectedTrainingSession();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelRenameSelectedTrainingSession();
+    }
+  });
+  elements.trainingSessionHistoryRestore?.addEventListener("click", () => restoreSelectedTrainingSession());
+  elements.trainingSessionHistoryExportTxt?.addEventListener("click", () => exportTrainingSessionLog(selectedTrainingSessionHistory()));
+  elements.trainingSessionHistoryExportDocx?.addEventListener("click", () => void exportTrainingSessionDocx());
+  elements.trainingSessionHistoryDelete?.addEventListener("click", () => deleteSelectedTrainingSession());
+  elements.trainingChatForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = String(elements.trainingChatInput?.value || "").trim();
+    if (!text) return;
+    if (elements.trainingChatInput) elements.trainingChatInput.value = "";
+    void sendTrainingMessage(text);
+  });
+  elements.trainingStepRefresh?.addEventListener("click", async () => {
+    if (!trainingContext?.isTraining || trainingContext.isPro) return;
+    elements.trainingStepRefresh.disabled = true;
+    setTrainingStatus("正在读取训练脚本步骤…", "loading");
+    try {
+      await loadTrainingSteps();
+    } catch (error) {
+      setTrainingStatus(error?.message || String(error), "error");
+    } finally {
+      elements.trainingStepRefresh.disabled = Boolean(trainingContext?.isPro) || !(trainingContext?.ok && trainingContext.isTraining);
+    }
+  });
+  elements.trainingStepList?.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-training-debug-step]");
+    if (button) void runTrainingDebugStep(button.dataset.trainingDebugStep);
+  });
+  elements.trainingCardRefresh?.addEventListener("click", () => void loadTrainingCards());
+  elements.trainingPromptReportFile?.addEventListener("change", (event) => {
+    void loadTrainingPromptReference("report", event.currentTarget?.files?.[0]);
+  });
+  elements.trainingPromptReportClear?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clearTrainingPromptReference("report");
+  });
+  elements.trainingPromptTaskDocFile?.addEventListener("change", (event) => {
+    void loadTrainingPromptReference("taskDoc", event.currentTarget?.files?.[0]);
+  });
+  elements.trainingPromptTaskDocClear?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clearTrainingPromptReference("taskDoc");
+  });
+  elements.trainingPromptAiModify?.addEventListener("click", () => void modifyTrainingPromptsWithAi());
+  elements.trainingPromptHistory?.addEventListener("click", () => void showTrainingPromptHistory());
+  elements.trainingPromptClearHistory?.addEventListener("click", () => void clearTrainingPromptHistory());
+  elements.trainingPromptHistorySelect?.addEventListener("change", () => {
+    trainingPromptHistorySelection = elements.trainingPromptHistorySelect.value || "";
+    trainingPromptModifications = selectedTrainingPromptHistoryEntry()?.modifications || [];
+    renderTrainingPromptHistory();
+    renderTrainingPromptPreview();
+  });
+  elements.trainingPromptHistoryRollback?.addEventListener("click", () => void rollbackTrainingPromptHistory());
+  elements.trainingPromptHistoryDelete?.addEventListener("click", () => void deleteTrainingPromptHistoryEntry());
+  elements.trainingPromptDownload?.addEventListener("click", () => downloadTrainingPrompts());
+  elements.trainingPromptDownloadAll?.addEventListener("click", () => void exportTrainingPromptFiles(false));
+  elements.trainingPromptDownloadSelected?.addEventListener("click", () => void exportTrainingPromptFiles(true));
+  elements.trainingPromptModelTest?.addEventListener("click", () => void testTrainingPromptModel());
+  elements.trainingScriptHistory?.addEventListener("click", () => void loadTrainingScriptHistory());
+  elements.trainingScriptHistorySelect?.addEventListener("change", () => {
+    const historyId = elements.trainingScriptHistorySelect.value;
+    if (historyId) void loadTrainingScriptHistoryEntry(historyId);
+  });
+  elements.trainingInjectionLoad?.addEventListener("click", () => void loadTrainingInjectionSource());
+  elements.trainingInjectionPreviewRun?.addEventListener("click", () => void previewTrainingInjection());
+  elements.trainingInjectionApply?.addEventListener("click", () => void applyTrainingInjection());
+  elements.trainingPlatformConfig?.addEventListener("click", () => void loadTrainingPlatformConfig());
+  elements.trainingBackgroundGenerate?.addEventListener("click", () => void generateTrainingBackgrounds());
+  elements.trainingCardEditor?.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-training-card-save]");
+    if (!button) return;
+    const row = button.closest(".training-card-row");
+    void saveTrainingCardPrompt(button.dataset.trainingCardSave, row?.querySelector(".training-card-prompt")?.value || "");
+  });
+  elements.trainingCardEditor?.addEventListener("change", (event) => {
+    if (!event.target.matches(".training-card-select")) return;
+    const selected = document.querySelectorAll(".training-card-select:checked").length > 0;
+    if (elements.trainingPromptDownloadSelected) elements.trainingPromptDownloadSelected.disabled = !selected;
+  });
+  elements.trainingPromptPreview?.addEventListener("click", (event) => {
+    const applyButton = event.target.closest("button[data-training-prompt-apply]");
+    if (applyButton) {
+      const modification = trainingPromptModifications.find((item) => item.stepId === applyButton.dataset.trainingPromptApply);
+      void applyTrainingPromptModification(modification);
+      return;
+    }
+    if (event.target.closest("button[data-training-prompt-apply-all]")) {
+      if (!window.confirm("确认按当前预览逐张写回所有卡片吗？")) return;
+      void (async () => {
+        for (const modification of trainingPromptModifications) await applyTrainingPromptModification(modification);
+      })();
+    }
   });
 }
 
@@ -6306,16 +10145,151 @@ function findTabByUrlPart(part) {
   return tabs.find((tab) => String(tab.url || "").toLowerCase().includes(part));
 }
 
-function activateOrCreateTab(id, name, url) {
+async function activateOrCreateTab(id, name, url) {
   const existing = tabs.find((tab) => tab.id === id) || tabs.find((tab) => tab.url === url);
   if (existing) {
+    if (!(await prepareOneRendererTabSession(existing))) return false;
     activateTab(existing.id);
+    return true;
+  }
+  const newTab = { id: id || createStableTabId("tab"), name, type: "web", url };
+  if (!(await prepareOneRendererTabSession(newTab))) {
+    showToast(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+    return false;
+  }
+  tabs.push(newTab);
+  saveTabs();
+  activeTabId = newTab.id;
+  renderTabs();
+  activateTab(newTab.id);
+  return true;
+}
+
+function createStableTabId(prefix = "tab") {
+  const safePrefix = String(prefix || "tab").replace(/[^a-z0-9_-]/gi, "-").slice(0, 32) || "tab";
+  let candidate = "";
+  try {
+    candidate = `${safePrefix}-${crypto.randomUUID()}`;
+  } catch {
+    candidate = `${safePrefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+  while (tabs.some((tab) => tab.id === candidate)) {
+    candidate = `${safePrefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+  return candidate;
+}
+
+function isTrainingPlatformNavigationUrl(value) {
+  try {
+    const parsed = new URL(String(value || ""));
+    return parsed.protocol === "https:" && parsed.hostname.toLowerCase() === TRAINING_PLATFORM_NAV_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function parseTrainingTaskNavigationUrl(value) {
+  const rawUrl = String(value || "").trim();
+  if (!rawUrl) return { ok: false, error: "请先粘贴训练页 URL" };
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, error: "训练页 URL 无效，请粘贴完整 HTTPS 地址" };
+  }
+  if (!isTrainingPlatformNavigationUrl(parsed.toString())) {
+    return { ok: false, error: `训练页 URL 只能使用 https://${TRAINING_PLATFORM_NAV_HOST}` };
+  }
+  const trainTaskId = String(parsed.searchParams.get("trainTaskId") || "").trim();
+  if (!trainTaskId) {
+    return { ok: false, error: "训练页 URL 必须包含 trainTaskId 参数" };
+  }
+  return { ok: true, url: parsed.toString(), trainTaskId };
+}
+
+async function openTrainingTaskPage(rawUrl = elements.trainingTaskUrl?.value) {
+  const result = parseTrainingTaskNavigationUrl(rawUrl);
+  if (!result.ok) {
+    setTrainingStatus(result.error, "error");
+    elements.trainingTaskUrl?.focus();
+    return false;
+  }
+
+  let tab = tabs.find((candidate) => [candidate.url, candidate.lastSessionUrl, candidate.lastVisitedUrl]
+    .some((value) => isTrainingPlatformNavigationUrl(value)));
+  if (!tab) {
+    const id = createStableTabId("training-platform");
+    tab = {
+      id,
+      name: "教师平台",
+      type: "web",
+      url: TRAINING_PLATFORM_HOME_URL,
+      returnBookmarkEnabled: true,
+      returnBookmarkHidden: false
+    };
+    if (!(await prepareOneRendererTabSession(tab))) {
+      setTrainingStatus(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+      return false;
+    }
+    tabs.push(tab);
+    saveTabs();
+    renderTabs();
+  }
+
+  if (!(await prepareOneRendererTabSession(tab))) {
+    setTrainingStatus(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+    return false;
+  }
+
+  activateTab(tab.id);
+  const webview = document.querySelector(`.tab-viewport[data-id="${tab.id}"] .tab-webview`);
+  if (!webview?.loadURL) {
+    setTrainingStatus("教师平台网页标签尚未就绪，请稍后重试", "error");
+    return false;
+  }
+  const targetUrl = normalizeWorkbenchWebviewUrl(result.url);
+  markWebviewNavigationIntent(webview, "navigate");
+  if (tab.id === activeTabId) elements.addressInput.value = targetUrl;
+  webview.loadURL(targetUrl).catch((error) => {
+    console.warn("打开训练页失败:", error);
+    setTrainingStatus("训练页打开失败，请确认 URL 仍有效", "error");
+  });
+  if (elements.trainingTaskUrl) elements.trainingTaskUrl.value = result.url;
+  showToast("已在工作台打开训练任务页；返回助手后刷新页面上下文。", "success");
+  return true;
+}
+
+async function openTrainingPlatformPage() {
+  const existing = tabs.find((tab) => [tab.url, tab.lastSessionUrl, tab.lastVisitedUrl]
+    .some((value) => isTrainingPlatformNavigationUrl(value)));
+  if (existing) {
+    if (!(await prepareOneRendererTabSession(existing))) {
+      showToast(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+      return;
+    }
+    activateTab(existing.id);
+    showToast("已切换到教师平台标签；进入带 trainTaskId 的能力训练任务页后，再回到助手刷新上下文。", "success");
     return;
   }
-  tabs.push({ id, name, url });
+
+  const id = createStableTabId("training-platform");
+  const tab = {
+    id,
+    name: "教师平台",
+    type: "web",
+    url: TRAINING_PLATFORM_HOME_URL,
+    returnBookmarkEnabled: true,
+    returnBookmarkHidden: false
+  };
+  if (!(await prepareOneRendererTabSession(tab))) {
+    showToast(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+    return;
+  }
+  tabs.push(tab);
   saveTabs();
-  activeTabId = id;
   renderTabs();
+  activateTab(id);
+  showToast("已打开教师平台标签；进入带 trainTaskId 的能力训练任务页后，再回到助手刷新上下文。", "success");
 }
 
 async function startTaskAutomation(id, subtaskIndex = null) {
@@ -6570,8 +10544,9 @@ async function handleDownloadCompleted(download) {
     const task = await updateTaskFields(pipelineState.taskId, { status: "evaluating", chatLogPath: download.path, step: "evaluating" });
     updateTaskRail(task);
     scheduleArtifactRefresh(pipelineState.taskId, { force: true });
-    activateOrCreateTab("evaluation", "评估", "https://www.wl363eval.top/");
-    setTimeout(() => runEvaluationUpload(), 1200);
+    void activateOrCreateTab("evaluation", "评估", "https://www.wl363eval.top/").then((ready) => {
+      if (ready) setTimeout(() => runEvaluationUpload(), 1200);
+    });
     return;
   }
 
@@ -6667,7 +10642,7 @@ async function openSettings() {
   if (entries.length) entries.forEach(extensionRow);
   else extensionRow();
   renderExtensionResults(results);
-  renderExtensionsInTopbar(results);
+  void refreshExtensionsForTab(activeTabId);
   elements.settingsDialog.showModal();
 }
 
@@ -6684,7 +10659,62 @@ function renderExtensionResults(results) {
     : "<span class=\"extension-empty\">尚未加载扩展。</span>";
 }
 
-function renderExtensionsInTopbar(results) {
+function extensionConfigKeyForRenderer(result = {}) {
+  const configuredKey = String(result.configKey || "").trim();
+  if (configuredKey) return configuredKey;
+  const configuredPath = String(result.path || "").trim();
+  if (configuredPath) return `path:${configuredPath}`;
+  return `id:${String(result.configuredId || result.id || "").trim()}`;
+}
+
+let extensionTopbarRequestSerial = 0;
+
+async function refreshExtensionsForTab(tabId = activeTabId) {
+  const id = String(tabId || "");
+  const requestSerial = ++extensionTopbarRequestSerial;
+  if (!id || isBuiltinViewId(id)) {
+    if (requestSerial === extensionTopbarRequestSerial) elements.extensionsBar.replaceChildren();
+    return;
+  }
+  try {
+    const state = await window.workbench.getExtensions(id);
+    if (requestSerial !== extensionTopbarRequestSerial || activeTabId !== id) return;
+    renderExtensionsInTopbar(state?.results || [], id);
+  } catch (error) {
+    if (requestSerial !== extensionTopbarRequestSerial || activeTabId !== id) return;
+    console.warn("读取当前标签扩展失败:", error);
+    elements.extensionsBar.replaceChildren();
+  }
+}
+
+async function openExtensionForActiveTab(configKey, fallbackName = "扩展") {
+  const ownerTabId = String(activeTabId || "");
+  if (!ownerTabId || isBuiltinViewId(ownerTabId)) {
+    showToast("当前视图不支持扩展面板", "error");
+    return;
+  }
+  try {
+    // Resolve the loaded extension ID after the tab switch.  An unpacked
+    // extension without manifest.key can receive a different ID per load
+    // path, so the stale button's old ID must never be reused.
+    const state = await window.workbench.getExtensions(ownerTabId);
+    if (activeTabId !== ownerTabId) return;
+    const target = (state?.results || []).find((result) =>
+      result?.ok && extensionConfigKeyForRenderer(result) === configKey
+    );
+    if (!target?.id || !target.popupPage) {
+      showToast(`${fallbackName}尚未在当前标签会话中加载`, "error");
+      return;
+    }
+    const popupUrl = `chrome-extension://${target.id}/${String(target.popupPage).replace(/^\/+/, "")}`;
+    toggleTabExtension(ownerTabId, target.name || fallbackName, popupUrl);
+  } catch (error) {
+    console.warn("打开扩展面板失败:", error);
+    showToast("当前标签扩展面板打开失败", "error");
+  }
+}
+
+function renderExtensionsInTopbar(results, ownerTabId = activeTabId) {
   elements.extensionsBar.replaceChildren();
   for (const extension of results.filter((result) => result.ok && result.popupPage)) {
     const button = document.createElement("button");
@@ -6704,11 +10734,13 @@ function renderExtensionsInTopbar(results) {
       button.append(initial);
     }
 
+    const configKey = extensionConfigKeyForRenderer(extension);
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      const popupUrl = `chrome-extension://${extension.id}/${extension.popupPage.replace(/^\/+/, "")}`;
-      toggleTabExtension(activeTabId, extension.name, popupUrl);
+      void openExtensionForActiveTab(configKey, extension.name);
     });
+    button.dataset.ownerTabId = String(ownerTabId || "");
+    button.dataset.extensionConfigKey = configKey;
     elements.extensionsBar.append(button);
   }
 }
@@ -6721,6 +10753,11 @@ function toggleTabExtension(tabId, name, url) {
   // 缺陷 #4：任务中心/桌面应用/CLI 等非 web 标签没有扩展面板结构，guard + toast，不崩不静默
   if (!viewport || !extPanel || !extBody || !extTitle) {
     showToast("当前标签页不支持扩展面板", "error");
+    return;
+  }
+  const partition = sessionPartitionsByTabId.get(String(tabId || ""));
+  if (!partition) {
+    showToast("当前网页标签会话尚未准备完成，请稍后重试", "error");
     return;
   }
 
@@ -6745,8 +10782,7 @@ function toggleTabExtension(tabId, name, url) {
     const allowedExtensionPrefix = `chrome-extension://${extensionId}/`;
     const isAllowedExtensionUrl = (candidate) => String(candidate || "").startsWith(allowedExtensionPrefix);
     extWebview.className = "tab-extension-webview";
-    extWebview.src = url;
-    extWebview.partition = "persist:personal-workbench";
+    extWebview.partition = partition;
     extWebview.preload = "./preload-popup.js";
     extWebview.setAttribute("webpreferences", "contextIsolation=no");
     extWebview.addEventListener("will-navigate", (event) => {
@@ -6774,6 +10810,11 @@ function toggleTabExtension(tabId, name, url) {
       showToast(`扩展面板加载失败：${name}`, "error");
     });
     extBody.append(extWebview);
+    // The session must be attached before navigation so popup/background
+    // cookie and token requests stay in the owning tab's partition.
+    queueMicrotask(() => {
+      if (extWebview.isConnected) extWebview.src = url;
+    });
   }
 
   setTimeout(() => {
@@ -6815,6 +10856,7 @@ function toggleRightSidebar(open, tabId = null) {
     if (typeof fitAddon?.fit === "function") fitAddon.fit();
     fitWebviewZoom();
   }, 230);
+  saveWorkspaceState();
 }
 
 function toggleBottomSidebar(open, tabId = null) {
@@ -6848,12 +10890,32 @@ function toggleBottomSidebar(open, tabId = null) {
     if (typeof fitAddon?.fit === "function") fitAddon.fit();
     fitWebviewZoom();
   }, 230);
+  saveWorkspaceState();
 }
 
 function setSidebarCollapsed(collapsed) {
   elements.appShell.classList.toggle("sidebar-collapsed", collapsed);
   document.querySelector("#sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
   localStorage.setItem(sidebarStorageKey, String(collapsed));
+  saveWorkspaceState();
+}
+
+function applyRestoredWorkspaceState() {
+  const state = restoredWorkspaceState;
+  setSidebarCollapsed(state.sidebarCollapsed);
+  if (state.terminalHeight) document.documentElement.style.setProperty("--terminal-height", state.terminalHeight);
+  if (state.rightSidebarWidth) document.documentElement.style.setProperty("--right-sidebar-width", state.rightSidebarWidth);
+  if (state.bottomSidebarHeight) document.documentElement.style.setProperty("--bottom-sidebar-height", state.bottomSidebarHeight);
+
+  if (state.rightSidebarOpen && rightSplitTabId) {
+    elements.appShell.classList.add("right-sidebar-open");
+    elements.rightSidebarTitle.textContent = tabs.find((tab) => tab.id === rightSplitTabId)?.name || "分屏视图";
+  }
+  if (state.bottomSidebarOpen && bottomSplitTabId) {
+    elements.workspace.classList.add("bottom-sidebar-open");
+    elements.bottomSidebarTitle.textContent = tabs.find((tab) => tab.id === bottomSplitTabId)?.name || "底部分屏视图";
+  }
+  if (state.terminalOpen) toggleTerminal(true);
 }
 
 function moveTab(direction) {
@@ -6899,6 +10961,19 @@ elements.menuPrefsButton?.addEventListener("click", async () => {
     weeklyReportDefaults = normalizeWeeklyReportDefaults(prefs?.weeklyReportDefaults);
     if (elements.prefReportAuthor) elements.prefReportAuthor.value = weeklyReportDefaults.author;
     if (elements.prefReportTitlePattern) elements.prefReportTitlePattern.value = weeklyReportDefaults.titlePattern;
+    const trainingConfig = getTrainingLlmHelpers().normalizeTrainingAssistantConfig?.(prefs?.trainingAssistant) || {};
+    if (elements.prefTrainingUserRole) elements.prefTrainingUserRole.value = trainingConfig.userRoleName || "";
+    if (elements.prefTrainingCounterpartRole) elements.prefTrainingCounterpartRole.value = trainingConfig.counterpartRoleName || "";
+    if (elements.prefTrainingSystemMode) elements.prefTrainingSystemMode.value = trainingConfig.systemPromptMode || "default";
+    if (elements.prefTrainingSystemPrompt) elements.prefTrainingSystemPrompt.value = trainingConfig.systemPrompt || "";
+    if (elements.prefTrainingGlobalConstraints) elements.prefTrainingGlobalConstraints.value = trainingConfig.globalConstraints || "";
+    if (elements.prefTrainingProfileId) elements.prefTrainingProfileId.value = trainingConfig.studentProfileId || "";
+    if (elements.prefTrainingProfiles) elements.prefTrainingProfiles.value = JSON.stringify(trainingConfig.studentProfiles || [], null, 2);
+    const trainingCardConfig = window.trainingInjectionHelpers?.normalizeCardConfig?.(prefs?.trainingCardConfig) || prefs?.trainingCardConfig || {};
+    if (elements.prefTrainingCardModel) elements.prefTrainingCardModel.value = trainingCardConfig.modelId || "Doubao-Seed-1.6";
+    if (elements.prefTrainingCardTrainer) elements.prefTrainingCardTrainer.value = trainingCardConfig.trainerName || "agent";
+    if (elements.prefTrainingCardHistory) elements.prefTrainingCardHistory.value = trainingCardConfig.historyRecordNum ?? -1;
+    if (elements.prefTrainingCardRounds) elements.prefTrainingCardRounds.value = trainingCardConfig.interactiveRounds ?? 0;
     if (elements.prefPlatformMap) {
       const map = prefs?.platformFieldMap || {};
       elements.prefPlatformMap.value = Object.keys(map).length ? JSON.stringify(map, null, 2) : "";
@@ -6912,6 +10987,18 @@ elements.menuPrefsButton?.addEventListener("click", async () => {
     weeklyReportDefaults = { author: "", titlePattern: "" };
     if (elements.prefReportAuthor) elements.prefReportAuthor.value = "";
     if (elements.prefReportTitlePattern) elements.prefReportTitlePattern.value = "";
+    const fallbackTrainingConfig = getTrainingLlmHelpers().defaultTrainingAssistantConfig?.() || {};
+    if (elements.prefTrainingUserRole) elements.prefTrainingUserRole.value = fallbackTrainingConfig.userRoleName || "学生";
+    if (elements.prefTrainingCounterpartRole) elements.prefTrainingCounterpartRole.value = fallbackTrainingConfig.counterpartRoleName || "训练官";
+    if (elements.prefTrainingSystemMode) elements.prefTrainingSystemMode.value = fallbackTrainingConfig.systemPromptMode || "default";
+    if (elements.prefTrainingSystemPrompt) elements.prefTrainingSystemPrompt.value = fallbackTrainingConfig.systemPrompt || "";
+    if (elements.prefTrainingGlobalConstraints) elements.prefTrainingGlobalConstraints.value = fallbackTrainingConfig.globalConstraints || "";
+    if (elements.prefTrainingProfileId) elements.prefTrainingProfileId.value = fallbackTrainingConfig.studentProfileId || "balanced";
+    if (elements.prefTrainingProfiles) elements.prefTrainingProfiles.value = JSON.stringify(fallbackTrainingConfig.studentProfiles || [], null, 2);
+    if (elements.prefTrainingCardModel) elements.prefTrainingCardModel.value = "Doubao-Seed-1.6";
+    if (elements.prefTrainingCardTrainer) elements.prefTrainingCardTrainer.value = "agent";
+    if (elements.prefTrainingCardHistory) elements.prefTrainingCardHistory.value = -1;
+    if (elements.prefTrainingCardRounds) elements.prefTrainingCardRounds.value = 0;
     if (elements.prefPlatformMap) elements.prefPlatformMap.value = "";
   }
   elements.prefsDialog.showModal();
@@ -6938,12 +11025,41 @@ elements.prefsForm?.addEventListener("submit", async (event) => {
     author: elements.prefReportAuthor?.value || "",
     titlePattern: elements.prefReportTitlePattern?.value || ""
   });
+  let studentProfiles = [];
+  const rawTrainingProfiles = elements.prefTrainingProfiles?.value.trim();
+  if (rawTrainingProfiles) {
+    try {
+      const parsed = JSON.parse(rawTrainingProfiles);
+      if (!Array.isArray(parsed)) throw new Error("测试人格列表需为数组");
+      studentProfiles = parsed;
+    } catch (error) {
+      setPrefsFeedback(`测试人格 JSON 格式错误：${error.message}`, "error");
+      return;
+    }
+  }
+  const trainingAssistant = getTrainingLlmHelpers().normalizeTrainingAssistantConfig?.({
+    userRoleName: elements.prefTrainingUserRole?.value || "",
+    counterpartRoleName: elements.prefTrainingCounterpartRole?.value || "",
+    systemPromptMode: elements.prefTrainingSystemMode?.value || "default",
+    systemPrompt: elements.prefTrainingSystemPrompt?.value || "",
+    globalConstraints: elements.prefTrainingGlobalConstraints?.value || "",
+    studentProfileId: elements.prefTrainingProfileId?.value || "",
+    studentProfiles
+  }) || {};
+  const trainingCardConfig = window.trainingInjectionHelpers?.normalizeCardConfig?.({
+    modelId: elements.prefTrainingCardModel?.value || "",
+    trainerName: elements.prefTrainingCardTrainer?.value || "",
+    historyRecordNum: Number(elements.prefTrainingCardHistory?.value),
+    interactiveRounds: Number(elements.prefTrainingCardRounds?.value)
+  }) || {};
   const savedPrefs = await window.workbench.setWorkbenchPrefs({
     theme: applyWorkbenchTheme(elements.prefTheme.value),
     cropSide: elements.prefCropSide.value,
     cropPixels: Number(elements.prefCropPixels.value),
     platformFieldMap,
-    weeklyReportDefaults: weeklyReportDefaultsNext
+    weeklyReportDefaults: weeklyReportDefaultsNext,
+    trainingAssistant,
+    trainingCardConfig
   });
   weeklyReportDefaults = normalizeWeeklyReportDefaults(savedPrefs?.weeklyReportDefaults || weeklyReportDefaultsNext);
   elements.prefsDialog.close();
@@ -7012,6 +11128,7 @@ function renderAiModelOptions(config) {
   };
   fillSelect(elements.prefAiModel, config?.defaultModel);
   fillSelect(elements.prefAiTestModel, config?.defaultModel);
+  fillSelect(elements.trainingPromptModel, config?.defaultModel);
 }
 
 function renderAiStatus(config) {
@@ -7034,6 +11151,18 @@ async function loadAiConfigIntoPrefs() {
     if (elements.prefAiStatus) elements.prefAiStatus.textContent = "读取 AI 配置失败";
   }
   if (elements.prefAiTestResult) elements.prefAiTestResult.textContent = "逐模型连接测试；在列表里不代表此刻可用。";
+}
+
+async function loadTrainingPromptModelOptions() {
+  try {
+    const config = await window.workbench.aiGetConfig();
+    renderAiModelOptions(config);
+    if (elements.trainingPromptModelStatus && !elements.trainingPromptModelStatus.textContent.trim()) {
+      elements.trainingPromptModelStatus.textContent = "使用偏好中的注册模型；可单独测试当前模型。";
+    }
+  } catch {
+    if (elements.trainingPromptModelStatus) elements.trainingPromptModelStatus.textContent = "读取 Prompt 模型列表失败";
+  }
 }
 
 elements.prefAiKeySave?.addEventListener("click", async () => {
@@ -7125,13 +11254,84 @@ document.querySelectorAll("[data-command]").forEach((button) => {
 elements.menuMoreButton?.addEventListener("click", () => {
   elements.menuMorePop.classList.toggle("open");
 });
+window.workbench.onOpenFindReplace?.((payload = {}) => {
+  openPageFindReplacePanel(Number(payload.webContentsId) || 0);
+});
 window.workbench.onMenuToggleTasks(() => activateTab(TASK_CENTER_ID));
 window.workbench.onMenuToggleTerminal(() => toggleTerminal());
 window.workbench.onMenuOpenSettings(openSettings);
+window.workbench.onWebviewNewPage?.((payload) => {
+  const id = Number(payload?.webContentsId);
+  const url = normalizeWorkbenchWebviewUrl(payload?.url || "");
+  if (!id || !url) return;
+  rememberPendingNewPage(id, url);
+  document.querySelectorAll(".tab-webview").forEach((webview) => {
+    try {
+      if (Number(webview.getWebContentsId?.()) !== id) return;
+      markWebviewNavigationIntent(webview, "new-page");
+      webview.loadURL(url).catch((error) => {
+        console.warn("打开新页面失败:", error);
+      });
+    } catch {}
+  });
+});
 elements.navTaskCenter?.addEventListener("click", () => activateTab(TASK_CENTER_ID));
+elements.navDiagnostics?.addEventListener("click", () => activateTab(DIAGNOSTICS_ID));
+elements.reportProblemButton?.addEventListener("click", () => void captureCurrentViewForCodex());
+elements.diagnosticsCaptureButton?.addEventListener("click", () => void captureDiagnosticsIncident());
+elements.diagnosticsShareButton?.addEventListener("click", () => void shareDiagnosticsIncident());
+elements.diagnosticsRevokeShareButton?.addEventListener("click", () => void revokeDiagnosticsShare());
+elements.diagnosticsAnalyzeButton?.addEventListener("click", () => sendDiagnosticsQuestion(false));
+elements.diagnosticsCancelButton?.addEventListener("click", cancelDiagnosticsAnalysis);
+elements.diagnosticsFinalizeButton?.addEventListener("click", () => sendDiagnosticsQuestion(true));
+elements.diagnosticsChatSend?.addEventListener("click", () => sendDiagnosticsQuestion(false));
+elements.diagnosticsScreenshotToggle?.addEventListener("change", handleDiagnosticsDisclosureChange);
+elements.diagnosticsSourceToggle?.addEventListener("change", handleDiagnosticsDisclosureChange);
+elements.diagnosticsChatInput?.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    void sendDiagnosticsQuestion(false);
+  }
+});
+for (const filterElement of [elements.diagnosticsFilterLevel, elements.diagnosticsFilterSource, elements.diagnosticsFilterCategory]) {
+  filterElement?.addEventListener("change", () => {
+    diagnosticsFilters.level = elements.diagnosticsFilterLevel?.value === "all" ? "" : elements.diagnosticsFilterLevel?.value || "";
+    diagnosticsFilters.source = elements.diagnosticsFilterSource?.value === "all" ? "" : elements.diagnosticsFilterSource?.value || "";
+    diagnosticsFilters.category = elements.diagnosticsFilterCategory?.value === "all" ? "" : elements.diagnosticsFilterCategory?.value || "";
+    void refreshDiagnosticsEvents();
+  });
+}
+elements.diagnosticsFilterSearch?.addEventListener("input", () => {
+  diagnosticsFilters.search = elements.diagnosticsFilterSearch.value.slice(0, 160);
+  clearTimeout(window.__diagnosticsSearchTimer);
+  window.__diagnosticsSearchTimer = setTimeout(() => void refreshDiagnosticsEvents(), 160);
+});
+elements.diagnosticsClearButton?.addEventListener("click", async () => {
+  if (!window.confirm("只清理普通诊断日志，不会删除已保存事件报告。继续吗？")) return;
+  const result = await window.workbench.diagnosticsClearEvents?.();
+  if (result?.ok) {
+    diagnosticsEvents = [];
+    diagnosticsSelectedEvent = null;
+    renderDiagnosticsCenter();
+    showToast("普通日志已清理", "success");
+  } else showToast(result?.error || "清理日志失败", "error");
+});
+window.workbench.onDiagnosticsEvent?.((event) => {
+  if (!event || typeof event !== "object") return;
+  diagnosticsEvents = [...diagnosticsEvents.filter((item) => item.eventId !== event.eventId), event].slice(-1000);
+  if (activeTabId === DIAGNOSTICS_ID) renderDiagnosticsEventList();
+});
+window.workbench.onDiagnosticsAlert?.((payload) => {
+  const name = payload?.event?.name || "严重事件";
+  showToast(`检测到严重工作台事件：${name}`, "error");
+  if (activeTabId === DIAGNOSTICS_ID) void refreshDiagnosticsEvents();
+});
 setupWeeklyReportEvents();
 setupTokenboxEvents();
 setupHomeworkVarianceEvents();
+setupHomeworkInjectorEvents();
+setupTrainingAssistantEvents();
+void loadTrainingPromptModelOptions();
 elements.addNewTask?.addEventListener("click", () => openTaskForm());
 elements.btnImportTodo?.addEventListener("click", () => handleTodoImport());
 elements.btnWritebackTodo?.addEventListener("click", () => handleTodoWriteback());
@@ -7191,6 +11391,12 @@ elements.sbTaskChip?.addEventListener("click", expandTaskRail);
 elements.railHandle?.addEventListener("click", expandTaskRail);
 elements.railCollapse?.addEventListener("click", collapseTaskRail);
 elements.railHermes?.addEventListener("click", () => runHermesPrompt());
+elements.railCardsGenerate?.addEventListener("click", () => {
+  generateCardsFromScript().catch((error) => {
+    console.error("cards.md 生成事件失败:", error);
+    setRailCardsGenerating(false);
+  });
+});
 elements.railCardsStream?.addEventListener("change", () => {
   railCardsStreamOn = Boolean(elements.railCardsStream.checked);
   updateCardStreamHighlight();
@@ -7263,18 +11469,94 @@ document.querySelector("#go-button").addEventListener("click", navigateToAddress
 elements.addressInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") navigateToAddress();
 });
+elements.pageFindReplaceButton?.addEventListener("click", () => {
+  if (elements.pageFindReplacePanel?.hidden) openPageFindReplacePanel();
+  else closePageFindReplacePanel();
+});
+elements.menuFindReplaceButton?.addEventListener("click", () => openPageFindReplacePanel());
+elements.pageFindReplaceClose?.addEventListener("click", () => closePageFindReplacePanel());
+elements.pageFindQuery?.addEventListener("input", () => schedulePageFindReplaceInspect());
+elements.pageFindQuery?.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  void executePageFindReplace(event.shiftKey ? "previous" : "next");
+});
+elements.pageFindPrevious?.addEventListener("click", () => void executePageFindReplace("previous"));
+elements.pageFindNext?.addEventListener("click", () => void executePageFindReplace("next"));
+elements.pageReplaceOne?.addEventListener("click", () => void executePageFindReplace("replace"));
+elements.pageReplaceAll?.addEventListener("click", async () => {
+  const query = elements.pageFindQuery?.value || "";
+  if (!query) return;
+  const replacement = elements.pageReplaceValue?.value || "";
+  const accepted = window.confirm(`确定将当前页面中的“${query}”全部替换为“${replacement}”吗？`);
+  if (accepted) {
+    const result = await executePageFindReplace("replaceAll");
+    if (result?.replacedCount) showToast(`已全部替换 ${result.replacedCount} 处`, "success");
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "h" && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    openPageFindReplacePanel();
+    return;
+  }
+  if (event.key === "Escape" && !elements.pageFindReplacePanel?.hidden) {
+    event.stopPropagation();
+    closePageFindReplacePanel();
+  }
+});
 document.querySelector("#back-button").addEventListener("click", () => {
   try {
     const webview = activeWebview();
-    if (webview && webview.canGoBack()) webview.goBack();
+    const tab = tabs.find((candidate) => candidate.id === activeTabId);
+    const nativeCanGoBack = Boolean(webview && webview.canGoBack());
+    const decision = resolveBackNavigation(tab, nativeCanGoBack);
+    window.workbench?.diagnosticsRecord?.({
+      level: "info",
+      source: "renderer",
+      category: "navigation",
+      name: "toolbar-back-request",
+      message: "网页工具栏后退请求",
+      details: {
+        activeTabId,
+        currentUrl: diagnosticsSafeUrl(webview?.getURL?.() || ""),
+        nativeCanGoBack,
+        decision: decision.type,
+        returnBookmarkEnabled: Boolean(tab?.returnBookmarkEnabled),
+        returnHistoryLength: normalizeReturnBookmarkEntries(tab).length
+      }
+    });
+    if (decision.type === "native") {
+      markWebviewNavigationIntent(webview, "history-back");
+      webview.goBack();
+      return;
+    }
+    // Native history is empty (e.g. after a forced session restore as src):
+    // fall back to the custom return-bookmark stack, then to the tab's home
+    // URL, so the user can always leave the current page.
+    if ((decision.type === "bookmark" || decision.type === "home") && webview) {
+      markWebviewNavigationIntent(webview, "history-back");
+      webview.loadURL(normalizeWorkbenchWebviewUrl(decision.url));
+    }
   } catch (error) {
+    window.workbench?.diagnosticsRecord?.({
+      level: "error",
+      source: "renderer",
+      category: "navigation",
+      name: "toolbar-back-failed",
+      message: error?.message || String(error),
+      details: { activeTabId }
+    });
     console.warn("后退失败:", error);
   }
 });
 document.querySelector("#forward-button").addEventListener("click", () => {
   try {
     const webview = activeWebview();
-    if (webview && webview.canGoForward()) webview.goForward();
+    if (webview && webview.canGoForward()) {
+      markWebviewNavigationIntent(webview, "history-forward");
+      webview.goForward();
+    }
   } catch (error) {
     console.warn("前进失败:", error);
   }
@@ -7283,9 +11565,27 @@ document.querySelector("#reload-button").addEventListener("click", () => {
   try {
     const webview = activeWebview();
     if (!webview) return;
-    webview.isLoading() ? webview.stop() : webview.reload();
+    if (webview.isLoading()) {
+      webview.stop();
+    } else {
+      markWebviewReload(webview);
+      webview.reload();
+    }
   } catch (error) {
     console.warn("重新加载失败:", error);
+  }
+});
+document.querySelector("#home-button")?.addEventListener("click", () => {
+  try {
+    const webview = activeWebview();
+    const tab = tabs.find((candidate) => candidate.id === activeTabId);
+    const home = normalizeReturnBookmarkUrl(tab?.url);
+    if (webview && home) {
+      markWebviewNavigationIntent(webview, "navigate");
+      webview.loadURL(normalizeWorkbenchWebviewUrl(home));
+    }
+  } catch (error) {
+    console.warn("返回主页失败:", error);
   }
 });
 
@@ -7371,21 +11671,22 @@ elements.taskForm?.addEventListener("submit", async (event) => {
 
 document.querySelector("#task-reset-button")?.addEventListener("click", resetTaskForm);
 
-elements.tabForm.addEventListener("submit", (event) => {
+elements.tabForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const id = document.querySelector("#tab-id").value || `tab-${Date.now()}`;
+  const id = document.querySelector("#tab-id").value || createStableTabId("tab");
   const type = document.querySelector("#tab-type").value;
   const existing = tabs.findIndex((tab) => tab.id === id);
   const existingTab = existing >= 0 ? tabs[existing] : null;
+  const displayName = document.querySelector("#tab-name").value.trim();
   
   const data = {
     id,
-    name: document.querySelector("#tab-name").value.trim(),
+    name: displayName,
     type
   };
 
   if (type === "web") {
-    data.url = normalizeUrl(document.querySelector("#tab-url").value);
+    data.url = normalizeWorkbenchWebviewUrl(normalizeUrl(document.querySelector("#tab-url").value));
   } else if (type === "local-web") {
     data.localPath = document.querySelector("#tab-local-path").value.trim();
     data.url = `http://127.0.0.1:38924/local-apps/${id}/index.html`;
@@ -7402,30 +11703,77 @@ elements.tabForm.addEventListener("submit", (event) => {
   }
 
   if (type === "web" || type === "local-web") {
+    data.nameSource = isUrlLikeWebTabName(displayName) ? "page" : "custom";
     const enabled = document.querySelector("#tab-return-bookmark-enabled").checked;
     data.returnBookmarkEnabled = enabled;
     data.returnBookmarkHidden = enabled && !document.querySelector("#tab-return-bookmark-visible").checked;
+    const baseUrlChanged = Boolean(existingTab && existingTab.url !== data.url);
+    let liveUrl = "";
+    if (!baseUrlChanged && existingTab) {
+      try {
+        liveUrl = document.querySelector(`.tab-viewport[data-id="${id}"] .tab-webview`)?.getURL?.() || "";
+      } catch {}
+    }
+    data.lastSessionUrl = normalizeReturnBookmarkUrl(
+      baseUrlChanged ? data.url : (liveUrl || existingTab?.lastSessionUrl || existingTab?.lastVisitedUrl || data.url)
+    );
     if (enabled) {
-      const baseUrlChanged = Boolean(existingTab && existingTab.url !== data.url);
-      let liveUrl = "";
-      if (!baseUrlChanged && existingTab) {
-        try {
-          liveUrl = document.querySelector(`.tab-viewport[data-id="${id}"] .tab-webview`)?.getURL?.() || "";
-        } catch {}
+      data.lastVisitedUrl = data.lastSessionUrl;
+      data.lastVisitedTitle = baseUrlChanged ? "" : choosePageTabTitle(existingTab?.lastVisitedTitle);
+      const pages = baseUrlChanged
+        ? []
+        : normalizePageTabEntries({ ...existingTab, lastVisitedUrl: data.lastVisitedUrl });
+      if (pages.length) data.pageTabs = pages;
+      const history = pages.filter((entry) => !sameReturnBookmarkUrl(entry.url, data.lastVisitedUrl));
+      if (history.length) {
+        data.returnBookmarkHistory = history;
+        data.returnBookmarkUrl = history[0].url;
+        if (history[0].title) data.returnBookmarkTitle = history[0].title;
       }
-      data.lastVisitedUrl = normalizeReturnBookmarkUrl(
-        baseUrlChanged ? data.url : (liveUrl || existingTab?.lastVisitedUrl || data.url)
-      );
-      data.returnBookmarkUrl = baseUrlChanged
-        ? ""
-        : normalizeReturnBookmarkUrl(existingTab?.returnBookmarkUrl);
     }
   }
 
+  if ((type === "web" || type === "local-web") && !sessionPartitionsByTabId.has(id)) {
+    const prepared = await prepareOneRendererTabSession(data);
+    if (!prepared) {
+      showToast(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+      return;
+    }
+  }
+
+  const existingWebviewCanBePreserved = Boolean(
+    existingTab
+    && (type === "web" || type === "local-web")
+    && (existingTab.type || "web") === type
+    && existingTab.url === data.url
+    && (type !== "local-web" || existingTab.localPath === data.localPath)
+  );
+
   if (existing >= 0) {
-    tabs[existing] = data;
-    runTabCleanup(data.id);
-    document.querySelector(`.tab-viewport[data-id="${data.id}"]`)?.remove();
+    if (existingWebviewCanBePreserved) {
+      // Editing a web tab's label or return-bookmark options must not recreate
+      // its webview. Recreating it replays home -> last page and can race with
+      // a user's Back click, making native history appear to disappear.
+      Object.keys(existingTab).forEach((key) => delete existingTab[key]);
+      Object.assign(existingTab, data);
+      const viewport = document.querySelector(`.tab-viewport[data-id="${data.id}"]`);
+      const webview = viewport?.querySelector(".tab-webview");
+      if (webview && (type === "web" || type === "local-web")) {
+        let liveUrl = existingTab.lastVisitedUrl || existingTab.url || "";
+        try {
+          liveUrl = webview.getURL?.() || liveUrl;
+        } catch {}
+        if (existingTab.nameSource === "page") {
+          const pageName = resolveWebTabName(existingTab, existingTab.lastVisitedTitle, liveUrl);
+          if (pageName) existingTab.name = pageName;
+        }
+        refreshReturnBookmarkControl(existingTab, viewport.querySelector(".page-return-bookmark"), webview);
+      }
+    } else {
+      tabs[existing] = data;
+      runTabCleanup(data.id);
+      document.querySelector(`.tab-viewport[data-id="${data.id}"]`)?.remove();
+    }
   } else {
     tabs.push(data);
   }
@@ -7479,7 +11827,7 @@ document.querySelector("#settings-form").addEventListener("submit", async (event
     
     const results = await window.workbench.saveExtensions(entries);
     renderExtensionResults(results);
-    renderExtensionsInTopbar(results);
+    void refreshExtensionsForTab(activeTabId);
     
     // 自动关闭窗口
     elements.settingsDialog.close();
@@ -7501,7 +11849,7 @@ document.querySelector("#refresh-extensions-button").addEventListener("click", a
   try {
     const results = await window.workbench.refreshExtensions();
     renderExtensionResults(results);
-    renderExtensionsInTopbar(results);
+    void refreshExtensionsForTab(activeTabId);
     
     const failCount = results.filter(r => !r.ok).length;
     if (failCount > 0) {
@@ -7548,6 +11896,7 @@ function beginTerminalResize(event) {
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
     document.removeEventListener("pointercancel", onUp);
+    saveWorkspaceState();
   };
   activeResizeEnd = onUp;
   document.addEventListener("pointermove", onMove);
@@ -7631,6 +11980,7 @@ function beginRightSidebarResize(event) {
     document.removeEventListener("pointerup", onUp);
     document.removeEventListener("pointercancel", onUp);
     updateAllEmbeddedPositions(false);
+    saveWorkspaceState();
   };
   activeResizeEnd = onUp;
   document.addEventListener("pointermove", onMove);
@@ -7672,6 +12022,7 @@ function beginBottomSidebarResize(event) {
     document.removeEventListener("pointerup", onUp);
     document.removeEventListener("pointercancel", onUp);
     updateAllEmbeddedPositions(false);
+    saveWorkspaceState();
   };
   activeResizeEnd = onUp;
   document.addEventListener("pointermove", onMove);
@@ -7818,7 +12169,13 @@ window.addEventListener("blur", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     forceEndAllPointerInteractions({ commitDrag: false });
+    saveWorkspaceState();
   }
+});
+
+window.addEventListener("beforeunload", () => {
+  forceEndAllPointerInteractions({ commitDrag: false });
+  saveWorkspaceState();
 });
 
 document.addEventListener("lostpointercapture", () => {
@@ -7864,7 +12221,7 @@ document.querySelector("#tab-cli-cwd-browse").addEventListener("click", async ()
   if (path) document.querySelector("#tab-cli-cwd").value = path;
 });
 
-window.workbench.onDragAddTab((payload) => {
+window.workbench.onDragAddTab(async (payload) => {
   if (!payload) return;
 
   let path = "";
@@ -7943,7 +12300,7 @@ window.workbench.onDragAddTab((payload) => {
     return;
   }
 
-  const tabId = `tab-dropped-${Date.now()}`;
+  const tabId = createStableTabId("tab-dropped");
   if (type === "local-web" && url.includes("placeholder-id")) {
     url = url.replace("placeholder-id", tabId);
   }
@@ -7951,6 +12308,7 @@ window.workbench.onDragAddTab((payload) => {
   const newTab = {
     id: tabId,
     name,
+    nameSource: ["web", "local-web"].includes(type) && isUrlLikeWebTabName(name) ? "page" : "custom",
     type,
     url,
     localPath,
@@ -7963,6 +12321,13 @@ window.workbench.onDragAddTab((payload) => {
   // 如果拖入的是 markdown 文件内容，将其自动存入对应的 localStorage 键
   if (type === "builtin" && builtinType === "markdown" && content) {
     localStorage.setItem(`personal_workbench_builtin_md_${tabId}`, content);
+  }
+
+  if (type === "web" || type === "local-web") {
+    if (!(await prepareOneRendererTabSession(newTab))) {
+      showToast(tabSessionMigrationError || "网页标签会话准备失败，请重试", "error");
+      return;
+    }
   }
 
   if (type === "local-web" && localPath) {
@@ -7994,11 +12359,25 @@ document.addEventListener("click", (event) => {
   }
 });
 
+installDiagnosticsRuntimeHooks();
 initTerminal();
-renderTabs();
-activateTab(TASK_CENTER_ID);
-window.workbench.updateTabsList(tabs);
-setSidebarCollapsed(localStorage.getItem(sidebarStorageKey) === "true");
+applyRestoredWorkspaceState();
+async function initializeWebTabSessionsAndUi() {
+  const prepared = await prepareRendererTabSessions(tabs);
+  if (!prepared && tabSessionMigrationError) {
+    showToast(tabSessionMigrationError, "error");
+  }
+  renderTabs();
+  activateTab(activeTabId);
+  window.workbench.updateTabsList(tabs);
+  const extensionState = await window.workbench.getExtensions(activeTabId).catch(() => ({ results: [] }));
+  if (activeTabId && !isBuiltinViewId(activeTabId)) {
+    renderExtensionsInTopbar(extensionState?.results || [], activeTabId);
+  }
+}
+void initializeWebTabSessionsAndUi();
+void refreshDiagnosticsEvents();
+void refreshDiagnosticsShareStatus();
 window.workbench.getWorkbenchPrefs().then((prefs) => {
   applyWorkbenchTheme(prefs?.theme);
 }).catch(() => {});
@@ -8008,4 +12387,3 @@ loadWeeklyTasks().then(() => loadWeeklyReports());
 window.workbench.onDownloadCompleted(handleDownloadCompleted);
 window.workbench.onUploadChooseFiles(handleUploadChooseFiles);
 window.workbench.onTaskFolderChanged(handleTaskFolderChanged);
-window.workbench.getExtensions().then(({ results }) => renderExtensionsInTopbar(results));

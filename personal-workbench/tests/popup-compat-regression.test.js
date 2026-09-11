@@ -102,7 +102,7 @@ test("main process loads Electron-compatible extension copies with Chrome API po
   assert.match(mainSrc, /background-polyfill:cookies-get-all/);
   assert.match(mainSrc, /fs\.cpSync\(extensionPath, targetRoot, \{ recursive: true \}\)/);
   assert.match(mainSrc, /fs\.writeFileSync\(\s*targetBackgroundPath/);
-  assert.match(mainSrc, /const loadPath = prepareExtensionForElectron\(extensionPath, manifest, accessToken, capabilities\)/);
+  assert.match(mainSrc, /const loadPath = prepareExtensionForElectron\(extensionPath, manifest, accessToken, tokenContext\)/);
   assert.match(mainSrc, /extensions\.loadExtension\(loadPath/);
   assert.match(mainSrc, /function getExtensionCapabilities\(manifest = \{\}\)/);
   assert.match(mainSrc, /resolveExtensionRelativePath\(extensionPath, backgroundScript\)/);

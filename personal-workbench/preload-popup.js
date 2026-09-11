@@ -15,7 +15,9 @@ const BRIDGE_FIRST_MESSAGE_TYPES = new Set([
   "EXTRACT_TRAIN_TASK_ID",
   "EXTRACT_PAGE_IDS",
   "GET_PLATFORM_CONFIG",
-  "API_REQUEST"
+  "API_REQUEST",
+  "PRO_WORKBENCH_COMMAND",
+  "PRO_WORKBENCH_V2_COMMAND"
 ]);
 
 let lastKnownUrl = "";
@@ -526,6 +528,22 @@ async function apiRequest(payload = {}) {
   }
 }
 
+async function proWorkbenchCommand(payload = {}) {
+  try {
+    return await ipcRenderer.invoke("workbench:extension-pro-command", payload);
+  } catch (error) {
+    return { success: false, error: error?.message || String(error) };
+  }
+}
+
+async function proWorkbenchV2Command(payload = {}) {
+  try {
+    return await ipcRenderer.invoke("workbench:extension-pro-v2-command", payload);
+  } catch (error) {
+    return { success: false, error: error?.message || String(error) };
+  }
+}
+
 function extractStepBoundary(payload) {
   let steps = [];
   if (Array.isArray(payload)) steps = payload;
@@ -595,7 +613,9 @@ const bridgeHandlers = {
   EXTRACT_TRAIN_TASK_ID: extractTrainTaskId,
   EXTRACT_PAGE_IDS: extractPageIds,
   GET_PLATFORM_CONFIG: getPlatformConfig,
-  API_REQUEST: apiRequest
+  API_REQUEST: apiRequest,
+  PRO_WORKBENCH_COMMAND: proWorkbenchCommand,
+  PRO_WORKBENCH_V2_COMMAND: proWorkbenchV2Command
 };
 
 function emitRuntimeMessage(message) {

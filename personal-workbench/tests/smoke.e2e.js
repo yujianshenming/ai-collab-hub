@@ -54,12 +54,37 @@ function record(name, ok, detail = "") {
     // 4) 侧边栏 nav-task-center 与状态栏 sb-terminal 可见
     const navVisible = await page.locator("#nav-task-center").isVisible().catch(() => false);
     record("#nav-task-center 可见", navVisible);
+    const trainingNavVisible = await page.locator("#nav-training-assistant").isVisible().catch(() => false);
+    record("#nav-training-assistant 可见", trainingNavVisible);
     const sbTerminalVisible = await page.locator("#sb-terminal").isVisible().catch(() => false);
     record("#sb-terminal 可见", sbTerminalVisible);
 
     // 5) 卡片舱相关容器存在于 DOM（V3.4 新增；活动任务前可能 hidden，只校验存在）
     const railCardsCount = await page.locator("#rail-cards").count().catch(() => 0);
     record("#rail-cards 容器存在于 DOM", railCardsCount > 0);
+    const railCardsGenerateCount = await page.locator("#rail-cards-generate").count().catch(() => 0);
+    record("#rail-cards-generate 剧本生成入口存在", railCardsGenerateCount === 1);
+    const cardsApiReady = await page.evaluate(() => (
+      typeof window.workbench?.generateCardsFromScript === "function"
+      && typeof window.workbench?.cancelCardsGeneration === "function"
+      && typeof window.workbench?.saveGeneratedCards === "function"
+    )).catch(() => false);
+    record("cards.md 生成 preload API 已暴露", cardsApiReady);
+
+    const trainingApiReady = await page.evaluate(() => (
+      typeof window.workbench?.getTrainingContext === "function"
+      && typeof window.workbench?.trainingApiRequest === "function"
+      && typeof window.workbench?.cancelTrainingRequest === "function"
+    )).catch(() => false);
+    record("能力训练原生 preload API 已暴露", trainingApiReady);
+
+    await page.locator("#nav-training-assistant").click();
+    await page.waitForTimeout(300);
+    const trainingViewVisible = await page.locator("#training-assistant-view").isVisible().catch(() => false);
+    record("能力训练助手视图可切换", trainingViewVisible);
+    const trainingStatus = (await page.locator("#training-context-status").textContent().catch(() => "")) || "";
+    record("无训练网页时显示上下文提示", trainingStatus.trim().length > 0);
+    await page.locator("#nav-task-center").click();
 
     // 再等一会观察异步异常（fs.watch/本地服务/扩展加载等）
     await page.waitForTimeout(2500);

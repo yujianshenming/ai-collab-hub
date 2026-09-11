@@ -4,7 +4,14 @@ const assert = require("node:assert");
 const test = require("node:test");
 const http = require("node:http");
 
-const { createLlmClient, sanitizeErrorText, safeErrorForStatus, extractMessageContent } = require("../llm-client.js");
+const {
+  createLlmClient,
+  sanitizeErrorText,
+  safeErrorForStatus,
+  extractMessageContent,
+  normalizeMessageContent,
+  normalizeMessages
+} = require("../llm-client.js");
 
 const FAKE_KEY = "sk-fake-test-key-000000";
 
@@ -234,4 +241,31 @@ test("sanitizeErrorText / safeErrorForStatus / extractMessageContent 纯函数�
   assert.equal(extractMessageContent({ choices: [{ message: { content: "hi" } }] }), "hi");
   assert.equal(extractMessageContent({}), "");
   assert.equal(extractMessageContent({ choices: [{ message: { content: [{ text: "a" }, null, "b"] } }] }), "ab");
+});
+
+test("多模态消息只允许受控的内联图片，不接受外部 URL", () => {
+  const pixel = Buffer.from("png-test").toString("base64");
+  const normalized = normalizeMessages([{
+    role: "user",
+    content: [
+      { type: "text", text: "检查当前界面" },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${pixel}` } }
+    ]
+  }]);
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.messages[0].content[1].type, "image_url");
+  assert.match(normalized.messages[0].content[1].image_url.url, /^data:image\/png;base64,/);
+  assert.equal(normalizeMessageContent([{ type: "image_url", image_url: { url: "https://example.com/a.png" } }]).ok, false);
+  assert.equal(normalizeMessageContent([{ type: "image_url", image_url: { url: "file:///secret.png" } }]).ok, false);
+});
+
+test("多模态消息限制一张图片和 4 MiB，普通空消息保持兼容", () => {
+  const pixel = Buffer.from("png-test").toString("base64");
+  const twoImages = normalizeMessageContent([
+    { type: "image_url", image_url: { url: `data:image/png;base64,${pixel}` } },
+    { type: "image_url", image_url: { url: `data:image/png;base64,${pixel}` } }
+  ]);
+  assert.equal(twoImages.ok, false);
+  assert.equal(normalizeMessages([]).ok, true);
+  assert.equal(normalizeMessages([{ role: "system", content: "安全分析" }]).ok, true);
 });

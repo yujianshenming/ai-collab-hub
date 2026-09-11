@@ -71,24 +71,18 @@ async function removeTempTree(targetPath) {
   throw lastError;
 }
 
-function triggerDownload(app, url) {
-  return app.evaluate(async ({ BrowserWindow }, targetUrl) => {
-    const win = new BrowserWindow({
-      show: false,
-      title: "download-routing-e2e",
-      webPreferences: { partition: "persist:personal-workbench" }
-    });
-    await win.loadURL("about:blank");
-    win.webContents.downloadURL(targetUrl);
-  }, url);
+function triggerDownload(page, url, tabId) {
+  return page.evaluate(async ({ targetUrl, id }) => {
+    const webview = document.querySelector(`.tab-viewport[data-id="${id}"] .tab-webview`);
+    if (!webview?.downloadURL) throw new Error("download test webview is not ready");
+    const partition = String(webview.partition || "");
+    webview.downloadURL(targetUrl);
+    return { partition };
+  }, { targetUrl: url, id: tabId });
 }
 
-function closeDownloadWindows(app) {
-  return app.evaluate(({ BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.getTitle() === "download-routing-e2e") win.destroy();
-    }
-  });
+function closeDownloadWindows() {
+  return Promise.resolve();
 }
 
 (async () => {
@@ -136,8 +130,23 @@ function closeDownloadWindows(app) {
       window.workbench.updateActiveTaskInfo({ folderPath: "" });
     });
 
+    await page.locator("#add-tab-button").click();
+    await page.locator("#tab-name").fill("Download Session Test");
+    await page.locator("#tab-url").fill(`http://127.0.0.1:${port}/download-page`);
+    await page.locator('#tab-form button[type="submit"]').click();
+    const downloadTabId = await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("personal_workbench_tabs") || "[]");
+      return saved.find((tab) => tab.name === "Download Session Test")?.id || "";
+    });
+    if (!downloadTabId) throw new Error("download test tab was not created");
+    const downloadPartition = await page.evaluate((id) => {
+      const webview = document.querySelector(`.tab-viewport[data-id="${id}"] .tab-webview`);
+      return String(webview?.partition || "");
+    }, downloadTabId);
+    record("downloads use the real tab session partition", /^persist:personal-workbench-tab-[a-f0-9]{40}$/.test(downloadPartition), downloadPartition);
+
     const ordinaryPath = path.join(downloadDir, "no-task.txt");
-    await triggerDownload(app, `http://127.0.0.1:${port}/download`);
+    await triggerDownload(page, `http://127.0.0.1:${port}/download`, downloadTabId);
     record("no-task download reaches the system Downloads directory", await waitForFile(ordinaryPath), ordinaryPath);
 
     const ordinaryPayload = await waitForDownloadEvent(page, "no-task.txt");
@@ -151,7 +160,7 @@ function closeDownloadWindows(app) {
     await closeDownloadWindows(app);
 
     const collisionPath = path.join(downloadDir, "no-task (2).txt");
-    await triggerDownload(app, `http://127.0.0.1:${port}/download`);
+    await triggerDownload(page, `http://127.0.0.1:${port}/download`, downloadTabId);
     record("download name collisions receive a distinct saved path", await waitForFile(collisionPath), collisionPath);
     const collisionPayload = await waitForDownloadEvent(page, "no-task (2).txt");
     record(
@@ -167,7 +176,7 @@ function closeDownloadWindows(app) {
       course: "download"
     }));
     const activePath = path.join(taskFolder, "active-task.txt");
-    await triggerDownload(app, `http://127.0.0.1:${port}/download?active=1`);
+    await triggerDownload(page, `http://127.0.0.1:${port}/download?active=1`, downloadTabId);
     record("active-task download still reaches the task folder", await waitForFile(activePath), activePath);
 
     const activePayload = await waitForDownloadEvent(page, "active-task.txt");
