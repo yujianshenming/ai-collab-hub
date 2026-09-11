@@ -2,12 +2,12 @@
 
 > 这是 `personal-workbench` 的当前事实主文档。它描述产品边界、功能、架构、数据、测试、版本状态和维护规则。规格书、审查报告与交接文档可以补充历史背景，但与本手册冲突时，必须先核对代码和测试，再更新本手册。
 
-- 最后更新：2026-07-28
+- 最后更新：2026-09-04
 - 项目类型：Windows Electron 桌面应用
 - 代码入口：`main.js`、`preload.js`、`renderer.js`
 - 当前工作分支：`codex/personal-workbench-redesign`
 - 上一稳定基线：`personal-workbench-stable-2026-07-16`
-- 本次检查点：2026-07-28，任务中心专注视图与逐网页返回书签已完成全量回归；下一阶段计划已建立。工作区可能同时存在前端模型的未提交修改，开始新阶段前必须以 `git status` 为准。
+- 本次检查点：2026-09-04，在上述基线之上继续修复图片型 DOCX 的 OCR 题号与图片归属：过滤科学计数法/公式伪题号、恢复“如题…图”内联题号，按逐图片 OCR 片段把全部媒体资产归入题目，并将 OCR-only 题干中的图片回写为真实 HTTPS URL；OCR 默认缓存不再污染源码目录。针对大文档评分生成增加快速路径（3 题批次、默认 2 路并发、45 秒请求上限、输入长度上限、轻微 rubric 自动平衡与本地保底），超时/连接失败不会再被误判为格式异常拆批，连续两批网络失败会熔断剩余请求，避免模型网关波动拖垮整单；题卷现在支持 `full`、`questions-only` 和 `document-rubric` 三种内容模式，后两者不调用评分标准模型，`document-rubric` 直接校验并写入规范文档中的完整评分细则；评分标准仍按题型生成结构化 `rubric`，默认模型为 `gpt-5.6-sol`。网页端留空批阅名称会使用原始上传文件名，留空批阅描述会生成本地确定性说明，已选文件可移除/清空且不删除本地源文件。真实平台写回仍需在已登录环境人工核对。
 
 ## 1. 新成员 / 新模型先读什么
 
@@ -80,25 +80,35 @@ Personal Workbench 是一个“任务优先”的桌面工作台：把常驻网�
 | 任务产物徽章 | 已实现 | 任务卡对话/报告/卡片徽章；文件夹回扫；`taskArtifactsFromPathsAndFiles` |
 | 报告到达系统通知 | 已实现 | 主进程 `Notification`（窗口未聚焦 + 活动任务 report 完成） |
 | 指针拖拽收尾 | 已实现 | 标签拖/分屏拖在 blur、visibility、buttons=0 时强制结束；guest 页补发 mouseup |
-| `cards.md` 卡片舱 | 已实现并有 E2E | `renderRailCards`、卡片字段复制和持久化 |
-| Chrome 扩展兼容层 | 已实现，依赖真实扩展与登录态 | `preload-popup.js`、扩展兼容 IPC |
+| `cards.md` 卡片舱 | 已实现并有 E2E | `renderRailCards`、卡片字段复制和持久化；Markdown/TXT/DOC/DOCX/PDF 剧本经主进程模型网关生成后由用户确认写回，并保留有界生成历史 |
+| Chrome 扩展兼容层 | 已实现，依赖真实扩展与登录态 | `preload-popup.js`、扩展兼容 IPC；Pro 自动对话另有页面早期 bridge 与受限 `PRO_WORKBENCH_V2_COMMAND`，主动连接固定 `cloudapi`，不伪造通用 tabs 消息 |
+| 能力训练助手原生迁移 | 原生代码切片已完成并有纯函数/契约/隔离 E2E；真实平台人工验收待执行 | `training-platform.js`、`training-step-helpers.js`、`training-agent-helpers.js`、`training-llm-helpers.js`、`training-pro-helpers.js`、`training-card-helpers.js`、`training-injection-helpers.js`、`training-session-docx.js`、`training-prompt-export-helpers.js`、`__training_assistant__`；覆盖普通/Pro 对话、AI 自动回答/自动运行、Prompt 模型测试与导出、会话历史、剧本/历史、平台注入和背景图 |
 | 平台字段试注入 | 预研 / 辅助能力 | `platformFieldMap`、`platform:test-inject` |
-| 主题 | 已实现 | 默认 `sakura`，并可切换 `sky`、`morning`、`night` |
+| 主题 | 已实现 | 默认 `morning`（晨光事务所），并可切换 `sakura`、`sky`、`night`；已有偏好保持不变 |
 | 周报中心首版 | 已实现 | `__weeklyreport__`、历史周次、模板姓名/标题、编辑器、预览、HTML/Markdown/DOCX 导出和表格复制 |
 | Token 统计 | 已实现，构建 sidecar 后可用 | `__tokenbox__`、TokenBox Rust sidecar、Codex/Claude Code 日志扫描、模型/日期筛选、证据审计、导出和 relay 对账 |
 | 作业批阅方差 | 已集成首版，需本机 Python 依赖与平台登录态 | `__homework_variance__`、`integrations/homework-variance`、懒启动 FastAPI 侧车、批阅进度/均值/总体方差/Excel 导出 |
+| 作业注入 | 已集成并修复题号/分值完整性、评分标准质量与图片型 OCR 归属，新增规范评分细则文档直注模式，需本机 Node 依赖与平台登录态 | `__homework_injector__`、`integrations/homework-injector`、懒启动 Node 侧车、混排题号解析/源分值审计/题型 rubric 校验与定向重试/OCR 伪题号过滤与图注恢复/图片资产归题/模型生成/文档评分细则确定性解析/平台草稿写入 |
 | 任务导入确定性解析器 | 已实现并有契约测试 | `task-import-helpers.js`：字段级证据、`validateImportedTask` Schema 校验、新增/更新/不变差异分类 |
 | AI 模型网关（主进程） | 已实现，需本机配置 API key | `llm-model-registry.js`、`llm-client.js`、safeStorage 密钥（`userData/llm-secret.bin`）、偏好界面「AI 模型」区 |
 | AI 辅助任务解析 | 已实现并有契约测试 | `llm-task-parser.js`、导入预览「未解析行」AI 按钮；审阅优先，低置信度默认不勾选 |
+| 日志大厅、按需 Codex 现场会诊与只读 AI | V1 已实现并有单元/契约/E2E；只读 MCP 已注册，需重启 Codex 后人工确认真实现场隐私预览 | `__diagnostics__`、`diagnostics-*.js`、`workbench-observer-core.js`、`workbench-observer-mcp.js`、`tests/diagnostics.*`、`tests/workbench-observer-*.test.js` |
 | 直接上传企业微信/腾讯文档 | 未实现 | 当前使用 HTML/纯文本剪贴板或 DOCX 文件导出 |
 
-### 网页返回书签行为
+### 网页页面标签行为
 
-- 功能只适用于 `web` / `local-web` 标签，默认关闭，由每个标签独立设置。
-- 开启后，主框架普通跳转与单页应用路由跳转会把“当前页”保存为“上一页”；网页左侧出现独立窄栏，不覆盖 `webview`，也不影响右侧扩展面板。
-- 点击书签会交换当前页与上一页，因此返回后还能再次切回；这里只保存一层，不是完整浏览历史。
-- 网页内的隐藏按钮只隐藏该标签的书签；编辑标签并重新勾选「显示返回书签」可恢复。
-- 关闭功能会删除该标签的 `lastVisitedUrl` 和 `returnBookmarkUrl`，之后不再持久化访问地址；地址栏原有后退/前进功能不受影响。
+- 功能只适用于 `web` / `local-web` 标签，由每个标签独立设置。
+- 开启后，网页左侧只保留原来的 34px 窄栏；只有至少两个已打开页面时才出现。点击后弹出页面列表，标签名使用网页标题，不显示原始链接。
+- 只有 `target=_blank` / `window.open` 这类新开页面才会增加侧边标签。本页内跳转、SPA 路由、刷新和地址栏后退不会新增标签，只更新当前标签的地址和标题。
+- 网页使用 `target=_blank` 或 `window.open` 时由主进程拒绝创建子窗口并复用当前 `webview`，同时通知渲染进程把这次导航记成新页面标签。
+- 对教师平台 `/tch-hike/` 壳产生的同源 `/agent-course-full/` 目标，主进程会映射回 `/tch-hike/agent-course-full/`；renderer 在已完成的导航事件中用 `history.replaceState` 替换当前历史项，不用 `loadURL` 追加重复历史；共享导航 helper 还会压平重复的 `/tch-hike/agent-course-full/` 前缀，覆盖相对 `window.open` 解析后形成的 malformed route；工作台启动时也会迁移已保存的根入口，保留外层侧栏和 qiankun 事件桥；独立入口与跨域地址保持原样。
+- 网页顶栏的查找/替换只在用户主动打开工具后对当前 webview 执行受限脚本：查找可见主文档中的 `textarea`、文本输入框和 `contenteditable` 文本；替换只写回可编辑匹配，返回匹配总数/可替换数，不读取或持久化网页正文；`Ctrl+H` 由主进程和 renderer 双层桥接，覆盖工作台与网页焦点。
+- 网页内的隐藏按钮只隐藏该网页的侧边标签栏；编辑标签并重新勾选「显示页面标签」可恢复。
+- 关闭功能会删除该标签的 `pageTabs`、`lastVisitedUrl`、`lastVisitedTitle`、`returnBookmarkUrl` 和 `returnBookmarkHistory`，但保留独立的 `lastSessionUrl` 作为重启后的页面位置；地址栏原有后退/前进功能不受影响。
+- 地址栏后退优先使用 webview 原生历史；原生历史为空时回退到标签主页。侧边页面标签用于切换已打开的页面，不再当作浏览历史栈。
+- 网页标签名默认尊重用户输入；当名称是 URL/hostname/path 时，加载到网页 `<title>` 后自动替换为标题，标题缺失时显示可读的 hostname/path。
+- 工作台重启恢复网页标签后，地址栏和后退/前进按钮必须由当前 `activeTabId` 决定；周报等内置视图的异步渲染不得把活动网页误判为内置页而隐藏浏览器控制。
+- webview 初始 URL 必须在 `partition` 配置和 DOM 挂载完成后再设置；主文档遇到可恢复的瞬时网络错误（含 `ERR_EMPTY_RESPONSE`、连接重置、连接拒绝、名称解析失败和超时）时按 300ms / 1s / 2.5s 自动重试，失败期间不得让会话恢复的主页→深层页重放提前推进；教师平台 malformed shell route 必须在持久化恢复和 popup 导航入口处先归一化；超过上限才提示用户刷新。
 
 ### 任务中心专注视图
 
@@ -120,6 +130,15 @@ Personal Workbench 是一个“任务优先”的桌面工作台：把常驻网�
 - 支持导出 HTML、Markdown 和 DOCX；导出时由主进程打开系统保存对话框，DOCX 由 `weekly-report-docx.js` 生成 OOXML 文档并保留表格。
 - 周报数据保存到 Electron `userData/weekly-reports.json`，与 `tasks/weekly_tasks.json` 分离，并有备份与临时文件原子替换。
 - 周报默认值保存在 `userData/workbench-prefs.json` 的 `weeklyReportDefaults` 字段。
+
+### 按需 Codex 现场会诊行为
+
+- 顶部「给 Codex 看」先采集点击前的活动内置视图或网页，再切换到日志大厅；因此截图、DOM 布局和活动标签元数据必须指向原页面，不能采到日志大厅自身。
+- 采集只在本地生成事件包。用户预览截图、可选描述并选择是否包含截图/相关源码后，还必须显式点击「共享给 Codex 10 分钟」；未点击共享时 MCP 一律返回 `not_shared`。
+- 共享指针固定为 `userData/diagnostics/share/active-share.json`，只含事件包 ID、签发/到期时间、工作台进程 ID 和两项共享开关，不含描述、证据、文件路径、令牌或可由调用方控制的 TTL。
+- `workbench-observer-mcp.js` 是本机 stdio、只读、无参数 MCP，只能读取共享指针指定且位于诊断目录内的一个事件包；会再次脱敏并执行 realpath、常规文件、大小、PNG 签名、TTL、工作台进程存活和共享指针竞态校验，不监听网络、不写文件、不控制工作台。
+- 用户点击「停止共享」、10 分钟到期、工作台正常退出/重启或签发进程不存在时均拒绝读取。事件包本身继续留在本地，除非用户另行删除。
+- Codex MCP 配置在桌面/CLI/IDE 间共享，但新增配置需要重启 Codex 才加载。标准工具名为 `inspect_shared_workbench_case`；本机配置通过 `WORKBENCH_USER_DATA_PATH` 固定用户数据根目录，工具调用不能提交路径、事件 ID、TTL 或权限开关。
 
 ### 任务导入与 AI 辅助解析行为
 
@@ -154,8 +173,16 @@ flowchart LR
   HW[作业批阅内嵌 iframe]
   PY[Python FastAPI 批阅侧车]
   HWDATA[userData/homework-variance]
+  INJ[作业注入内嵌 iframe]
+  NODE[Node 注入器侧车]
+  INJDATA[userData/homework-injector]
   POLY[Polymas 作业接口]
   LLMGW[Polymas 模型网关 HTTPS]
+  TRAIN[Polymas 能力训练 API HTTPS]
+  DIAG[诊断服务：JSONL / 事件包 / 只读 AI]
+  DIAGDATA[userData/diagnostics]
+  OBSERVER[只读 Codex MCP / stdio]
+  CODEX[Codex Desktop]
 
   UI -->|受限 API| PRELOAD
   PRELOAD -->|IPC| MAIN
@@ -174,7 +201,19 @@ flowchart LR
   PY --> POLY
   UI --> HW
   HW --> PY
+  MAIN -->|动态回环端口 + 随机令牌| NODE
+  NODE --> INJDATA
+  NODE --> POLY
+  UI --> INJ
+  INJ --> NODE
   MAIN -->|固定 Base URL + 主进程持钥| LLMGW
+  MAIN --> DIAG
+  DIAG --> DIAGDATA
+  DIAG -->|用户主动分析后，普通 Chat Completion| LLMGW
+  CODEX -->|仅用户显式共享期间| OBSERVER
+  OBSERVER -->|只读当前共享指针与事件包| DIAGDATA
+  UI -->|训练助手| PRELOAD
+  MAIN -->|固定 origin + Cookie 代理| TRAIN
 ```
 
 ### 进程职责
@@ -199,12 +238,19 @@ flowchart LR
 - 为嵌入扩展提供必要的 runtime、storage、tabs、cookies 或平台 API 代理。
 - 扩展能力由 manifest 权限、host permission 和发送方扩展 ID 共同决定。
 - 不要为了修复一个扩展页面而放宽所有扩展或所有网页的权限。
+- 能力训练 Pro 自动对话只允许 `connect`、`send`、`poll`、`close` 四类固定命令；`training-pro-autopilot-bridge.js` 作为单文件沙箱 preload 在真实 Pro 页面脚本前安装 bridge，由页面世界主动创建固定 `cloudapi` `trainV2`，不观察或复用平台自己的 WebSocket。
+- 普通网页和普通能力训练不会被识别为 Pro；扩展不能借此执行任意 JavaScript、指定任意 webview、读取 Cookie/JWT 或创建第二条 WebSocket。
 
 #### `renderer.js`：界面状态与业务编排
 
-- 管理标签、内置任务中心、内置周报中心、Token 统计视图、作业批阅方差视图、任务状态、任务舱、卡片复制状态和 UI 事件。
+- 管理标签、内置任务中心、能力训练助手、内置周报中心、Token 统计视图、作业批阅方差视图、作业注入视图、日志大厅、任务状态、任务舱、卡片复制状态和 UI 事件。
 - 任务数据和周报数据都通过 `window.workbench` 读写；renderer 不直接访问文件系统。
-- `TASK_CENTER_ID`、`WEEKLY_REPORT_ID`、`TOKENBOX_ID` 和 `HOMEWORK_VARIANCE_ID` 是内置视图 ID，不能当成普通网页标签创建 webview。
+- `TASK_CENTER_ID`、`TRAINING_ASSISTANT_ID`、`WEEKLY_REPORT_ID`、`TOKENBOX_ID`、`HOMEWORK_VARIANCE_ID`、`HOMEWORK_INJECTOR_ID` 和 `DIAGNOSTICS_ID` 是内置视图 ID，不能当成普通网页标签创建 webview。
+- `updateTopbarForActive` 在未传入显式标签时从 `activeTabId` 解析普通标签，防止异步内置视图渲染覆盖活动网页的地址栏状态。
+- 网页导航同时维护 `lastSessionUrl` 与可选返回栈；显式的刷新、地址栏后退/前进和返回书签导航会标注导航意图，避免把刷新或原生历史遍历写成新的返回页。
+- `resolveWebTabName` 只替换 URL-like 标签名；`nameSource: "custom"` 的用户名称不会被网页 `<title>` 覆盖。
+- 日志大厅只提交问题描述、时间范围和受限布局快照；截图/源码片段/普通日志在用户预览和主动点击分析后才进入模型请求，renderer 不接触 API key、源码路径或原始文件内容。
+- 「给 Codex 看」必须先采集原活动视图再切换日志大厅；renderer 只能通过固定 IPC 创建/共享/停止共享事件包，不能设置共享路径、令牌或时长。
 
 ## 5. 关键数据与持久化
 
@@ -216,6 +262,7 @@ flowchart LR
 | `personal-workbench/tests/` | 静态和 Electron 回归测试 | 应提交 |
 | `personal-workbench/sidecars/` | TokenBox bridge 本地 staging 目录 | 只提交说明文件；`*.exe` 由构建生成并忽略 |
 | `personal-workbench/integrations/homework-variance/` | 作业批阅方差集成源码、FastAPI 页面和依赖说明 | 提交代码与示例配置；不提交 `secrets.json`、`output/`、上传文件和 `__pycache__/` |
+| `personal-workbench/integrations/homework-injector/` | 作业注入器集成源码、Web UI、独立分享打包脚本和依赖说明 | 提交代码；不提交 `node_modules/`、`tmp/`、上传文件和 Cookie/JWT 临时文件；分享 ZIP 由 `package-share.ps1` 在仓库外生成 |
 | `personal-workbench/wb-audit/sample-cards.md` | `cards-bay.e2e.js` 使用的脱敏卡片夹具 | 应提交；不是运行时个人数据 |
 | `personal-workbench/docs/PROJECT_HANDBOOK.md` | 当前项目主手册 | 每次功能/缺陷变化维护 |
 | `personal-workbench/regression-checklist.md` | 回归标准和风险登记 | 修复/发现缺陷时维护 |
@@ -232,12 +279,17 @@ flowchart LR
 - `llm-secret.bin`：safeStorage 加密的模型网关 API key，只属于本机，不得复制到版本库或日志。
 - `extensions.json`：扩展配置；可能包含本机路径，只能留在本机。
 - `extension-debug.log`：扩展兼容调试日志。
+- `diagnostics/events/events-YYYY-MM-DD.jsonl`：主进程与 renderer 的结构化诊断事件；最多保留 14 天、总量 200 MiB，旧 `extension-debug.log` 不迁移不删除。
+- `diagnostics/incidents/{id}/`：用户主动保存的事件包，包含 `incident.json`、可选 `incident.md` 与 `screenshot.png`；只由用户显式删除或导出。
+- `diagnostics/share/active-share.json`：可选的短期共享指针；启动默认删除，固定 10 分钟，停止共享、退出或重启时删除；不得放入证据正文或任何绝对路径。
 - `homework-variance/`：作业批阅侧车的任务 JSON、上传文件、状态、Excel 和可选 LLM 凭证。
+- `homework-injector/`：作业注入侧车的上传文件、临时 Cookie/JWT、OCR 缓存和启动日志。
 - Electron session、缓存和其他运行时文件。
 
 renderer 的 `localStorage` 也位于 Electron 用户数据目录。其中：
 
-- `personal_workbench_tabs` 保存标签配置。网页书签开启时，标签可额外包含 `returnBookmarkEnabled`、`returnBookmarkHidden`、`lastVisitedUrl` 和 `returnBookmarkUrl`；关闭功能时两个 URL 字段会被清除。
+- `personal_workbench_tabs` 保存标签配置。网页标签可保存 `lastSessionUrl` 作为关闭/重启后的页面位置；网页书签开启时还可包含 `returnBookmarkEnabled`、`returnBookmarkHidden`、`lastVisitedUrl`、`lastVisitedTitle`、兼容旧版本的 `returnBookmarkUrl` / URL 数组和最多 20 项 `{ url, title }` 形式的 `returnBookmarkHistory`；关闭功能时只清除返回历史字段。
+- `personal_workbench_workspace_state` 保存上次关闭时的活动标签、右/底分屏、终端和任务舱折叠状态、侧边栏折叠状态及三个可拖动面板尺寸。恢复时只接受当前仍存在的标签 ID，失效或重复分屏会被丢弃。
 - `personal_workbench_task_center_view` 保存任务中心的 `focus` / `all` 视图偏好。
 - 上述地址可能包含用户访问路径，只属于本机运行时数据，不得复制到版本库、日志夹具或文档示例。
 
@@ -328,24 +380,48 @@ PERSONAL_WORKBENCH_LOCAL_SERVER_PORT
 ### 5.6 作业批阅方差集成
 
 - `integrations/homework-variance/polymas_grade_engine.py` 保留原项目的批阅状态机：`init` → 多轮 `next` / 平台轮询 → `report`；评分以平台返回产物为准，再计算均值和总体方差。
+- 评分解析统一使用 `score-breakdown.v1`：题卷读取 `questionScores`，论文/报告读取 `dimensionScores`，并保留总分、满分、分项得分、分项满分、缺失警告和评分模式；新任务把规范化结果写入每轮状态。
+- `GET /api/jobs/{job_id}/score-breakdown?file_index=<n>` 返回单份答卷的逐轮总分与分项矩阵，接口只返回分数、状态和脱敏元数据。旧状态会按需读取对应 `runs/*_run<n>.json`，必要时重新解析归档中的平台产物，不要求重新批阅。
+- Excel `评分表` 现在包含总分/分项、满分、每轮得分、均值、总体方差、有效轮次和数据状态；`批阅明细` 保留每一轮的分项列，论文/报告不会退化为只有总分。
 - `integrations/homework-variance/web_server.py` 提供批阅台页面和任务 API。它由 `main.js` 懒启动，监听 `127.0.0.1` 的动态端口，所有 `/api/*` 路由在工作台模式下必须带随机令牌。
 - `integrations/homework-variance/web/static/index.html` 作为 iframe 页面承载原有上传、任务历史、进度卡片和 Excel 下载流程；页面通过 `X-Workbench-Token` 访问 API，下载链接使用令牌查询参数。
+- 批阅台宽屏使用可伸展双栏；评分矩阵自身横向滚动，答卷列保持可读并支持按需展开分项；历史任务列表限制在视口相关高度内纵向滚动，接口仍保留最多 50 条历史记录。
+- 评分标准前置链路由 `POST /api/analyses`、`PATCH /api/analyses/{id}`、`POST /api/analyses/{id}/approve` 和 `sync-preview` 组成：来源正文先经过 `rubric_analysis.py` 归一化为题卷（逐项评分）或论文/报告（维度评分），前端逐项编辑并要求来源证据后确认。
+- `analyses/<analysis_id>/` 只保存来源文件、抽取正文和 rubric；分析接口不接收 JWT/Cookie。确认后的 `analysis_id` 会写入批阅任务配置/元数据，当前平台写回故意停留在脱敏映射预览，未确认真实接口协议前不发起远端写入。
 - 任务配置、平台凭证、上传文件、状态文件、评分表和可选 `secrets.json` 位于 `app.getPath("userData")/homework-variance`，不是源码目录；仓库只提交引擎、服务、前端和示例凭证配置。
-- 运行前需要 Python 3.10+ 和 `integrations/homework-variance/requirements.txt` 中的依赖。便携包通过 `extraResources` 带入 Python 源码，但当前不捆绑 Python runtime，未安装依赖时工作台应显示明确错误。
+- 运行前需要 Python 3.10+ 和 `integrations/homework-variance/requirements.txt` 中的依赖（PDF/PPTX 正文提取依赖可选，未安装时接口明确提示）。便携包通过 `extraResources` 带入 Python 源码，但当前不捆绑 Python runtime，未安装依赖时工作台应显示明确错误。
 - 集成入口文档：`integrations/homework-variance/README.md`；Electron 边界契约测试：`tests/homework-variance-integration-contract.test.js`。
+
+### 5.7 作业注入集成
+
+- `integrations/homework-injector/core.js` 保留原项目的文档解析、题目切分、大模型生成和 Polymas 草稿写入。
+- 评分标准生成由 `lib/pageFormat.js` 提供题型模板与结构化 JSON 提示，`lib/rubricQuality.js` 负责校验采分点合计、客观题 exact 约束、过程题拆分和平台文本格式化；旧版 `evaluationDescription` 仍可兼容，但会在结果摘要标记为 legacy。`core.js` 先按 `full`/`questions-only`/`document-rubric` 内容模式分流：仅题目模式不调用模型，直接从源文档生成最小题目评分项；文档直注模式由 `lib/rubricDocumentParser.js` 确定性解析“题目、参考答案、得分点、扣分点、批阅说明”，校验每题得分点合计、声明总分和平台长度后直接写入；完整模式的小文档按题型控制批次并对漏题/坏 JSON/校验失败执行单题重试，大文档/OCR 使用 3 题混合批次和有界并发，限制每题/每批输入长度，轻微分值失配先确定性修补；超时/连接失败不拆批，连续两批失败会熔断剩余请求并使用带 `rubricWarnings` 的本地保底项，不让单题无限重试拖垮整单。
+- `lib/fileParser.js` 对 DOCX 的 HTML/Markdown/纯文本候选统一扫描题号，不再按单一正则族择一；支持数字点号、反斜杠转义点号、顿号、`第 N 题` 和 `N-M` 混排。解析完成后 `validateQuestionSet` 对源题号与最终题号做缺失/多余校验，失败时在任何平台写回前中止。
+- 图片型章节 DOCX 进入 Windows OCR 后，会先归一化中点/中文连接符等题号变体；同章节题号形成主簇时过滤科学计数法、单位字母和解题步骤产生的伪标记，并从“如题 10一9图”这类内联图注恢复缺失题号。题号选择在整份 OCR 文本上完成，避免前半章被后半章的伪题号挤掉。
+- 题卷 `scorePolicy` 默认是 `source`：从题目标题首行提取“本题/满分/（N 分）”整题分值，未标分题才使用默认值；`total` 和 `manual` 仍可显式选择。`parseSummary` 返回题号、源分值、未标分题和 DOCX 媒体/提取警告，`sourceMark`/`scoreSource` 只用于本地审计，平台配置发送前会剥离。
+- DOCX 图片由 `lib/docxAssets.js` 按 Mammoth HTML 中的出现顺序建立富文本块和 asset id；OOXML 尺寸用于恢复显示比例，PNG/JPG 直接上传，EMF/WMF 通过受控 `render-vector.ps1` 转 PNG。对于图片本身承载题号的 OCR-only DOCX，Python 侧同时返回逐图片片段，解析器按题号把每个 asset 归入题目；`core.js` 再把没有 Mammoth 富文本块的图片追加到题干。`polymasClient.js` 只允许固定 `/basic-resource/file/easy/upload`，成功后将 `ossUrl` 写入 `questionStem` 的 `<img>`；Mammoth 的 VML/OLE/图片警告仍进入实时日志和结果摘要，便于人工复核复杂公式、电路图。
+- `integrations/homework-injector/webui.js` 提供注入器页面和任务 API。它由 `main.js` 懒启动，监听 `127.0.0.1` 的动态端口，所有 `/api/*` 路由在工作台模式下必须带随机令牌。
+- `integrations/homework-injector/webui.html` 作为 iframe 页面承载原有上传、模型选择和实时日志流程；页面通过 `X-Workbench-Token` 访问 API。
+- `webui.html` 的文件列表显示每个原始文件名，提供带无障碍标签的「移除」和多文件「清空已选文件」操作；按钮只重建待上传的 `FileList`，不触碰电脑上的源文件。名称为空时使用原始文件名，描述为空时由 `core.js` 根据标题、题量、总分和内容模式生成默认说明并写入 API/浏览器表单。
+- 上传文件、临时 Cookie/JWT 和 OCR 缓存位于 `app.getPath("userData")/homework-injector`，不是源码目录；独立调试且未设置数据根时，OCR 回退缓存使用系统临时目录，避免在集成源码树生成 `tmp`。
+- 运行前需要 Node.js 和 `integrations/homework-injector/package.json` 中的依赖。便携包通过 `extraResources` 带入源码，但不捆绑 `node_modules`；未安装依赖时工作台应显示明确错误。
+- 集成入口文档：`integrations/homework-injector/README.md`；Electron 边界契约测试：`tests/homework-injector-integration-contract.test.js`。
 
 ## 6. 任务与文件数据流
 
 1. 用户在任务中心创建或导入任务。
 2. 开始任务后，主进程在下载根目录下建立任务文件夹，并通过 `task:active-update` 注册当前任务。
 3. 符合来源域名和流水线步骤的下载进入任务文件夹；没有活动任务时回到系统 Downloads 行为。
-4. `fs.watch` 观察活动任务文件夹，任务舱读取 `dialogue.json`、`eval_report.pdf`、`cards.md` 等产物。
-5. 任务中心异步 `listTaskFiles` 回扫未归档任务的产物徽章（对话/报告/卡片）；路径为空且发现标准文件名时可写回 `chatLogPath`/`reportPath`，已有路径不覆盖。
-6. 评估报告下载完成：renderer 前台 toast；若主窗口未聚焦，主进程发系统 `Notification`（仅活动任务 `type=report`）。
-7. 上传通过 CDP 文件选择器拦截，把已选文件注入网页；系统文件选择器作为降级路径。
-8. 任务舱托盘可对任务夹内文件重命名（`tasks:file-action` + `resolveTaskPath`）；图片裁切覆盖原路径（先写临时文件再 rename；`webp` 输出为同主名 `.png` 并删除原文件）。
-9. 任务结束后按用户选择清理临时任务目录；任务记录保留必要的状态和产物路径。
-10. 周报中心只读取当前任务，生成可编辑快照；保存周报不会改变第 1 至 9 步的数据。
+4. 任务舱选择 Markdown/TXT/DOC/DOCX/PDF 剧本后，主进程按大小和文本提取约束读取源文件，调用固定 AI 网关生成候选 `cards.md`；renderer 先解析并校验卡片，只有用户确认后才写入当前任务文件夹，并把成功生成记录保存在有界历史中。
+5. `fs.watch` 观察活动任务文件夹，任务舱读取 `dialogue.json`、`eval_report.pdf`、`cards.md` 等产物。
+6. 任务中心异步 `listTaskFiles` 回扫未归档任务的产物徽章（对话/报告/卡片）；路径为空且发现标准文件名时可写回 `chatLogPath`/`reportPath`，已有路径不覆盖。
+7. 评估报告下载完成：renderer 前台 toast；若主窗口未聚焦，主进程发系统 `Notification`（仅活动任务 `type=report`）。
+8. 上传通过 CDP 文件选择器拦截，把已选文件注入网页；系统文件选择器作为降级路径。
+8a. 作业注入 iframe 将文件上传到 loopback Node 侧车；侧车先解析并统一扫描题号、提取源分值和媒体警告，再做完整性校验，之后按 `full`/`questions-only`/`document-rubric` 分流。文档直注模式先按规范标题和字段别名解析完整评分细则，锁定源文档分值并在任何平台 API 写回前校验得分点合计、声明总分和长度；图片型 DOCX 的 OCR 题号会过滤公式伪标记、补回图注题号，并把逐图片片段映射到当前题目；`source` 策略把题头分值传入评分配置，`total`/`manual` 只有显式选择时覆盖（文档直注模式禁止覆盖）；LLM 评分标准按题型分批生成结构化 rubric，大文档使用有界并发、超时和有限补偿，避免单题重复等待；DOCX 图片先转为浏览器可显示格式并上传资源服务，再把真实 URL 回填到富文本题干；评分项展示名最后由 `ordinal`/`type` 策略生成，源题号仍用于匹配；审计摘要随结果返回。
+9. 任务舱托盘可对任务夹内文件重命名（`tasks:file-action` + `resolveTaskPath`）；图片裁切覆盖原路径（先写临时文件再 rename；`webp` 输出为同主名 `.png` 并删除原文件）。
+10. 任务结束后按用户选择清理临时任务目录；任务记录保留必要的状态和产物路径。
+11. 训练助手从活动任务 `cards.md` 读取剧本，先通过主进程读取当前平台配置和开始/结束节点生成 dry-run；平台节点、连线、配置、评价项和背景图写入均由固定 IPC 顺序执行，界面确认后才调用写端点，失败返回 partial 清单。
+12. 周报中心只读取当前任务，生成可编辑快照；保存周报不会改变第 1 至 11 步的数据。
 
 ## 7. 安全边界
 
@@ -354,8 +430,17 @@ PERSONAL_WORKBENCH_LOCAL_SERVER_PORT
 - 本地 HTTP 服务默认监听 `38924`，敏感路由需要 session Token。
 - `local-apps` 静态服务和 `temp/tasks` IPC 必须进行绝对路径边界检查，不能只用字符串前缀比较。
 - 扩展 API 按扩展 ID、manifest 权限和 host permission 门控；修复扩展问题时不能把权限扩大到 `<all_urls>`。
+- 原生能力训练 API 只接受 `training-platform.js` 中的固定 endpoint/method、JSON body 和当前活动训练页面；API origin 固定为 `https://cloudapi.polymas.com`，Cookie/Authorization 由主进程读取，renderer 只收到脱敏上下文与 JSON 响应。通用训练 API IPC 拒绝写端点，Prompt/注入/背景图专用 IPC 还必须收到 `confirmed: true`。
+- 剧本转卡片只允许主进程原生选择器选取 `.md`/`.txt`/`.doc`/`.docx`/`.pdf`，源文件上限 256 KiB，`cards.md` 上限 2 MiB；renderer 不能提交任意源文件路径或写入路径。DOC/PDF 解析为本地有界 best-effort 文本提取，复杂样本必须人工复核。
+- AI 密钥和网关请求只在主进程执行；生成内容先在 renderer 通过既有 `cards.md` 解析器校验，保存目标固定为当前活动任务目录的 `cards.md`，覆盖已有文件必须经用户确认，不自动提交到平台。
+- 诊断事件在落盘前统一脱敏：URL 去掉 query/hash、用户目录归一化，Bearer/API key/JWT/Cookie、请求/响应正文、终端输入输出、剪贴板、网页正文和表单值不进入新日志。`extension-debug.log` 继续作为旧的只读历史文件保留，扩展事件只同步一份摘要到新日志。
+- 日志大厅的源码证据只经过 `diagnostics-source.js` 固定白名单、规范路径、扩展名和 6 文件/80 KiB 限制；导出目录由主进程系统选择器产生。AI 请求使用普通 Chat Completion，不提供 tool/function calling，模型只能读取已批准证据并生成文本建议，不能修改源码、写业务数据、执行命令或重启应用。
+- 截图最大 1920 像素宽、4 MiB，始终先在日志大厅预览；视觉协议仅接受受控 `data:image/*;base64`，明确视觉不支持才降级为文本并标注“AI 未查看截图”，鉴权/网络/超时不做视觉降级。
+- Codex 现场会诊默认关闭；MCP 只提供一个无参数只读工具，不暴露网络端口、写操作、控制操作或任意路径。读取必须同时满足固定 10 分钟 TTL、签发工作台进程仍存活、共享指针未变化、事件包 realpath 位于 `userData/diagnostics/incidents` 内；截图/源码共享开关在观察器侧再次执行，不能只依赖 UI。
 - TokenBox sidecar 只从固定候选路径启动，并且要求文件扩展名为 `.exe`；renderer 不能指定 sidecar 路径、方法名或启动参数。sidecar 的 stdout 只承载 JSONL 协议，stderr 只作为诊断信息。relay content 在主进程和 Rust gateway 两侧均限制为 50 MiB。
 - 作业批阅侧车只由主进程启动，固定绑定 `127.0.0.1` 动态端口；主进程生成随机令牌，Python 服务保护所有 `/api/*` 路由，renderer 不可指定任意 Python 命令、端口或数据目录。
+- 作业注入侧车只由主进程启动，固定绑定 `127.0.0.1` 动态端口；主进程生成随机令牌，Node 服务保护所有 `/api/*` 路由，renderer 不可指定任意 Node 命令、端口或数据目录。
+- 作业注入解析阶段不读取或回传 Cookie/JWT；上传文件仍限于侧车 `userData/homework-injector` 数据目录，源题号完整性校验在任何平台 API 写回前执行。图片上传只使用固定资源接口，凭证沿用用户 Cookie，返回的 `ossUrl` 才能进入平台题干；DOCX 媒体警告与上传计数只进入本地日志/结果摘要，不改变凭证边界。
 - 作业批阅侧车限制任务编号、单文件大小和文件数量；评分表下载会把路径解析限制在对应任务目录内，防止任务元数据把文件下载路由带出数据根目录。
 - 所有用户路径、Cookie、Token、扩展目录和调试日志都不应写进 Markdown、测试夹具或 Git 提交。
 
@@ -384,15 +469,19 @@ npm run dist
 npm run build:bridge:stage  # 自动选择 MSVC 或 GNU toolchain
 ```
 
-当前 E2E 覆盖：启动冒烟、卡片舱、P1 缺陷、HTTP 安全、主题和 webview 生命周期、下载归档、逐网页返回书签、任务专注/完整视图、任务重启恢复、任务状态/子任务、周报生成与持久化。
+当前 E2E 覆盖：启动冒烟、日志大厅与只读 AI 诊断、训练助手、会话历史、平台编排、Pro bridge、卡片舱、P1 缺陷、HTTP 安全、主题和 webview 生命周期、下载归档、逐网页返回书签、会话恢复、瞬时 webview 加载失败恢复、教师平台持久化路由归一化、网页查找/替换、任务专注/完整视图、任务重启恢复、任务状态/子任务、周报生成与持久化、AI 导入，以及批阅台分项评分/宽屏/历史滚动回归；本轮 `npm test`（单元/契约 323/323，测试并发 4）和完整 `npm run test:e2e` 均通过，真实平台写回仍属于人工验收范围。
+`tests/diagnostics.e2e.js` 使用隔离 userData 和本地假网关覆盖实时事件、筛选、长时间线内部滚动、AI 配置状态、无错误布局快照、原活动视图采集、截图预览/取消、显式十分钟共享、权限缩小后撤销、未点击前不出网、文本降级、网关失败对话留痕、固定报告、按当前范围复制/导出、徽标、持久化恢复与冷启动关闭共享（25/25）。能力训练原生切片的 URL/API 边界、步骤响应归一、普通对话状态机、AI 人格/消息、Pro 命令、Prompt、会话历史、脚本解析/注入计划和 main/preload/renderer 契约由对应 `tests/training-*.test.js` 与 `tests/training-assistant-contract.test.js` 覆盖；`tests/training-assistant.e2e.js` 检查登录页不误判、精确教师平台入口、教师平台主页与外部 Edge 标签边界、合法任务 URL 直接打开与 lookalike 拒绝、脱敏上下文、Pro 防误调用、Pro 步骤结束/bridge 关闭、普通训练首卡/回答/下一步/完成/会话持久化、自动回答、自定义测试人格和测试网关 Bearer 边界（19/19）；`tests/training-session-history.e2e.js` 覆盖多会话列表/详情、内联重命名、DOCX 导出、恢复、删除和清空（7/7）；`tests/training-platform-workflow.e2e.js` 通过仅限 loopback 的 E2E mock 实际跑通主进程认证代理、cards.md 读取、dry-run、配置/节点/流程/评价项写入、Prompt 写回、注册模型连通性测试、AI Prompt 修改预览/历史、全部/选中 TXT 导出和背景图写回（22/22）；`tests/training-pro-bridge.e2e.js` 在 Electron renderer 中实际执行固定 Pro bridge，验证固定 WSS、心跳、事件轮询、用户输入和关闭（8/8）。训练会话 DOCX 和 Prompt 文件导出的边界由 `tests/training-session-docx.test.js`、`tests/training-prompt-export.test.js` 覆盖；训练平台真实登录、真实网关、真实 Pro 页面和平台写入仍属于人工验收范围。
 
 作业批阅集成的本地验证：
 
 ```powershell
 python -m py_compile integrations/homework-variance/web_server.py integrations/homework-variance/polymas_grade_engine.py
+python -m pytest integrations/homework-variance/tests -q
+node tests/homework-variance-score-breakdown.e2e.js
+node --test tests/homework-injector-parser.test.js tests/homework-injector-rubric.test.js
 ```
 
-另有一次不接触平台网络的 Uvicorn 冒烟：健康检查返回 `200`；无令牌访问 `/api/jobs` 返回 `401`；带令牌可读取空任务列表。真实批阅仍需要用户提供有效的 Polymas 作业 URL、JWT/Cookie、作业文件和平台登录态，不能用离线契约测试替代。
+另有一次不接触平台网络的 Uvicorn 冒烟：健康检查返回 `200`；无令牌访问 `/api/jobs` 返回 `401`；带令牌可读取空任务列表；本轮 API 测试还覆盖新状态分项矩阵、旧归档回读和令牌保护，Electron E2E 覆盖宽屏双栏、分项展开和 50 条历史列表内部滚动。真实批阅仍需要用户提供有效的 Polymas 作业 URL、JWT/Cookie、作业文件和平台登录态，不能用离线契约测试替代。
 
 2026-07-24 洁癖收尾核对结果：`npm run check` 通过；`npm test` 通过（69/69）；`npm run pack` 通过，但因当前机器没有 Rust MSVC `link.exe`，构建产物不包含 `tokenbox-bridge.exe`。最近一次完整 E2E 尝试中，启动冒烟通过，随后 `cards-bay.e2e.js` 长时间无输出，已停止该测试进程，因此不能把 `npm run test:e2e` 或 `npm run test:all` 标记为全量通过。
 
@@ -405,7 +494,11 @@ python -m py_compile integrations/homework-variance/web_server.py integrations/h
 人工验收仍然重要的场景：
 
 - 真实浏览器中的扩展注入和重新打开扩展后的行为。
-- 已登录的能力训练平台上传、评估和报告下载。
+- 已登录的普通能力训练页面：步骤读取、开始卡片、回答、下一步、自动回答/自动运行、Prompt 写回和重启恢复；开发者工具确认 renderer 没有 Cookie/Authorization 字段。
+- 已登录的能力训练 Pro 页面：受控 bridge 连接固定 WSS，真实收发用户/机器人消息、心跳、步骤切换、结束和切换页面后的关闭；未登录、普通平台页和 lookalike 域名不误调用训练接口。
+- 已登录平台的 cards.md dry-run、配置/节点/流程/评价项写入与背景图写回；必须按 partial 清单复核平台结果，复杂 DOC/PDF 样本需核对解析内容。
+- 插件回退路径：工作台扩展设置仍能从插件 `dist` 加载，原生切片失败时不删除或覆盖插件源码/dist。
+- 真实页面验收按 [`TRAINING_REAL_PAGE_ACCEPTANCE.md`](./TRAINING_REAL_PAGE_ACCEPTANCE.md) 的普通训练、Pro、平台注入、Prompt/回退四组记录；没有脱敏证据时不得把人工验收标记为完成。
 - 报告下载完成后：前台 toast；窗口在后台时 Windows 系统通知（依赖通知权限与专注助手设置）。
 - 企业微信文档对完整周报 HTML、表格 HTML/TSV 剪贴板的实际粘贴效果；目标编辑器可能选择新建表格或按 TSV 填充已有表格，这是第三方粘贴策略，应用无法强制改变。
 - TokenBox 真实 sidecar 构建、首次扫描本机 Codex / Claude Code 日志、筛选结果与重启后的账本复用需要在本机手工验收；自动化契约测试不读取用户真实日志。
@@ -477,7 +570,39 @@ git diff --stat
 
 | 日期 | 类型 | 内容 | 关键文件 | 验证 |
 |---|---|---|---|---|
+| 2026-09-03 | perf/fix/test | 针对大篇幅/OCR 题卷评分生成过慢与网关波动：快速路径改为最多 3 题、默认 2 路有界并发和 45 秒请求上限，同时限制每题/每批输入长度；超时/连接失败不再被误判为格式异常拆批，连续两批网络失败会熔断剩余请求；轻微 rubric 分值失配确定性平衡，仍失败使用带警告的本地保底模板，避免整单因少数题目阻塞 | `integrations/homework-injector/core.js`、`integrations/homework-injector/lib/rubricQuality.js`、`integrations/homework-injector/inject.js`、`integrations/homework-injector/README.md`、`tests/homework-injector-rubric.test.js`、`README.md`、`regression-checklist.md` | 定向测试覆盖超时误判、输入压缩、并发与熔断；大文档模拟请求失败仍返回 31 个有界评分项 |
+| 2026-09-03 | feat/test | 题卷新增可切换的 `full`/`questions-only` 内容模式：仅题目模式跳过评分标准模型与平台 AI 描述生成，保留题号、源分值/本地总分、题干和图片；CLI 与 Web UI 均可切换，并补充零模型请求与答案剥离测试 | `integrations/homework-injector/core.js`、`integrations/homework-injector/webui.html`、`integrations/homework-injector/webui.js`、`integrations/homework-injector/inject.js`、`tests/homework-injector-rubric.test.js`、`tests/homework-injector-integration-contract.test.js` | 题目模式定向测试与全量回归通过；论文/报告仍固定使用评分模式 |
+| 2026-09-04 | feat/test | 题卷新增 `document-rubric` 文档直注模式：按规范 Markdown/TXT/DOCX/PDF 文本确定性解析题目、参考答案、得分点、扣分点和批阅说明，校验每题得分点/总分/长度后直接写回；不调用本地或平台大模型；旧 `--direct` 先识别完整细则，旧题目文档自动回退兼容解析 | `integrations/homework-injector/lib/rubricDocumentParser.js`、`integrations/homework-injector/core.js`、`integrations/homework-injector/webui.html`、`integrations/homework-injector/inject.js`、`integrations/homework-injector/package.json`、`tests/homework-injector-document-rubric.test.js`、`tests/homework-injector-integration-contract.test.js` | 文档直注单测覆盖字段别名/分值拦截/零模型/API AI 关闭/OCR 图片归属；真实大学物理第10章样本识别 31 题、310 分 |
+| 2026-09-04 | fix/test | 修复作业注入器默认元数据与待上传文件管理：网页上传留空名称时沿用原始文件名并去掉扩展名，避免临时路径时间戳进入批阅名称；留空批阅描述时由本地生成包含标题、题量、总分和模式的确定性说明，完整模式仅在需要时调用平台 AI；文件列表显示原始名称，支持逐个移除/一键清空，执行期间禁用操作且不删除电脑源文件；平台 AI 返回空/过短描述时也回退到本地说明 | `integrations/homework-injector/core.js`、`integrations/homework-injector/lib/fileParser.js`、`integrations/homework-injector/lib/polymasClient.js`、`integrations/homework-injector/lib/browserFill.js`、`integrations/homework-injector/webui.js`、`integrations/homework-injector/webui.html`、`tests/homework-injector-document-rubric.test.js`、`tests/homework-injector-integration-contract.test.js`、`README.md`、`integrations/homework-injector/README.md`、`regression-checklist.md` | 定向注入器测试 44/44；`npm run check`；`npm test` 337/337；真实平台写回仍需人工验收 |
+| 2026-09-03 | fix/test | 修复图片型章节 DOCX 的 OCR 题号不完整与图片丢失：归一化中点/中文连接符，过滤科学计数法、单位字母和解题步骤伪题号，从“如题…图”内联引用恢复缺失题号；Python 返回逐图片 OCR 片段并按题号归属全部媒体，OCR-only 题干回写真实 HTTPS 图片；独立调试缓存移到系统临时目录，避免污染源码树；单元测试并发固定为 4 以适配 Windows/Node 24 的本机 OCR 样例 | `integrations/homework-injector/lib/fileParser.js`、`integrations/homework-injector/lib/ocrDocx.py`、`integrations/homework-injector/core.js`、`integrations/homework-injector/README.md`、`tests/homework-injector-parser.test.js`、`package.json`、`README.md`、`regression-checklist.md` | 真实大学物理样例识别 10-1~10-31（31/31），179 个图片资产全部归属；注入器解析定向测试 15/15；全量单测以 `--test-concurrency=4` 运行 319/319；`npm run check`、Python `py_compile`、`git diff --check` |
+| 2026-09-03 | feat/fix/test | 修复论文/报告批阅只显示总分的问题：统一解析 `dimensionScores` 与题卷 `questionScores`，保存 `score-breakdown.v1`，为旧归档提供按需回读；评分表增加分项、满分、有效轮次和状态；批阅台改为宽屏双栏、分项展开矩阵和历史列表内部滚动 | `integrations/homework-variance/polymas_grade_engine.py`、`web_server.py`、`web/static/index.html`、`tests/test_grade_engine_pure.py`、`tests/test_score_breakdown_api.py`、`tests/test_score_breakdown_report.py`、`tests/homework-variance-score-breakdown.e2e.js`、`tests/homework-variance-integration-contract.test.js`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | Python 侧车测试通过、`py_compile` 通过、内联脚本语法检查通过、`npm run check` 通过、完整 `npm run test:e2e` 通过；`npm test` 仍被既有未跟踪作业注入器重构的 11 个失败阻断 |
+| 2026-09-02 | feat/fix/test | 评分标准生成改为按题型分批的结构化 `rubric`：选择/填空题 exact 全对全错，简答题独立概念采分点，计算题公式/列式/结果过程分；校验采分点合计、答案与平台文本长度，漏题或坏项只对对应题目定向重试；兼容旧版 `evaluationDescription`，默认模型切换为 `gpt-5.6-sol` | `integrations/homework-injector/core.js`、`integrations/homework-injector/lib/pageFormat.js`、`integrations/homework-injector/lib/rubricQuality.js`、`integrations/homework-injector/inject.js`、`integrations/homework-injector/config.json`、`tests/homework-injector-rubric.test.js`、`README.md`、`regression-checklist.md` | 注入器 rubric 定向测试 8/8；解析/集成定向测试 22/22；`npm test` 315/315；`npm run test:all` 通过（单测 315/315，隔离 E2E 全部通过）；真实平台仍需人工验收 |
+| 2026-09-01 | fix/feat/test | 修复作业注入器 DOCX 题号混排选择单一正则导致 1-6 题静默丢失的问题；统一扫描多种题号格式并在写回前做完整性校验；题卷默认保留题头整题分值，显式 `total` 才重分配；DOCX 图片按顺序提取、EMF/WMF 转 PNG、固定资源接口上传并写入富文本真实 URL；评分项支持 `第N题`/按题型命名；增加图片资产映射与源分值回归 | `integrations/homework-injector/lib/fileParser.js`、`integrations/homework-injector/lib/docxAssets.js`、`integrations/homework-injector/lib/render-vector.ps1`、`integrations/homework-injector/lib/polymasClient.js`、`integrations/homework-injector/core.js`、`integrations/homework-injector/inject.js`、`integrations/homework-injector/webui.js`、`integrations/homework-injector/webui.html`、`integrations/homework-injector/lib/pageFormat.js`、`integrations/homework-injector/README.md`、`tests/homework-injector-parser.test.js` | 定向解析/图片资产/端到端审计测试；`node --check`；真实 `第一章.docx` 解析 11/11 题、16 张图片、源分值 5-11 保留；真实平台图片上传协议已在临时登录页探查确认 |
+| 2026-08-27 | feat/fix/test | 公司主页侧边书签改为浏览器式页面标签：只在 window.open/target=_blank 时新增，页内路由只更新当前标签；侧边显示网页标题而不是 URL | `renderer.js`、`main.js`、`preload.js`、`index.html`、`style.css`、`tests/page-return-bookmark.test.js`、`tests/page-return-bookmark.e2e.js` | 书签纯函数测试；隔离 Electron 书签 E2E |
+| 2026-08-27 | feat/security/test | 集成作业注入器：保留 Node 解析/生成/草稿写入，新增懒启动 loopback 侧车、动态端口、随机令牌、用户数据目录、工作台内嵌 iframe 和契约测试；上传文件与 Cookie/JWT 临时文件不进源码目录 | `integrations/homework-injector/`、`main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`package.json`、`.gitignore`、`tests/homework-injector-integration-contract.test.js` | `npm test`（290/290）；侧车 `/health` 200、无令牌 `/api/models` 401、带令牌可访问 |
+| 2026-08-10 | fix/security/test | 修复独立能力训练 Pro 自动对话扩展在工作台内永远卡在“页面未就绪”：不再调用被工作台明确禁用的 `tabs.sendMessage`/`scripting.executeScript`，改由绝对 `file:` webview preload 在页面脚本前捕获当前任务的真实 `trainV2`，扩展经 host permission、活动 webContents、Pro URL、taskId 和三命令 allowlist 校验后轮询与发送；不新建 WebSocket | `training-pro-autopilot-bridge.js`、`preload-training-pro.js`、`preload-popup.js`、`main.js`、`renderer.js`、`tests/training-pro-autopilot-bridge.test.js`、`package.json`、独立扩展 `ability-training-pro-autopilot` 0.1.3 | 独立扩展 `npm run check`、16/16 单测；工作台 `npm run check`、281/281 单元/契约；会话恢复重放 E2E 6/6；完整 `npm run test:e2e` 22 组全部通过 |
+| 2026-08-10 | feat/security/test | 作业批阅新增评分标准前置链路：上传来源文件后由模型分类题卷/论文报告，生成逐项评分或维度评分草稿；支持来源证据、分值和规则人工编辑/确认，确认的 `analysis_id` 带入批阅任务并写入批阅状态/Excel 摘要；平台写回暂只提供对应位置映射预览，不猜测未确认的远端接口 | `integrations/homework-variance/rubric_analysis.py`、`web_server.py`、`polymas_grade_engine.py`、`web/static/index.html`、`requirements.txt`、`tests/test_rubric_analysis.py`、`integrations/homework-variance/README.md` | Python rubric 单测与既有侧车单测；`py_compile`；HTML 内联脚本语法检查；平台真实写回待脱敏协议夹具与已登录环境 |
+| 2026-08-10 | fix/test | 修复公司教师平台页面因重复 shell 路由持续转圈：诊断日志确认活动路径出现 `/tch-hike/agent-course-full/tch-hike/agent-course-full/...`，共享导航 helper 现在会压平重复前缀，并覆盖相对 `window.open` 目标；持久化标签在 webview 加载前完成迁移 | `webview-navigation-helpers.js`、`renderer.js`、`tests/webview-navigation.test.js`、`tests/webview-route-normalization.e2e.js`、`package.json`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `node --test tests/webview-navigation.test.js`（8/8）；`node tests/webview-route-normalization.e2e.js`（1/1）；完整 `npm run test:all`（单元/契约 252/252；21 组隔离 Electron E2E 全部通过） |
+| 2026-08-11 | feat/security/test | 新增按需 Codex 现场会诊：顶部先采集原活动页面再进入预览，用户显式选择截图/源码并固定共享 10 分钟；本机 stdio MCP 只读当前共享事件包，无路径参数、网络监听、写入或控制能力，停止/到期/退出/重启/签发进程消失即拒绝读取；共享清单严格拒绝未知字段，补齐硬链接、证据大小、指针竞态与权限缩小撤销回归；完成本机 Codex MCP 注册 | `diagnostics-store.js`、`main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`diagnostics-core.js`、`workbench-observer-core.js`、`workbench-observer-mcp.js`、`tests/diagnostics*.js`、`tests/workbench-observer-*.test.js`、`package.json`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `npm test`（288/288）；观察器定向测试 26/26；诊断 E2E 25/25；完整 `npm run test:all` 22 组隔离 Electron E2E 全部通过；`codex mcp get personal-workbench-observer` 显示 enabled |
+| 2026-08-10 | feat/test | 新增当前网页查找与替换：顶栏按钮与 `Ctrl+H` 打开面板，支持上下匹配、替换当前和全部替换；只对 textarea/文本输入框/contenteditable 写回，统计只读匹配并通过 InputEvent 通知页面框架，不持久化网页正文 | `webview-find-replace-helpers.js`、`index.html`、`style.css`、`main.js`、`preload.js`、`renderer.js`、`tests/webview-find-replace.test.js`、`tests/webview-find-replace.e2e.js`、`package.json`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | 定向单测 3/3；查找替换 E2E 6/6；完整 `npm run test:all`（单元/契约 255/255；22 组隔离 Electron E2E 全部通过） |
+| 2026-08-10 | fix/test | 修复网页 webview 偶发白屏：初始 URL 改为在会话配置和 DOM 挂载后加载；对 `ERR_EMPTY_RESPONSE`、连接重置/拒绝、名称解析失败、断网变化和超时等瞬时主文档错误增加 300ms/1s/2.5s 退避重试；失败后的 `did-stop-loading` 不再提前推进会话恢复重放；连续失败后给活动标签显示刷新提示 | `renderer.js`、`tests/webview-load-recovery.e2e.js`、`package.json`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `node --check renderer.js`；`node tests/webview-load-recovery.e2e.js`（3/3）；`npm run test:all`（单元/契约 250/250；20 组隔离 Electron E2E 全部通过） |
+| 2026-08-05 | fix/test | 修复网页标签与返回书签混淆：每个配置网页保持一个可切换标签，`target=_blank`/`window.open` 不增标签；URL-like 标签名自动回填网页标题；刷新、同 URL 重复事件和显式 reload 重定向不新增返回项；原生后退/前进修剪返回栈，清空自定义历史后仍保留原生返回并在必要时回退主页；编辑网页标签名称或书签设置时原地更新，不重建当前 webview，避免主页回放竞态 | `renderer.js`、`tests/page-return-bookmark.test.js`、`tests/page-return-bookmark.e2e.js`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `node --test tests/page-return-bookmark.test.js`（18/18）；`node tests/page-return-bookmark.e2e.js`（19/19，连续 3 次）；`npm run test:all`（单元/契约 250/250，19 组 E2E 全部通过）；仅有既存 Node/Electron deprecation warning |
+| 2026-08-03 | fix/test | 明确能力训练助手只绑定工作台自己的网页标签：教师平台主页、登录页和外部 Edge 标签不再造成“已打开任务却仍不可用”的误解；新增严格校验的任务 URL 入口，可把含 `trainTaskId` 的真实 URL 直接打开到工作台并拒绝 lookalike 域名 | `renderer.js`、`index.html`、`style.css`、`tests/training-assistant.e2e.js`、`tests/training-assistant-contract.test.js`、`docs/TRAINING_REAL_PAGE_ACCEPTANCE.md`、`README.md`、`regression-checklist.md` | `node --check renderer.js`；训练助手 E2E 19/19；真实页面普通/Pro/平台写入仍需人工验收 |
+| 2026-08-03 | fix/test | 补齐普通训练运行时 `runCard → chat → 下一步骤 → 完成` 的隔离 E2E 与会话持久化断言；Pro 收到 `stepEnd` 时清空当前步骤，收到 `end` 后主动关闭 bridge，避免输入状态和心跳残留 | `renderer.js`、`tests/training-assistant.e2e.js`、`README.md`、`regression-checklist.md` | `node --check renderer.js`；训练助手 E2E 16/16；真实 Pro WebSocket 和真实平台仍需人工验收 |
+| 2026-08-03 | fix/test | 修正能力训练 Pro 上下文刷新后的误导性失败状态：Pro 页面不再显示“实时通道尚未接入”，普通脚本步骤保持禁用，并明确引导点击“连接 Pro”进入固定 WSS bridge；新增 Pro 状态回归断言 | `renderer.js`、`tests/training-assistant.e2e.js` | `npm test` 247/247；`npm run test:e2e` 19 组全部通过；训练助手 11/11；真实 Pro WebSocket 仍需人工验收 |
+| 2026-08-03 | fix/test | 修复能力训练助手在登录页/平台主页时“看起来完全不可用”的引导断点：识别 `login.zhihuishu.com` 登录页，明确要求进入带 `trainTaskId` 的具体训练任务，并提供只打开精确教师平台 host 的入口；不放宽训练 API host 校验，补充非训练页与未登录跳转回归 | `renderer.js`、`index.html`、`tests/training-assistant.e2e.js`、`tests/training-assistant-contract.test.js`、`docs/TRAINING_REAL_PAGE_ACCEPTANCE.md`、`README.md`、`regression-checklist.md` | `node --check renderer.js`；训练契约/平台单测 8/8；训练助手 E2E 11/11；未登录入口会按实际跳转显示 `login.zhihuishu.com`，真实登录后仍需人工验收 |
+| 2026-08-03 | fix/test | 修复日志大厅时间线在桌面宽度下无高度边界、AI 配置状态不可见、网关失败只显示短暂 toast 和图片协议错误未降级；时间线改为视口相关的内部滚动，诊断页显示配置/默认模型，失败原因写入对话，新增图片协议与长时间线回归 | `style.css`、`renderer.js`、`index.html`、`diagnostics-ai.js`、`tests/diagnostics-ai.test.js`、`tests/diagnostics.e2e.js`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `npm test`（247/247）；`node tests/diagnostics.e2e.js`（20/20）；`npm run test:all` 通过；真实公司网关仍需人工确认 |
+| 2026-07-31 | feat/security/test | 新增日志大厅与只读 AI 诊断中枢 V1：结构化 JSONL 采证、脱敏/保留/告警、布局与截图证据、源码白名单、固定诊断 IPC、视觉成功/明确拒绝后的文本降级、取消与迟到隔离、只读十段修复建议和导出；并行使用多个子 agent 完成纯模块与静态 UI 后由主线集成 | `diagnostics-core.js`、`diagnostics-store.js`、`diagnostics-source.js`、`diagnostics-ai.js`、`main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`llm-client.js`、`tests/diagnostics.*` | `npm run check`；`npm test`（247/247）；`node tests/diagnostics.e2e.js`（17/17）；完整 `npm run test:e2e` 通过；真实公司网关和私人信息截图仍需人工确认 |
+| 2026-07-31 | feat/security/test | 补齐能力训练插件迁移的会话历史与 Prompt 工具：多会话列表/详情/内联重命名/当前任务恢复/删除/清空、TXT/DOCX 会话导出、注册模型选择/连通性测试、全部/选中卡片独立 TXT 导出和安全子目录；修复任务焦点 E2E 的异步加载竞态；新增真实页面四组验收记录模板；保留原插件源码/dist 作为回退 | `training-agent-helpers.js`、`training-session-docx.js`、`training-prompt-export-helpers.js`、`main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`tests/training-session-docx.test.js`、`tests/training-prompt-export.test.js`、`tests/training-session-history.e2e.js`、`tests/training-platform-workflow.e2e.js`、`tests/task-focus-view.e2e.js`、`README.md`、`docs/PLUGIN_MIGRATION_MATRIX.md`、`docs/TRAINING_REAL_PAGE_ACCEPTANCE.md`、`regression-checklist.md` | `npm run check`；`npm test`（247/247）；`npm run test:e2e`（19 组全部通过，诊断 17/17、训练助手 9/9、会话历史 7/7、平台编排 22/22、Pro bridge 8/8）；`git diff --check`；真实平台人工验收待已登录环境 |
+| 2026-07-31 | feat/security/test | 完成能力训练插件原生迁移主链路：普通/Pro 对话、AI 自动回答/自动运行/测试人格、Prompt 编辑与历史（含回滚/删除/清空/评估报告与任务文档参考输入）、Markdown/TXT/DOC/DOCX/PDF 剧本解析与历史、平台配置读取、卡片/流程/评价项 dry-run 与确认写入、AI 背景图写回；所有平台写入专用 IPC 要求 `confirmed: true`，切换离开 Pro 页面会关闭旧 bridge；新增 loopback mock 运行时编排和 Pro bridge E2E | `main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`training-*.js`、`cards-generation.js`、`tests/training-*.test.js`、`tests/training-assistant.e2e.js`、`tests/training-platform-workflow.e2e.js`、`tests/training-pro-bridge.e2e.js`、`README.md`、`docs/PLUGIN_MIGRATION_MATRIX.md`、`regression-checklist.md` | `npm run check`；`npm test`（209/209）；`npm run test:e2e`（17 组全部通过，平台编排 19/19、训练助手 9/9、Pro bridge 8/8）；`git diff --check`；真实平台人工验收待已登录环境 |
+| 2026-07-31 | fix/security | 平台写入边界加固：通用训练 API IPC 拒绝写端点，Prompt/注入/背景图专用 IPC 必须携带主进程验证的确认标志；Pro 上下文刷新/切换时主动关闭旧实时通道，避免遗留 WebSocket | `main.js`、`preload.js`、`renderer.js`、`tests/training-assistant-contract.test.js` | `npm run check`；`npm test`；隔离训练 E2E |
+| 2026-07-31 | feat/security/test | 继续能力训练插件原生迁移：普通训练增加开始卡片、人工回答、下一步骤、会话恢复和受限消息/响应归一；保留 Pro/AI 自动回答等未迁移分支为明确待办 | `training-agent-helpers.js`、`renderer.js`、`index.html`、`style.css`、`package.json`、`tests/training-agent-helpers.test.js`、`tests/training-assistant.e2e.js`、`README.md`、`docs/PLUGIN_MIGRATION_MATRIX.md` | `npm run check`；`npm test`（190/190）；`npm run test:e2e` 全部通过（153 项断言，含训练助手 3/3）；`git diff --check`；真实登录页面仍需人工验收 |
+| 2026-07-31 | feat/security/test | 新增任务舱「从 Markdown/TXT 剧本生成 cards.md」：主进程原生选择与固定模型网关、UTF-8/256 KiB 输入限制、2 MiB 输出限制、renderer 解析校验、覆盖确认和当前任务目录固定写回；保留既有 Chrome 扩展兼容层作为后备路径 | `main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css`、`cards-generation.js`、`tests/cards-generation.test.js`、`tests/smoke.e2e.js`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md`、`package.json` | `npm test`（177/177）；后续 8 组 E2E 全部通过；完整 E2E 的既有下载组功能断言全部通过，但清理临时 Electron profile 时遇到 Windows `EPERM`；`git diff --check` |
+| 2026-07-31 | fix/test | 修复重启恢复网页标签后地址栏被异步周报渲染隐藏的问题：运行时证据显示 `activeTabId`、网页 viewport 和原生 `canGoBack()` 均正常，只有地址栏计算样式错误；顶栏无显式标签时改为从当前活动标签解析，并新增回归断言 | `renderer.js`、`tests/session-restore-replay.e2e.js`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `npm test`（173/173）；`npm run test:e2e` 全部通过；`git diff --check` |
+| 2026-07-29 | fix | 修复教师平台课程中心在工作台中跳转到无侧栏独立入口后卡片无法点击的问题：同源 `/tch-hike/` 壳生成的 `/agent-course-full/` 弹出目标会保留宿主路径，启动时还会迁移已保存的根入口；独立入口、跨域目标和普通网页不改写 | `main.js`、`renderer.js`、`index.html`、`webview-navigation-helpers.js`、`package.json`、`tests/webview-navigation.test.js`、`tests/window-open-self.e2e.js`、`README.md` | `npm test`（165/165）；启动冒烟 8/8；qiankun `window.open` Electron 回归通过；`npm run check` |
+| 2026-07-29 | feat/fix | 返回书签历史升级为标题+地址条目：优先显示网页标题，支持单条删除/全部清空；放行 `target=_blank`/`window.open` 到主进程策略后复用当前 webview；新增工作台布局状态保存/恢复（活动标签、分屏、终端、侧栏和面板尺寸）；新安装主题默认改为晨光且不覆盖已有偏好 | `renderer.js`、`main.js`、`index.html`、`style.css`、`tests/page-return-bookmark.test.js`、`tests/page-return-bookmark.e2e.js`、`tests/theme-memory.e2e.js`、`tests/theme-lifecycle-regression.test.js`、`README.md`、`regression-checklist.md` | `npm run check`；书签纯函数/E2E；主题与布局恢复 E2E；`npm run test:all` |
 | 2026-07-28 | docs/plan | 新增下一阶段可执行计划：先建立任务解析证据与 Schema，再接入主进程公司模型网关、AI 辅助导入和可编辑预览，随后实施通用 AI 助手、测量驱动的模块化与性能优化；明确密钥边界、多模型协作、测试矩阵、停止和退出条件 | `docs/NEXT_PHASE_DEVELOPMENT_PLAN_2026-07-28.md`、`README.md`、`docs/PROJECT_HANDBOOK.md` | 文档事实核对；`git diff --check`；敏感信息扫描 |
+| 2026-07-29 | feat/fix | 将逐网页返回书签从单层 URL 升级为每标签最多 20 条的返回历史；保留旧 `returnBookmarkUrl` 兼容字段，默认按钮返回最近一页，历史入口可选择更早页面，并补充迁移、上限和 Electron E2E 测试 | `renderer.js`、`style.css`、`tests/page-return-bookmark.test.js`、`tests/page-return-bookmark.e2e.js`、`README.md`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `npm run test:all`；多级历史纯函数与 E2E |
 | 2026-07-28 | fix/security | 修复导入 7 项已确认问题：缺/未知 taskType 进 unresolved 且不默认勾选；规则与 AI 统一 fieldEvidence（原文行号/来源标记/逐字段编辑/manual 标记/应用前 confirm）；AI 超限分批保留 sourceLine、按原文行合并不覆盖规则结果；requestId + AbortController 真取消；模糊负责人不猜测（剩余文本进备注）；同稳定键多现有任务进冲突组（禁自动选最后一个，用户选定 targetId 才可更新）；`ai:test-model`/`ai:parse-todo-lines` 拒绝未注册模型 | `task-import-helpers.js`、`llm-task-parser.js`、`main.js`、`preload.js`、`renderer.js`、`style.css`、`package.json`、`tests/ai-import-regression.test.js`、`tests/ai-import.e2e.js`、`tests/parse-todo-lines.test.js`、`tests/task-import-helpers.test.js`、`tests/llm-task-parser.test.js`、`docs/PROJECT_HANDBOOK.md`、`regression-checklist.md` | `npm test`（155/155）；`npm run test:e2e` 全链通过（新增 AI 导入 E2E 19/19）；`git diff --check` |
 | 2026-07-28 | feat/fix | 网页标签增加逐标签可选的一层返回书签（返回/切回、隐藏/恢复、关闭即清除历史）；任务中心增加默认专注视图、完整视图和保守的疑似重复提示，筛选始终可查完整数据；安全 HTTP E2E 使用随机端口，消除生产工作台占用 `38924` 导致的假失败 | `renderer.js`、`index.html`、`style.css`、`main.js`、`tests/page-return-bookmark.test.js`、`tests/page-return-bookmark.e2e.js`、`tests/task-focus-helpers.test.js`、`tests/task-focus-view.e2e.js`、`tests/security-http.e2e.js`、`README.md`、`regression-checklist.md` | `npm run test:all`（单元/契约 89/89；E2E 111 项断言全通过）；书签 E2E（6/6）；专注视图 E2E（4/4）；安全 HTTP E2E（11/11） |
 | 2026-07-25 | feat | 完成 TokenBox headless JSONL gateway 与工作台扩展：模型事件证据、源日志/SQLite 审计、JSON/CSV 导出、中转站导入和逐字段对账；Rust core 继续拥有扫描、去重、游标、Decimal 计价和账本规则 | `../../tokenbox/src-tauri/src/bin/tokenbox-bridge.rs`、`../../tokenbox/src-tauri/src/commands/mod.rs`、`../../tokenbox/src-tauri/src/storage/mod.rs`、`main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css` | `npm test`（81/81）；`npm run test:all`；`npm run build:bridge:stage`；TokenBox `npm run build`；桥接 UI smoke（2,495 Token / 3 models / audit PASS） |
@@ -497,6 +622,7 @@ git diff --stat
 | 2026-07-16 | feat | 周报历史周次列表、上一周/下一周、默认姓名与标题模板（prefs.weeklyReportDefaults）；从任务再生成保留手动备注 | `main.js`、`renderer.js`、`index.html`、`style.css`、`tests/weekly-report-helpers.test.js`、`tests/weekly-report.e2e.js`、`docs/FEATURE_PLAN_THREE.md` | `npm test`；`node tests/weekly-report.e2e.js` |
 | 2026-07-16 | feat | 增加 DOCX 周报导出、完整周报 HTML/纯文本复制和表格专用 HTML/TSV 复制，明确已有表格粘贴受目标编辑器控制 | `weekly-report-docx.js`、`main.js`、`renderer.js`、`index.html`、`tests/weekly-report-docx.test.js`、`tests/weekly-report.e2e.js` | `npm run test:all` |
 | 2026-07-16 | feat | 新增周报中心：从任务生成、独立快照、手动编辑、预览、企业微信富文本复制、HTML/Markdown 导出 | `main.js`、`preload.js`、`renderer.js`、`index.html`、`style.css` | `npm run test:all` |
+| 2026-09-07 | feat | 增加作业注入器独立分享包：白名单复制源码、生成清单与 SHA-256 校验文件；Windows 启动脚本首次自动安装锁定依赖，运行数据与分享包隔离 | `integrations/homework-injector/package-share.ps1`、`integrations/homework-injector/start-homework-injector.cmd`、`integrations/homework-injector/README-SHARE.md`、`integrations/homework-injector/README.md`、`README.md` | `npm run check`；`npm test`；PowerShell 运行打包脚本并核对 ZIP 内容/校验和 |
 | 2026-07-16 | docs | 建立本项目主手册、维护规则和代码入口 | `docs/PROJECT_HANDBOOK.md`、`README.md`、`AGENTS.md` | 文档入口与状态核对 |
 
 ## 12. 相关文档
@@ -513,3 +639,4 @@ git diff --stat
 - 协作协议：`PROTOCOL.md`
 - TokenBox bridge 协议：`../../../tokenbox/docs/tokenbox-bridge-protocol.md`
 - 作业批阅方差集成说明：`integrations/homework-variance/README.md`
+- 作业注入集成说明：`integrations/homework-injector/README.md`

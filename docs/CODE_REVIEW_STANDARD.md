@@ -1,7 +1,7 @@
 # 代码审查标准（Code Review Standard）
 
 > 适用范围：本仓库所有合入 `master` 的变更，含 Python（`server.py` / `hermes_agent.py` / `integrations/`）与前端（`personal-workbench/`，Electron + JS/TS）。
-> 维护者：代码审查负责人（Antigravity / 指定人类 reviewer）。最近更新：2026-07-30。
+> 维护者：代码审查负责人（Antigravity / 指定人类 reviewer）。最近更新：2026-07-31。
 > 配套文档：[CODE_REVIEW_PROCESS.md](CODE_REVIEW_PROCESS.md)（流程）、[../.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md)（PR 模板）、`personal-workbench/regression-checklist.md`（前端安全回归清单）。
 
 ---
@@ -11,7 +11,7 @@
 本仓库是多 AI 实例（Antigravity / Codex）+ 人类 + 多机器协作的项目。质量参差不齐的主要来源已经定位：
 
 - **前端 `personal-workbench/`** 已有不错的纪律（`regression-checklist.md`、`AGENTS.md`、20+ 单测、Playwright e2e），但**依赖人工执行**，没有强制门禁。
-- **Python 侧（`server.py` / `hermes_agent.py` / `integrations/`）目前零测试、零 lint、零类型检查**，且存在多处真实隐患（见 §5 案例）。
+- **Python 侧（`server.py` / `hermes_agent.py` / `integrations/`）已建立第一阶段质量基线**：当前有 38 个 `tests/python` 测试、`ruff` 规则和 CI 门禁；类型检查仍未引入。审查案例 C1–C6 中，C1/C2/C3/C4/C6 已修复，C5 仍待清理（见 §5 案例）。
 
 这份标准的目标：让"什么是好代码、什么必须打回"变成**可对齐、可复用、可机器校验**的清单，而不是每个人的主观感觉。
 
@@ -54,23 +54,23 @@
 - [ ] LLM 返回内容视为**不可信输入**：解析前清洗、字段缺失有默认值、不把模型输出直接当可信数据落库或执行。
 
 **正确性**
-- [ ] 网络调用对空/异常响应有守卫：`data["choices"][0]["message"]["content"]`（`hermes_agent.py:112`）在 `choices` 为空时会 `KeyError`/`IndexError`，需先判空。
-- [ ] 异常处理**不能吞掉真实错误**：`hermes_agent.py:113` 的 `except Exception` 把超时、5xx、JSON 错误全转成 mock 静默降级，会掩盖故障——应区分"可恢复的降级"与"需要上报的失败"。
-- [ ] 解析失败不要硬编码"假的好结果"：`Evaluator.evaluate`（`hermes_agent.py:658`）解析失败时返回固定 75 分，会粉饰模型坏输出——应标记为失败/降级并留痕。
+- [x] 网络调用对空/异常响应有守卫：真实调用统一经过 `AsyncLLMClient`，空响应和不可用状态显式失败；`tests/python/test_openai_client_integration.py` 覆盖。
+- [x] 异常处理**不能吞掉真实错误**：真实 LLM 失败不再静默切 Mock；Mock 仅由显式配置启用。
+- [x] 解析失败不要硬编码"假的好结果"：`Evaluator.evaluate` 返回 `status=failed`、`score=None`，并由 Job 层继续报告失败；`tests/python/test_hermes_agent.py` / `test_server.py` 覆盖。
 - [ ] 魔法数字要有名字：`for index in range(1, 3)`（`hermes_agent.py:762`，最多 2 轮优化）、`max_exchanges = 15`（`hermes_agent.py:487`）应提取为具名常量或配置项。
 
 **性能**
-- [ ] 不在每次请求做无谓的磁盘 I/O：`server.py:62-70` 无条件把输入写到 `debug_input.txt`，在高并发/隐私场景有性能与泄露风险——应受环境变量/开关控制，且限制写入大小。
-- [ ] 上传文件、LLM 响应有大小上限，避免内存爆掉。
+- [x] 不在每次请求做无谓的磁盘 I/O：调试输入仅在 `HERMES_DEBUG_INPUT` 明确开启时写入，且最多保留 4 KiB；`tests/python/test_server.py` 覆盖默认关闭和有界写入。
+- [ ] 上传文件已有 10 MiB 有界读取和 413 回归；LLM 响应大小上限仍待单独补齐。
 
 **可维护性**
 - [ ] 函数长度可控；`HermesAgent.run` / `AgentSandbox.simulate` 这类大函数建议拆出可单测的小函数。
 - [ ] dataclass 的可选字段用 `field(default_factory=...)` 而非可变默认值（当前已正确，保持）。
 
-**测试（当前最薄弱项，重点要求）**
-- [ ] 纯函数必须有单测：`normalize_dialogue_output`、`get_card_transition_word`、`compile_card_prompt`、`parse_file_content`、`summarize_document`。
-- [ ] 端点必须有集成测试：`/api/start-harness` 用 FastAPI `TestClient` 覆盖"无文档 / 有文档 / 非法后缀 / 超大上传"等路径。
-- [ ] 配置缺失、网络失败、LLM 返回畸形 JSON 等异常路径有测试，且断言"失败被显式暴露"而非"静默降级"。
+**测试（已建立第一阶段门禁，持续扩展）**
+- [x] 纯函数与评估路径已有单测：`normalize_dialogue_output`、`get_card_transition_word`、`compile_card_prompt`、`parse_file_content`、`Evaluator.evaluate`。
+- [x] `/api/start-harness` 已用 FastAPI `TestClient` 覆盖无文档、有文档、超大上传和 Job 失败状态。
+- [x] 配置缺失、网络失败、LLM 返回畸形 JSON 等异常路径已有测试，并断言失败显式暴露而非静默降级。
 
 ### 4.2 JS / Electron（`personal-workbench/`）
 
@@ -92,16 +92,16 @@
 
 下面这些不是"挑刺"，而是把标准落到你们自己的代码上，方便 reviewer 对照。
 
-| # | 级别 | 位置 | 问题 | 标准条款 |
-|---|------|------|------|---------|
-| C1 | 🔴 | `hermes_agent.py:112` | `data["choices"][0]["message"]["content"]` 未判空，空 `choices` 时崩溃 | §4.1 正确性 |
-| C2 | 🟡 | `hermes_agent.py:113-116` | 裸 `except Exception` 把所有失败静默转 mock，故障不可见 | §4.1 正确性/可维护性 |
-| C3 | 🟡 | `hermes_agent.py:658-670` | 评估 JSON 解析失败返回硬编码 75 分，粉饰坏输出 | §4.1 正确性 |
-| C4 | 🟡 | `server.py:62-70` | 每次请求无条件写 `debug_input.txt`，性能+隐私风险 | §4.1 性能/安全 |
-| C5 | 💭 | `hermes_agent.py:762, 487` | `range(1,3)`、`max_exchanges=15` 魔法数字 | §4.1 可维护性 |
-| C6 | 🟡 | `server.py:53` + `start_harness` | 上传文件无大小上限校验 | §4.1 安全/性能 |
+| # | 级别 | 位置 | 问题 | 当前状态 | 标准条款 |
+|---|------|------|------|---------|---------|
+| C1 | 🔴 | `hermes_agent.py` LLM client | 空响应不再索引 `choices[0]`，由 `AsyncLLMClient` 显式抛出不可用错误 | ✅ 已修复，`tests/python/test_openai_client_integration.py` 覆盖 | §4.1 正确性 |
+| C2 | 🟡 | `hermes_agent.py` LLM client | 真实调用失败不再静默切换 Mock；Mock 只由显式配置启用 | ✅ 已修复，`tests/python/test_openai_client_integration.py` 覆盖 | §4.1 正确性/可维护性 |
+| C3 | 🟡 | `hermes_agent.py` `Evaluator.evaluate` | 评估 JSON 解析失败不再返回硬编码 75 分，改为 `status=failed`、`score=null` 并向上层传播 | ✅ 已修复，`tests/python/test_hermes_agent.py` 覆盖 | §4.1 正确性 |
+| C4 | 🟡 | `server.py` `start_harness` | 调试输入仅在 `HERMES_DEBUG_INPUT` 明确开启时写入，且最多保留 4 KiB | ✅ 已修复，`tests/python/test_server.py` 覆盖 | §4.1 性能/安全 |
+| C5 | 💭 | `hermes_agent.py` | 优化轮数、对话轮数等仍有待提取的魔法数字 | 🟡 待清理 | §4.1 可维护性 |
+| C6 | 🟡 | `server.py` `start_harness` | 上传先按 10 MiB 上限有界读取，超限返回 HTTP 413 | ✅ 已修复，`tests/python/test_server.py` 覆盖 | §4.1 安全/性能 |
 
-> 这些案例会随评审推进逐步清零；清零后在 `regression-checklist.md` 附表或本文件登记"已修复"，不要留成僵尸条目。
+> 2026-07-31 已完成 C1/C2/C3/C4/C6 的代码与测试闭环；C5 保留为低优先级维护项。后续新增案例必须同步状态，避免把已修复问题继续描述成现状。
 
 ---
 

@@ -1,7 +1,7 @@
 # 代码审查流程（Code Review Process）
 
 > 配套：[CODE_REVIEW_STANDARD.md](CODE_REVIEW_STANDARD.md)（查什么）、[../.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md)（PR 模板）。
-> 最近更新：2026-07-30。
+> 最近更新：2026-07-31。
 
 本流程把"代码审查标准"变成**可执行的步骤 + 强制门禁**。它直接挂靠现有 `PROTOCOL.md` 的多 AI 协作分工，不另立一套沟通渠道。
 
@@ -99,9 +99,9 @@
 
 详见 `.github/workflows/ci.yml` 与根 `pyproject.toml`：
 
-- **Python**：`ruff`（lint）+ `pytest`（测试）。当前 Python 侧**零测试**，阶段 1 优先补 `hermes_agent.py` 纯函数单测与 `/api/start-harness` 集成测试。
+- **Python**：`ruff`（lint）+ `pytest`（测试）。阶段 1 已完成：`tests/python` 当前有 38 个测试，覆盖 `hermes_agent.py` 的纯函数/评估失败路径、LLM 客户端和 `/api/start-harness` 集成流程。
 - **前端**：复用现有 `npm run check` + `npm test`，CI 直接调用，无需新增框架。
-- **渐进策略**：上线首月 `ruff` 设为**非阻塞**（仅报告），待存量问题清理后再转阻塞，避免第一天全红劝退。
+- **当前门禁状态**：`.github/workflows/ci.yml` 已将 `ruff check .` 设为阻塞步骤；是否启用 GitHub branch protection 和必需 Approval 仍需在远端仓库确认。
 
 ---
 
@@ -118,8 +118,8 @@
 | 阶段 | 时间 | 目标 | 完成标志 |
 |------|------|------|----------|
 | **0 立规** | 本周 | 发布标准+流程+PR 模板，团队对齐严重级别 | 三份文档合入 `master`，`decisions/` 记录采纳 |
-| **1 补测试** | 2 周内 | Python 侧补最小可行测试 + 引入 `ruff`；前端 CI 跑通 | `pytest` 有 ≥1 个通过的纯函数测试；CI 在 PR 上出报告 |
-| **2 强制门禁** | 1 月内 | `master` 设 branch protection，CI 必需 + 1 批准；安全 PR 强制双人复核 | 空 PR 无法合入；安全项缺 Sign-off 被拦 |
+| **1 补测试** | 已完成（2026-07-31） | Python 侧补最小可行测试 + 引入 `ruff`；前端 CI 跑通 | `tests/python` 38 个测试；C1/C2/C3/C4/C6 有回归证据 |
+| **2 强制门禁** | 待远端确认 | `master` 设 branch protection，CI 必需 + 1 批准；安全 PR 强制双人复核 | 需要在 GitHub 仓库设置中验证，不能仅凭工作流文件推断 |
 | **3 持续回顾** | 每月 | 复盘评审数据（🔴/🟡 分布、最长评审时长）、清 §5 案例、调标准 | 月度记录进 `artifacts/reviews/`；标准修订一版 |
 
 ---
