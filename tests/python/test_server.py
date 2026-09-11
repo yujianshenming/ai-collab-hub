@@ -8,7 +8,9 @@ import time
 
 from fastapi.testclient import TestClient
 
+import server
 from server import app, parse_file_content
+from hermes_agent import ChatTurn, Evaluation, HarnessResult, HarnessRound
 
 
 # ---------- parse_file_content ----------
@@ -99,6 +101,50 @@ def test_start_harness_returns_run_id_immediately():
     assert body["status"] == "pending"
 
 
+def test_start_harness_does_not_write_debug_input_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("HERMES_DEBUG_INPUT", raising=False)
+    monkeypatch.setenv("HERMES_DEBUG_DIR", str(tmp_path))
+
+    r = client.post("/api/start-harness", data={"text": "private input"})
+    assert r.status_code == 200
+    _wait_for_run(r.json()["run_id"])
+
+    assert not (tmp_path / "debug_input.txt").exists()
+
+
+def test_start_harness_debug_input_is_opt_in_and_bounded(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_DEBUG_INPUT", "1")
+    monkeypatch.setenv("HERMES_DEBUG_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "MAX_DEBUG_INPUT_BYTES", 32)
+
+    r = client.post(
+        "/api/start-harness",
+        data={"text": "debug-prefix-" + ("x" * 80) + "-secret-tail"},
+    )
+    assert r.status_code == 200
+    _wait_for_run(r.json()["run_id"])
+
+    debug_file = tmp_path / "debug_input.txt"
+    assert debug_file.exists()
+    payload = debug_file.read_bytes()
+    assert len(payload) <= 32
+    assert payload.startswith(b"debug-prefix-")
+    assert b"-secret-tail" not in payload
+
+
+def test_start_harness_rejects_upload_over_limit(monkeypatch):
+    monkeypatch.setattr(server, "MAX_UPLOAD_BYTES", 8)
+
+    r = client.post(
+        "/api/start-harness",
+        files={"document": ("too-large.txt", b"123456789")},
+        data={"text": "fallback"},
+    )
+
+    assert r.status_code == 413
+    assert r.json()["detail"] == "uploaded file exceeds the size limit"
+
+
 def test_start_harness_threshold_clamped_in_result():
     # 越界 threshold 应在 HermesAgent.run 内被夹到 [1,100]
     r = client.post("/api/start-harness", data={"text": "x", "threshold": 999})
@@ -119,6 +165,46 @@ def test_start_harness_with_uploaded_txt_completes():
     assert job["status"] == "completed"
     # task_summary 应来自上传文档内容（经 parse_file_content）
     assert job["result"]["task_summary"]
+
+
+def test_start_harness_surfaces_failed_result_at_job_level(monkeypatch):
+    error = "模型评估 JSON 解析失败: malformed"
+
+    class FailedHarness:
+        def run(self, *_args, **_kwargs):
+            return HarnessResult(
+                task_summary="任务摘要",
+                provider="openai-compatible:test-model",
+                started_at="2026-07-31T00:00:00",
+                threshold=85,
+                status="failed",
+                rounds=[
+                    HarnessRound(
+                        round_number=1,
+                        trainer_prompt="训练提示词",
+                        student_prompt="学生提示词",
+                        transcript=[ChatTurn("Student", "student", "回答")],
+                        evaluation=Evaluation(
+                            score=None,
+                            dimensions={},
+                            diagnosis=[error],
+                            recommendations=["请检查并重试模型输出。"],
+                            status="failed",
+                            error=error,
+                        ),
+                    )
+                ],
+            )
+
+    monkeypatch.setattr(server, "HermesAgent", FailedHarness)
+
+    response = client.post("/api/start-harness", data={"text": "x"})
+    assert response.status_code == 200
+    job = _wait_for_run(response.json()["run_id"])
+
+    assert job["status"] == "failed"
+    assert job["error"] == error
+    assert job["result"]["status"] == "failed"
 
 
 def test_get_unknown_run_returns_404():

@@ -1,10 +1,145 @@
 # hermes_agent.py 纯函数单测（无需网络/依赖，对应 CODE_REVIEW_STANDARD §4.1 测试要求）
 from hermes_agent import (
+    ChatTurn,
+    Evaluation,
+    Evaluator,
+    HarnessResult,
+    HarnessRound,
+    HermesAgent,
     normalize_dialogue_output,
     get_card_transition_word,
     compile_card_prompt,
+    result_to_dict,
     summarize_document,
 )
+import hermes_agent as hermes_agent_module
+
+
+class _EvaluatorLLM:
+    provider = "openai-compatible:test-model"
+
+    def __init__(self, response: str) -> None:
+        self.response = response
+
+    def chat(self, messages: list[dict[str, str]]) -> str:
+        return self.response
+
+
+def _evaluate(response: str) -> Evaluation:
+    evaluator = Evaluator(_EvaluatorLLM(response))
+    return evaluator.evaluate([ChatTurn("Student", "student", "回答")], "训练提示词")
+
+
+def test_evaluator_parses_valid_model_output():
+    evaluation = _evaluate(
+        '{"score": 92, "dimensions": {"objective_alignment": 90}, '
+        '"diagnosis": ["目标清晰"], "recommendations": ["保持当前结构"]}'
+    )
+
+    assert evaluation.status == "completed"
+    assert evaluation.error is None
+    assert evaluation.score == 92
+    assert evaluation.dimensions == {"objective_alignment": 90}
+
+
+def test_evaluator_reports_malformed_model_output_without_fake_score():
+    evaluation = _evaluate("not valid json")
+
+    assert evaluation.status == "failed"
+    assert evaluation.score is None
+    assert evaluation.dimensions == {}
+    assert evaluation.error and "JSON" in evaluation.error
+
+
+def test_evaluator_reports_missing_model_fields_without_fake_score():
+    evaluation = _evaluate('{"score": 92, "diagnosis": [], "recommendations": []}')
+
+    assert evaluation.status == "failed"
+    assert evaluation.score is None
+    assert evaluation.error and "dimensions" in evaluation.error
+
+
+def test_result_to_dict_records_evaluation_failure():
+    error = "模型评估 JSON 解析失败: malformed"
+    evaluation = Evaluation(
+        score=None,
+        dimensions={},
+        diagnosis=[error],
+        recommendations=["请检查并重试模型输出。"],
+        status="failed",
+        error=error,
+    )
+    result = HarnessResult(
+        task_summary="任务摘要",
+        provider="openai-compatible:test-model",
+        started_at="2026-07-31T00:00:00",
+        threshold=85,
+        status="failed",
+        rounds=[
+            HarnessRound(
+                round_number=1,
+                trainer_prompt="训练提示词",
+                student_prompt="学生提示词",
+                transcript=[ChatTurn("Student", "student", "回答")],
+                evaluation=evaluation,
+            )
+        ],
+    )
+
+    payload = result_to_dict(result)
+
+    assert payload["status"] == "failed"
+    assert payload["rounds"][0]["evaluation"] == {
+        "score": None,
+        "dimensions": {},
+        "diagnosis": [error],
+        "recommendations": ["请检查并重试模型输出。"],
+        "status": "failed",
+        "error": error,
+    }
+
+
+def test_harness_run_records_evaluation_failure_and_stops(monkeypatch):
+    class _Analyzer:
+        def __init__(self, llm) -> None:
+            pass
+
+        def analyze_task(self, task_document: str, transition_word: str) -> dict:
+            return {
+                "cards": [],
+                "evaluation_criteria": [],
+                "student_persona": "学生提示词",
+                "transition_word": transition_word,
+            }
+
+    class _Generator:
+        def create_trainer_prompt(self, task_document, **kwargs) -> str:
+            return "训练提示词"
+
+    class _Sandbox:
+        def simulate(self, trainer_prompt, student_prompt, round_number, **kwargs) -> list[ChatTurn]:
+            return [ChatTurn("Student", "student", "回答")]
+
+    class _LLM:
+        provider = "openai-compatible:test-model"
+
+    class _FailedEvaluator:
+        def evaluate(self, transcript, trainer_prompt) -> Evaluation:
+            return _evaluate("not valid json")
+
+    agent = HermesAgent.__new__(HermesAgent)
+    agent.llm = _LLM()
+    agent.generator = _Generator()
+    agent.sandbox = _Sandbox()
+    agent.evaluator = _FailedEvaluator()
+    monkeypatch.setattr(hermes_agent_module, "TaskAnalyzer", _Analyzer)
+
+    result = agent.run("任务文档")
+
+    assert result.status == "failed"
+    assert len(result.rounds) == 1
+    assert result.rounds[0].evaluation.status == "failed"
+    assert result.rounds[0].evaluation.score is None
 
 
 # ---------- normalize_dialogue_output ----------

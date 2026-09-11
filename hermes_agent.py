@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import random
 import re
 import textwrap
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from hermes.core.config import LLMSettings, Settings
+from hermes.llm.client import AsyncLLMClient, LLMUnavailable
 
 
 ROOT = Path(__file__).parent
@@ -27,10 +29,12 @@ class ChatTurn:
 
 @dataclass
 class Evaluation:
-    score: int
+    score: int | None
     dimensions: dict[str, int]
     diagnosis: list[str]
     recommendations: list[str]
+    status: str = "completed"
+    error: str | None = None
 
 
 @dataclass
@@ -65,15 +69,38 @@ class HarnessResult:
 
 
 class OpenAICompatibleClient:
+    """Synchronous facade over the resilient async LLM client.
+
+    The upper layers of the harness (``TaskAnalyzer``, ``PromptGenerator``,
+    ``AgentSandbox``, ``Evaluator``, ``Optimizer``) call ``chat()``
+    synchronously and expect a ``str`` back. This class keeps that contract
+    but delegates real work to :class:`hermes.llm.client.AsyncLLMClient`,
+    which adds retries, a circuit breaker, and a response cache over a
+    non-blocking ``httpx`` transport.
+
+    Mock mode is *explicit* only - enabled via ``HERMES_MOCK_MODE`` /
+    ``HERMES_FORCE_MOCK`` env vars or when no ``config.json`` is present.
+    When an explicit real provider fails after resilience is exhausted, this
+    raises :class:`LLMUnavailable` instead of silently downgrading to mock
+    (the old "sticky mock" poison switch is gone).
+
+    Because ``chat()`` drives its own event loop via ``asyncio.run``, it must
+    be invoked from a worker thread (see ``server.py``) rather than from the
+    FastAPI event loop, so it never blocks request handling.
+    """
+
     def __init__(self, config_path: Path = CONFIG_PATH) -> None:
         self.config = self._load_config(config_path)
-        self.force_mock = os.getenv("HERMES_FORCE_MOCK", "").lower() in {"1", "true", "yes"}
+        env_mock = os.getenv("HERMES_MOCK_MODE", "").lower() in {"1", "true", "yes"}
+        legacy_mock = os.getenv("HERMES_FORCE_MOCK", "").lower() in {"1", "true", "yes"}
+        # Explicit mock when forced, or when no real config is available.
+        self.mock_mode: bool = env_mock or legacy_mock or not self.config
 
     @property
     def provider(self) -> str:
-        if self.config and not self.force_mock:
-            return f"openai-compatible:{self.config.get('model', 'unknown')}"
-        return "mock"
+        if self.mock_mode:
+            return "mock"
+        return f"openai-compatible:{self.config.get('model', 'unknown')}"
 
     def _load_config(self, config_path: Path) -> dict[str, str]:
         if not config_path.exists():
@@ -87,33 +114,36 @@ class OpenAICompatibleClient:
         return data
 
     def chat(self, messages: list[dict[str, str]], temperature: float = 0.35) -> str:
-        if not self.config or self.force_mock:
+        if self.mock_mode:
             return self._mock_response(messages)
-
-        url = self.config["base_url"].rstrip("/") + "/chat/completions"
-        payload = {
-            "model": self.config["model"],
-            "messages": messages,
-            "temperature": temperature,
-        }
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.config['api_key']}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                data = json.loads(response.read().decode("utf-8"))
-            return data["choices"][0]["message"]["content"]
-        except Exception as exc:
-            print(f"[API Warning] Call failed: {exc}. Switching to mock fallback.")
-            self.force_mock = True
-            return self._mock_response(messages)
+            return asyncio.run(self._achat(messages, temperature))
+        except LLMUnavailable:
+            # Real failure - surface explicitly; never silently fall back.
+            raise
+
+    async def _achat(self, messages: list[dict[str, str]], temperature: float) -> str:
+        llm = self.config
+        settings = Settings(
+            llm=LLMSettings(
+                api_key=llm.get("api_key", ""),
+                base_url=llm.get("base_url", ""),
+                model=llm.get("model", ""),
+                mock_mode=False,
+                timeout_seconds=float(os.getenv("HERMES_LLM_TIMEOUT", "60")),
+                max_retries=int(os.getenv("HERMES_LLM_MAX_RETRIES", "3")),
+                retry_base_delay=float(os.getenv("HERMES_LLM_RETRY_BASE", "1")),
+                retry_max_delay=float(os.getenv("HERMES_LLM_RETRY_MAX", "8")),
+                circuit_fail_max=int(os.getenv("HERMES_LLM_CIRCUIT_FAIL_MAX", "5")),
+                circuit_reset_timeout=float(os.getenv("HERMES_LLM_CIRCUIT_RESET", "60")),
+                cache_ttl_seconds=int(os.getenv("HERMES_LLM_CACHE_TTL", "3600")),
+            )
+        )
+        client = AsyncLLMClient(settings)
+        try:
+            return await client.chat(messages, temperature)
+        finally:
+            await client.aclose()
 
     def _mock_response(self, messages: list[dict[str, str]]) -> str:
         last = messages[-1]["content"] if messages else ""
@@ -242,7 +272,6 @@ class TaskAnalyzer:
             return data
         except Exception as exc:
             print(f"[API Warning] Dynamic task analysis failed: {exc}. Using default fallback.")
-            self.llm.force_mock = True
             return self.analyze_task(None, transition_word=transition_word)
 
 
@@ -656,17 +685,14 @@ class Evaluator:
                 recommendations=data["recommendations"]
             )
         except Exception as exc:
+            error = f"模型评估 JSON 解析失败: {exc}"
             return Evaluation(
-                score=75,
-                dimensions={
-                    "objective_alignment": 75,
-                    "student_simulation_quality": 75,
-                    "adaptive_redirect": 75,
-                    "assessment_rigor": 75,
-                    "prompt_operability": 75
-                },
-                diagnosis=[f"大模型评估 JSON 解析失败: {exc}"],
-                recommendations=["请检查并重试以获取模型输出。"]
+                score=None,
+                dimensions={},
+                diagnosis=[error],
+                recommendations=["请检查并重试模型输出。"],
+                status="failed",
+                error=error,
             )
 
 
@@ -770,7 +796,10 @@ class HermesAgent:
             )
             evaluation = self.evaluator.evaluate(transcript, trainer_prompt)
             result.rounds.append(HarnessRound(index, trainer_prompt, student_prompt, transcript, evaluation, index > 1))
-            if evaluation.score >= threshold:
+            if evaluation.status == "failed":
+                result.status = "failed"
+                break
+            if evaluation.score is not None and evaluation.score >= threshold:
                 break
             trainer_prompt = self.optimizer.refine(trainer_prompt, evaluation)
 
@@ -819,6 +848,8 @@ def result_to_dict(result: HarnessResult) -> dict[str, Any]:
                     "dimensions": item.evaluation.dimensions,
                     "diagnosis": item.evaluation.diagnosis,
                     "recommendations": item.evaluation.recommendations,
+                    "status": item.evaluation.status,
+                    "error": item.evaluation.error,
                 },
             }
             for item in result.rounds
