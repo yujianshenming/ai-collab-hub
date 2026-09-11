@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>作业注入器</title>
+<style>
+  :root { --primary: #1546f2; --bg: #f5f7fa; --card: #fff; --border: #e5e6eb; --text: #1d2129; --muted: #86909c; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 22px; margin-bottom: 4px; display: flex; align-items: center; gap: 10px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin-bottom: 14px; color: var(--text); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .field { flex: 1; min-width: 240px; margin-bottom: 12px; }
+  .field label { display: block; font-size: 13px; margin-bottom: 6px; color: #4e5969; }
+  .field .req { color: #f53f3f; }
+  input[type=text], input[type=number], select, textarea {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+    font-size: 13px; background: #fff; outline: none; transition: border .2s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+  textarea { resize: vertical; font-family: Consolas, monospace; font-size: 12px; }
+  input[type=file] { font-size: 13px; padding: 6px 0; }
+  select:disabled, input:disabled { background: #f2f3f5; color: var(--muted); cursor: not-allowed; }
+  .dropzone {
+    position: relative;
+    border: 1.5px dashed var(--border);
+    border-radius: 10px;
+    padding: 28px 16px;
+    text-align: center;
+    background: #fafbfc;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .dropzone.dragover { border-color: var(--primary); background: #eef3ff; }
+  .dropzone-input {
+    position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer;
+  }
+  .dropzone-hint { color: var(--muted); font-size: 13px; line-height: 1.7; pointer-events: none; }
+  .file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 12px; }
+  .file-list-summary { color: #00b42a; }
+  .file-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid #e5e6eb; border-radius: 6px; background: #fff; }
+  .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4e5969; }
+  .file-remove, .file-clear { flex: none; border: 1px solid #f53f3f; border-radius: 5px; padding: 3px 8px; background: #fff; color: #d03050; cursor: pointer; font-size: 12px; }
+  .file-clear { align-self: flex-start; border-color: #86909c; color: #4e5969; }
+  .file-remove:hover, .file-clear:hover { background: #fff1f0; }
+  .file-remove:disabled, .file-clear:disabled { opacity: .55; cursor: not-allowed; }
+  .btn { background: var(--primary); color: #fff; border: none; border-radius: 6px; padding: 10px 28px; font-size: 15px; cursor: pointer; }
+  .btn:hover { opacity: .9; }
+  .btn:disabled { background: #94bfff; cursor: not-allowed; }
+  .btn.secondary { background: #fff; color: var(--primary); border: 1px solid var(--primary); }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #4e5969; }
+  .check input { width: auto; }
+  #log { background: #0f1420; color: #d8e1f0; border-radius: 8px; padding: 14px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.7; max-height: 420px; overflow-y: auto; white-space: pre-wrap; display: none; }
+  .result-box { display: none; }
+  .result-box h3 { font-size: 14px; margin: 12px 0 8px; }
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; }
+  .kv b { color: #4e5969; font-weight: 500; }
+  .item-preview { border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 8px; font-size: 12px; background: #fafbfc; }
+  .item-preview .name { font-weight: 600; margin-bottom: 4px; }
+  .item-preview .desc { color: #4e5969; white-space: pre-wrap; }
+  .badge { display: inline-block; background: #e8f3ff; color: var(--primary); border-radius: 4px; padding: 1px 8px; font-size: 12px; margin-left: 6px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #94bfff; border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .err { color: #f53f3f; }
+  .ok { color: #00b42a; }
+  .hint { color: #4e5969; font-size: 12px; margin: 6px 0; }
+  .warn { color: #d46b08; background: #fff7e6; border: 1px solid #ffd591; border-radius: 6px; padding: 6px 8px; font-size: 12px; margin: 6px 0; }
+  .policy { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .policy.active { border-color: var(--primary); background: #f7f9ff; }
+  .policy .radio { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .policy .radio input { width: auto; }
+  .policy .hint { font-size: 12px; color: var(--muted); margin: 0 0 8px 24px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📝 作业注入器</h1>
+  <div class="sub">上传作业/试卷/批阅标准文档 → 选择“完整”“仅题目”或“按文档直接注入” → 自动注入平台（草稿，不发布）</div>
+
+  <div class="card">
+    <h2>① 输入</h2>
+    <div class="field">
+      <label><span class="req">*</span> 源文件（可多选：题目 + 答案，txt / md / docx / pdf）</label>
+      <div class="dropzone" id="dropzone">
+        <input type="file" id="file" class="dropzone-input" multiple accept=".txt,.md,.markdown,.docx,.pdf,.csv,.html" onchange="showFileList()">
+        <div class="dropzone-hint">把文件拖到这里，或点击选择<br>可一次拖入多个文件。建议先选题干，再选答案。</div>
+      </div>
+      <div id="fileList" class="file-list" aria-live="polite">可同时选择多个文件。建议先选题干，再选答案。</div>
+    </div>
+    <div class="field">
+      <label><span class="req">*</span> 目标网页 URL</label>
+      <input type="text" id="url" oninput="checkUrl()" placeholder="https://hike-teaching-center.polymas.com/agent-course-full/.../resource/paper/create?agentId=...&agentCode=exam_paper...">
+      <div id="urlHint" style="font-size:12px;margin-top:4px;color:#86909c;"></div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label><span class="req">*</span> Cookie（必填，每次使用需粘贴最新，会刷新）</label>
+        <textarea id="cookie" rows="3" placeholder="Hm_lvt_...; ai-poly=...; ...（不能为空）"></textarea>
+      </div>
+      <div class="field">
+        <label>JWT（可留空）</label>
+        <textarea id="jwt" rows="3" placeholder="eyJ0eXAiOiJKV1Qi..."></textarea>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>② 生成与注入</h2>
+    <div class="row">
+      <div class="field">
+        <label><span id="modelRequired" class="req">*</span> 大模型（完整模式需要）</label>
+        <select id="model"></select>
+      </div>
+      <div class="field">
+        <label>类型</label>
+        <select id="type" onchange="toggleScoreMode(); toggleContentMode()">
+          <option value="auto">auto（自动识别）</option>
+          <option value="paper">paper 题卷 → 逐项评分</option>
+          <option value="thesis">thesis 论文/报告 → 维度/梯度评分</option>
+        </select>
+      </div>
+      <div class="field" id="scoreModeField" style="display:none;">
+        <label>评分方式（论文/报告类型）</label>
+        <select id="scoreMode">
+          <option value="dimension">维度评分（各维度之和）</option>
+          <option value="gradient">梯度评分（总分分档）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>模式</label>
+        <select id="mode">
+          <option value="api">api（直接调接口，推荐）</option>
+          <option value="browser">browser（浏览器填写）</option>
+          <option value="llm-only">llm-only（只生成不提交）</option>
+        </select>
+      </div>
+      <div class="field" id="genModeField">
+        <label>注入方式</label>
+        <select id="genMode">
+          <option value="llm">大模型生成（自动理解文档）</option>
+          <option value="direct">直接解析（论文/报告旧模式）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>注入内容</label>
+        <select id="contentMode" onchange="toggleContentMode()">
+          <option value="full">题目 + 评分标准（默认）</option>
+          <option value="questions-only">仅注入题目（不生成评分标准）</option>
+          <option value="document-rubric">按文档直接注入（题目 + 原文评分细则）</option>
+        </select>
+        <div class="hint" id="contentModeHint">完整模式会调用大模型生成结构化评分标准；题卷可切换为仅题目或按文档直接注入。</div>
+      </div>
+      <div class="field">
+        <label>评分项名称</label>
+        <select id="namePolicy">
+          <option value="ordinal">第N题（推荐，按源题号）</option>
+          <option value="type">按题型命名（选择题1 / 简答题1 / 计算题1）</option>
+        </select>
+        <div class="hint">题号匹配仍按源题号进行；这里只改变平台展示名称。</div>
+      </div>
+    </div>
+    <div style="margin-bottom: 14px;">
+      <label style="display:block;font-size:13px;margin-bottom:8px;color:#4e5969;">分值策略</label>
+      <div class="policy active" id="sourcePolicy">
+        <label class="radio">
+          <input type="radio" name="scorePolicy" value="source" checked onchange="toggleScorePolicy()">
+          源文档优先（默认）
+        </label>
+        <div class="hint">保留文档中明确写出的整题分值；未标分题使用下方默认值，并在日志中标明。总分为各题分值之和，不强制归一为 100。</div>
+        <div class="field" id="sourceDefaultScoreField" style="margin-bottom:0;min-width:160px;max-width:220px;">
+          <label>未标分题默认分值</label>
+          <input type="number" id="sourceDefaultScore" value="10" min="1" max="100">
+        </div>
+      </div>
+      <div class="policy" id="totalPolicy" style="margin-top:10px;">
+        <label class="radio">
+          <input type="radio" name="scorePolicy" value="total" onchange="toggleScorePolicy()">
+          总分重分配
+        </label>
+        <div class="hint">明确覆盖文档分值，由大模型按难度分配，所有题目合计等于总分</div>
+        <div class="field" id="totalScoreField" style="margin-bottom:0;min-width:160px;max-width:220px;">
+          <label>总分</label>
+          <input type="number" id="totalScore" value="100" min="1" max="1000">
+        </div>
+      </div>
+      <div class="policy" id="manualPolicy" style="margin-top:10px;">
+        <label class="radio">
+          <input type="radio" name="scorePolicy" value="manual" onchange="toggleScorePolicy()">
+          手动分值
+        </label>
+        <div class="hint">统一默认分值，或按题号填写自定义分值表</div>
+        <div class="row" id="manualScoreBlock" style="display:none;">
+          <div class="field">
+            <label>默认分值（未标分项）</label>
+            <input type="number" id="score" value="10" min="1" max="100">
+          </div>
+          <div class="field">
+            <label>自定义分值表（可选，格式：1：10，2：5）</label>
+            <input type="text" id="scores" placeholder="1：10,2：5（支持中英文标点）">
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="field">
+      <label id="nameLabel">批阅名称（可选）</label>
+      <input type="text" id="name" placeholder="如：大学物理第二章课后习题">
+      <div class="hint" id="nameHint">完整模式留空时优先使用模型建议；其他模式使用原始文件名。</div>
+    </div>
+    <div class="check" style="margin: 4px 0 8px;">
+      <input type="checkbox" id="aiGenerate" checked>
+      <label for="aiGenerate" id="aiGenerateLabel">浏览器模式下：填完批阅名称后自动点击平台「AI生成」按钮生成批阅描述</label>
+    </div>
+    <div class="check" style="margin: 0 0 16px;">
+      <input type="checkbox" id="aiDesc" checked>
+      <label for="aiDesc" id="aiDescLabel">API 模式下：创建后自动调用平台 AI 生成批阅描述（等效「AI生成」按钮，默认开启）</label>
+    </div>
+    <button class="btn" id="runBtn" onclick="run()">🚀 开始注入</button>
+    <button class="btn secondary" style="margin-left:10px;" onclick="loadModels()">刷新模型列表</button>
+  </div>
+
+  <div class="card">
+    <h2>③ 执行日志</h2>
+    <div id="log"></div>
+    <div style="color:var(--muted);font-size:12px;padding:6px 0;">（日志实时追加）</div>
+  </div>
+
+  <div class="card result-box" id="resultBox">
+    <h2>④ 结果</h2>
+    <div id="result"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const accessToken = new URLSearchParams(window.location.search).get('token') || '';
+function apiHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  if (accessToken) headers['X-Workbench-Token'] = accessToken;
+  return headers;
+}
+
+function checkUrl() {
+  const el = $('urlHint');
+  const url = $('url').value.trim();
+  if (!url) { el.textContent = ''; el.style.color = '#86909c'; return; }
+  let u;
+  try { u = new URL(url); } catch (e) {
+    el.textContent = '⚠ URL 格式不正确'; el.style.color = '#f53f3f'; return;
+  }
+  const segs = u.pathname.split('/').filter(Boolean);
+  const acIdx = segs.indexOf('agent-course-full');
+  const after = acIdx >= 0 ? segs.slice(acIdx + 1) : segs;
+  const courseId = after[0] || '';
+  const rest = after.slice(1);
+  const resIdx = rest.indexOf('resource');
+  const pathType = resIdx >= 0 ? (rest[resIdx + 1] || '') : (rest[0] || '');
+  const sp = u.searchParams;
+  const agentId = sp.get('agentId') || '';
+  const agentCode = sp.get('agentCode') || '';
+  const trainTaskId = sp.get('trainTaskId') || '';
+  const libraryId = sp.get('libraryId') || '';
+  const businessId = sp.get('businessId') || '';
+  const instanceNid = sp.get('instanceNid') || '';
+  const isEditMode = !!instanceNid;
+
+  let typeLabel = '';
+  let supported = true;
+  if (pathType.includes('paper') || agentCode === 'exam_paper') typeLabel = '题卷 → 逐项评分';
+  else if (pathType.includes('thesis') || agentCode === 'thesis_writing' || agentCode === 'experiment_report') typeLabel = '论文/报告 → 维度/梯度评分';
+  else if (pathType.includes('essay') || agentCode === 'essay_writing') typeLabel = '语言写作';
+  else if (pathType.includes('ability')) { typeLabel = '能力训练'; supported = false; }
+  else if (pathType.includes('classroom')) { typeLabel = '课堂智能体'; supported = false; }
+  else if (pathType.includes('skill')) { typeLabel = '批阅技能'; supported = false; }
+  else typeLabel = '（未知类型）';
+
+  const missing = [];
+  if (isEditMode) {
+    // 编辑模式：更新已有草稿，需要 courseId/agentId/instanceNid
+    if (!courseId) missing.push('courseId');
+    if (!agentId) missing.push('agentId');
+  } else {
+    if (!courseId) missing.push('courseId（URL路径）');
+    if (!libraryId) missing.push('libraryId');
+    if (!businessId) missing.push('businessId');
+    if (supported && !agentId) missing.push('agentId');
+  }
+  if (!supported && pathType.includes('ability') && !trainTaskId) missing.push('trainTaskId');
+
+  const parts = [`类型：${typeLabel}`];
+  if (agentCode) parts.push(`agentCode=${agentCode}`);
+  if (isEditMode) parts.push(`模式：编辑已有草稿(更新)`);
+  if (!supported) {
+    parts.push(`<b style="color:#f53f3f;">⚠ 该类型暂不支持自动注入（目前支持 题卷 / 论文报告）</b>`);
+    el.style.color = '#f53f3f';
+  } else if (missing.length) {
+    parts.push(`<b style="color:#f53f3f;">缺少：${missing.join('、')}</b>`);
+    el.style.color = '#f53f3f';
+  } else {
+    el.style.color = '#00b42a';
+  }
+  el.innerHTML = (supported ? '✅ ' : '⚠ ') + parts.join(' | ');
+}
+
+function toggleScoreMode() {
+  const t = $('type').value;
+  $('scoreModeField').style.display = (t === 'thesis') ? '' : 'none';
+}
+
+function toggleContentMode() {
+  const select = $('contentMode');
+  const hint = $('contentModeHint');
+  const nameHint = $('nameHint');
+  const aiGenerateLabel = $('aiGenerateLabel');
+  const aiDescLabel = $('aiDescLabel');
+  if (!select) return;
+  const thesis = $('type').value === 'thesis';
+  if (thesis) {
+    select.value = 'full';
+    select.disabled = true;
+    hint.textContent = '仅题目模式只适用于题卷；论文/报告固定使用评分维度或梯度。';
+    hint.style.color = '#86909c';
+    $('genModeField').style.display = '';
+    $('genMode').disabled = false;
+    $('model').disabled = false;
+    $('modelRequired').style.display = '';
+    $('aiGenerate').disabled = false;
+    $('aiDesc').disabled = false;
+    if (nameHint) nameHint.textContent = '论文/报告完整模式留空时优先使用模型建议，失败时回退原始文件名。';
+    if (aiGenerateLabel) aiGenerateLabel.textContent = '浏览器模式下：填完批阅名称后自动点击平台「AI生成」按钮生成批阅描述';
+    if (aiDescLabel) aiDescLabel.textContent = 'API 模式下：创建后自动调用平台 AI 生成批阅描述（等效「AI生成」按钮，默认开启）';
+    document.querySelectorAll('input[name="scorePolicy"]').forEach(input => { input.disabled = false; });
+  } else {
+    select.disabled = false;
+    const onlyQuestions = select.value === 'questions-only';
+    const documentRubric = select.value === 'document-rubric';
+    const noModel = onlyQuestions || documentRubric;
+    hint.textContent = onlyQuestions
+      ? '已跳过大模型评分标准生成，只注入题号、分值、题干和图片；可随时切回完整模式。'
+      : (documentRubric
+        ? '直接读取文档中的题目、参考答案、得分点、扣分点和批阅说明，不调用任何大模型；字段或分值不完整时不会写入平台。'
+        : '完整模式会生成题目和结构化评分标准；可切换为其他模式以快速建卷。');
+    hint.style.color = noModel ? '#00b42a' : '#86909c';
+    if (nameHint) nameHint.textContent = onlyQuestions
+      ? '留空时使用原始文件名；批阅描述使用本地默认说明。'
+      : (documentRubric
+        ? '留空时使用原始文件名；批阅描述从文档标题、题量和总分自动生成。'
+        : '留空时优先使用模型建议，失败时回退原始文件名。');
+    // 题卷由“注入内容”统一决定生成路径；论文/报告仍保留旧的注入方式选项。
+    $('genModeField').style.display = 'none';
+    $('genMode').disabled = true;
+    $('model').disabled = noModel;
+    $('modelRequired').style.display = noModel ? 'none' : '';
+    $('aiGenerate').disabled = noModel;
+    $('aiDesc').disabled = noModel;
+    if (aiGenerateLabel) aiGenerateLabel.textContent = noModel
+      ? '当前模式使用本地默认批阅描述，不点击平台「AI生成」'
+      : '浏览器模式下：填完批阅名称后自动点击平台「AI生成」按钮生成批阅描述';
+    if (aiDescLabel) aiDescLabel.textContent = noModel
+      ? '当前模式使用本地默认批阅描述，不调用平台 AI'
+      : 'API 模式下：创建后自动调用平台 AI 生成批阅描述（等效「AI生成」按钮，默认开启）';
+    document.querySelectorAll('input[name="scorePolicy"]').forEach(input => { input.disabled = documentRubric; });
+    if (documentRubric) {
+      const source = document.querySelector('input[name="scorePolicy"][value="source"]');
+      if (source) source.checked = true;
+    }
+  }
+  toggleScorePolicy();
+}
+
+function toggleScorePolicy() {
+  const policy = (document.querySelector('input[name="scorePolicy"]:checked') || {}).value || 'source';
+  const isTotal = policy === 'total';
+  const isSource = policy === 'source';
+  $('totalScoreField').style.display = isTotal ? '' : 'none';
+  $('sourceDefaultScoreField').style.display = isSource ? '' : 'none';
+  $('manualScoreBlock').style.display = isTotal || isSource ? 'none' : '';
+  $('sourcePolicy').classList.toggle('active', isSource);
+  $('totalPolicy').classList.toggle('active', isTotal);
+  $('manualPolicy').classList.toggle('active', !isTotal && !isSource);
+}
+
+async function loadModels() {
+  try {
+    const r = await fetch('/api/models', { headers: apiHeaders() });
+    const j = await r.json();
+    $('model').innerHTML = j.models.map(m =>
+      `<option value="${m}" ${m === j.defaultModel ? 'selected' : ''}>${m}${m === j.defaultModel ? '（默认）' : ''}</option>`
+    ).join('');
+  } catch (e) {
+    $('model').innerHTML = '<option>加载失败</option>';
+  }
+}
+
+const logBox = $('log');
+function appendLog(line) {
+  logBox.style.display = 'block';
+  logBox.textContent += line + '\n';
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+function showFileList() {
+  const files = [...$('file').files];
+  const el = $('fileList');
+  const hint = document.querySelector('.dropzone-hint');
+  el.replaceChildren();
+  if (!files.length) {
+    const empty = document.createElement('span');
+    empty.textContent = '可同时选择多个文件。建议先选题干，再选答案。';
+    empty.style.color = '#86909c';
+    el.appendChild(empty);
+    if (hint) {
+      hint.replaceChildren();
+      hint.append('把文件拖到这里，或点击选择', document.createElement('br'), '可一次拖入多个文件。建议先选题干，再选答案。');
+    }
+    return;
+  }
+  const summary = document.createElement('div');
+  summary.className = 'file-list-summary';
+  summary.textContent = `已选 ${files.length} 个文件${files.length > 1 ? '（将按题号合并题目与答案）' : ''}`;
+  el.appendChild(summary);
+  files.forEach((file, index) => {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    name.textContent = `📄 ${file.name}`;
+    name.title = file.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'file-remove';
+    remove.textContent = '移除';
+    remove.title = `从本次待上传列表移除 ${file.name}`;
+    remove.setAttribute('aria-label', `移除 ${file.name}`);
+    remove.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      removeSelectedFile(index);
+    });
+    row.append(name, remove);
+    el.appendChild(row);
+  });
+  if (files.length > 1) {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'file-clear';
+    clear.textContent = '清空已选文件';
+    clear.title = '只清空当前待上传列表，不删除电脑中的源文件';
+    clear.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      clearSelectedFiles();
+    });
+    el.appendChild(clear);
+  }
+  if (hint) {
+    hint.replaceChildren();
+    files.forEach((file, index) => {
+      if (index) hint.appendChild(document.createElement('br'));
+      hint.append(`📄 ${file.name}`);
+    });
+  }
+}
+
+function removeSelectedFile(index) {
+  const input = $('file');
+  const files = [...input.files];
+  if (index < 0 || index >= files.length) return;
+  const dt = new DataTransfer();
+  files.forEach((file, fileIndex) => {
+    if (fileIndex !== index) dt.items.add(file);
+  });
+  input.files = dt.files;
+  showFileList();
+}
+
+function clearSelectedFiles() {
+  const input = $('file');
+  input.value = '';
+  showFileList();
+}
+
+function setFileListDisabled(disabled) {
+  document.querySelectorAll('#fileList button').forEach(button => {
+    button.disabled = !!disabled;
+  });
+}
+
+function isAllowedUpload(file) {
+  return /\.(txt|md|markdown|docx|pdf|csv|html|htm)$/i.test(file.name || '');
+}
+
+function mergeFilesIntoInput(incoming) {
+  const input = $('file');
+  const dt = new DataTransfer();
+  const seen = new Set();
+  [...input.files, ...incoming].forEach(f => {
+    if (!f || seen.has(f.name)) return;
+    if (!isAllowedUpload(f)) return;
+    seen.add(f.name);
+    dt.items.add(f);
+  });
+  input.files = dt.files;
+  showFileList();
+}
+
+function bindDropzone() {
+  const zone = $('dropzone');
+  if (!zone) return;
+  const onOver = e => { e.preventDefault(); e.stopPropagation(); zone.classList.add('dragover'); };
+  zone.addEventListener('dragenter', onOver);
+  zone.addEventListener('dragover', onOver);
+  zone.addEventListener('dragleave', e => {
+    if (!zone.contains(e.relatedTarget)) zone.classList.remove('dragover');
+  });
+  zone.addEventListener('drop', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    zone.classList.remove('dragover');
+    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    const ok = files.filter(isAllowedUpload);
+    if (!ok.length) { alert('仅支持 txt / md / docx / pdf'); return; }
+    mergeFilesIntoInput(ok);
+  });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => e.preventDefault());
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function run() {
+  const fileInput = $('file');
+  if (!fileInput.files.length) { alert('请选择源文件'); return; }
+  if (!$('url').value.trim()) { alert('请填写目标网页 URL'); return; }
+  const contentMode = $('contentMode').value;
+  const questionsOnly = contentMode === 'questions-only';
+  const documentRubric = contentMode === 'document-rubric';
+  const noModel = questionsOnly || documentRubric;
+  if (!noModel && !$('model').value) { alert('请选择大模型'); return; }
+  if (!$('cookie').value.trim()) { alert('Cookie 不能为空（每次使用需粘贴最新的 Cookie）'); return; }
+  const scorePolicy = documentRubric
+    ? 'source'
+    : ((document.querySelector('input[name="scorePolicy"]:checked') || {}).value || 'source');
+  const totalScoreVal = Number($('totalScore').value) || 100;
+  const sourceDefaultScoreVal = Number($('sourceDefaultScore').value) || 10;
+  if (scorePolicy === 'total' && totalScoreVal < 1) { alert('总分必须大于 0'); return; }
+
+  const filesPayload = [];
+  for (const f of fileInput.files) {
+    filesPayload.push({ fileName: f.name, fileData: await readFileAsBase64(f) });
+  }
+
+  $('runBtn').disabled = true;
+  $('file').disabled = true;
+  setFileListDisabled(true);
+  $('runBtn').innerHTML = questionsOnly
+    ? '<span class="spinner"></span>正在注入题目...'
+    : (documentRubric
+      ? '<span class="spinner"></span>正在解析并注入文档评分细则...'
+      : '<span class="spinner"></span>注入中（大模型生成可能需要几分钟）...');
+  logBox.style.display = 'block';
+  logBox.textContent = '';
+  appendLog(`▶ 正在上传 ${filesPayload.length} 个文件并提交任务...`);
+
+  const body = {
+    fileName: filesPayload[0].fileName,
+    fileData: filesPayload[0].fileData,
+    files: filesPayload,
+    url: $('url').value.trim(),
+    cookie: $('cookie').value.trim(),
+    jwt: $('jwt').value.trim(),
+    model: $('model').value,
+    type: $('type').value,
+    scoreMode: $('type').value === 'thesis' ? $('scoreMode').value : undefined,
+    mode: $('mode').value,
+    contentMode,
+    direct: $('type').value === 'thesis' && $('genMode').value === 'direct',
+    scorePolicy,
+    namePolicy: $('namePolicy').value,
+    totalScore: scorePolicy === 'total' ? totalScoreVal : undefined,
+    score: scorePolicy === 'source' ? sourceDefaultScoreVal : (scorePolicy === 'manual' ? $('score').value : undefined),
+    scores: scorePolicy === 'manual' ? $('scores').value.trim() : undefined,
+    name: $('name').value.trim(),
+    aiGenerate: $('aiGenerate').checked,
+    aiDesc: $('aiDesc').checked
+  };
+
+  try {
+    const resp = await fetch('/api/inject', {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json', 'Accept': 'application/x-ndjson, application/json' }),
+      body: JSON.stringify(body)
+    });
+    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok && ctype.includes('application/json')) {
+      const j = await resp.json().catch(() => ({}));
+      throw new Error(j.error || ('HTTP ' + resp.status));
+    }
+    if (!resp.body) throw new Error('服务器未返回数据流');
+
+    // NDJSON 流式读取：每来一行立刻写进日志
+    if (ctype.includes('ndjson') || ctype.includes('stream') || ctype.includes('octet-stream')) {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let result = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let ev;
+          try { ev = JSON.parse(line); } catch (e) { appendLog(line); continue; }
+          if (ev.type === 'log') appendLog(ev.line);
+          else if (ev.type === 'result') result = ev.data;
+          else if (ev.type === 'error') throw new Error(ev.error || '注入失败');
+        }
+      }
+      if (buf.trim()) {
+        try {
+          const ev = JSON.parse(buf);
+          if (ev.type === 'log') appendLog(ev.line);
+          else if (ev.type === 'result') result = ev.data;
+          else if (ev.type === 'error') throw new Error(ev.error || '注入失败');
+        } catch (e) {
+          if (e.message && !e.message.includes('JSON')) throw e;
+        }
+      }
+      if (result) renderResult(result);
+      else appendLog('⚠ 任务结束，但未收到最终结果');
+    } else {
+      const j = await resp.json();
+      if (!resp.ok) throw new Error(j.error || ('HTTP ' + resp.status));
+      (j.log || []).forEach(l => appendLog(l));
+      renderResult(j);
+    }
+  } catch (e) {
+    appendLog('❌ 失败: ' + e.message);
+  } finally {
+    $('runBtn').disabled = false;
+    $('file').disabled = false;
+    setFileListDisabled(false);
+    $('runBtn').innerHTML = '🚀 开始注入';
+  }
+}
+
+function renderResult(j) {
+  const box = $('resultBox');
+  box.style.display = 'block';
+  const items = j.dimensions || j.scoreItems || [];
+  const grads = j.gradedScores || [];
+  const kindLabel = j.type === 'thesis' ? (grads.length ? '论文/报告 · 梯度评分' : '论文/报告 · 维度评分') : '题卷 · 逐项评分';
+  let html = `
+    <div class="kv">
+      <b>批阅名称</b><span>${esc(j.name)}</span>
+      <b>类型</b><span>${kindLabel}</span>
+      ${grads.length ? `<b>总分</b><span>${esc(j.totalScore)}</span><b>分档</b><span>${grads.length} 档</span>` : `<b>数量</b><span>${items.length} 项</span>${j.totalScore != null ? `<b>总分</b><span>${esc(j.totalScore)}</span>` : ''}`}
+      ${j.contentMode ? `<b>注入内容</b><span>${esc(j.contentMode === 'questions-only' ? '仅题目' : (j.contentMode === 'document-rubric' ? '按文档直接注入' : '题目 + 评分标准'))}</span>` : ''}
+      ${j.instanceNid ? `<b>agentInstanceNid</b><span class="ok">${esc(j.instanceNid)}</span>` : ''}
+      ${j.instanceNid ? '<b>状态</b><span>草稿（isPublish=0，未发布）</span>' : ''}
+    </div>
+  `;
+  if (j.description) {
+    html += '<h3>批阅描述</h3><div class="desc">' + esc(j.description) + '</div>';
+  }
+  if (grads.length) {
+    html += '<h3>梯度分档预览</h3>' + grads.map(g => `
+      <div class="item-preview">
+        <div class="name">${esc(g.gradedName)} <span class="badge">${g.gradedRangeMin}-${g.gradedRangeMax} 分</span></div>
+        <div class="desc">${esc(String(g.gradedDescription || '').substring(0, 200))}</div>
+      </div>
+    `).join('');
+  } else if (items.length) {
+    const summary = j.parseSummary || {};
+    if (summary.questionNumbers && summary.questionNumbers.length) {
+      html += '<div class="hint">题号完整性：已识别 ' + esc(summary.questionNumbers.join('、')) + '（共 ' + summary.questionNumbers.length + ' 题）</div>';
+    }
+    if (summary.sourceMarks && summary.sourceMarks.length) {
+      html += '<div class="hint">源文档分值：' + esc(summary.sourceMarks.map(x => x.no + '=' + x.mark + '分').join('、')) + '</div>';
+    }
+    if (summary.unmarkedQuestions && summary.unmarkedQuestions.length) {
+      html += '<div class="warn">未标整题分值（已使用默认分值）：' + esc(summary.unmarkedQuestions.join('、')) + '</div>';
+    }
+    if (summary.imageUpload && summary.imageUpload.total) {
+      html += '<div class="hint">题干图片：已上传 ' + esc(summary.imageUpload.uploaded) + ' / ' + esc(summary.imageUpload.total) + ' 张，已写入真实图片地址</div>';
+    }
+    if (summary.scoreItemNamePolicy) {
+      html += '<div class="hint">评分项名称策略：' + esc(summary.scoreItemNamePolicy === 'type' ? '按题型命名' : '第N题') + '</div>';
+    }
+    if (summary.contentMode === 'questions-only') {
+      html += '<div class="hint">仅题目模式：未生成评分标准；如需评分，可重新切换为完整模式。</div>';
+    } else if (summary.contentMode === 'document-rubric') {
+      html += '<div class="hint">评分细则来源：原文档；本次未调用本地或平台大模型。</div>';
+    }
+    const fallbackCount = items.filter(it => Array.isArray(it.rubricWarnings)
+      && it.rubricWarnings.some(w => String(w).includes('保底'))).length;
+    if (fallbackCount) {
+      html += '<div class="warn">有 ' + esc(fallbackCount) + ' 题使用了本地保底评分模板，请在平台草稿中优先抽查。</div>';
+    } else if (summary.rubricQuality && summary.rubricQuality.warnings) {
+      html += '<div class="hint">评分标准已自动平衡 ' + esc(summary.rubricQuality.warnings) + ' 条轻微格式问题。</div>';
+    }
+    html += '<h3>生成内容预览（前 20 项）</h3>' + items.slice(0, 20).map(it => `
+      <div class="item-preview">
+        <div class="name">${esc(it.scoreItemName || it.evaluationDimension || '')} <span class="badge">${it.scoreItemFullMark ?? it.dimensionFullMark ?? ''} 分</span></div>
+        ${it.questionStem ? `<div class="desc">题干：${esc(String(it.questionStem).replace(/<[^>]+>/g, ' ').substring(0, 120))}${it.imageRefs && it.imageRefs.length ? ` <span class="badge">${it.imageRefs.length} 张图</span>` : ''}</div>` : ''}
+        <div class="desc">${esc(String(it.evaluationDescription || '').substring(0, 600))}${String(it.evaluationDescription || '').length > 600 ? '…' : ''}</div>
+      </div>
+    `).join('');
+  }
+  $('result').innerHTML = html;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+loadModels();
+toggleScoreMode();
+toggleContentMode();
+toggleScorePolicy();
+bindDropzone();
+</script>
+</body>
+</html>

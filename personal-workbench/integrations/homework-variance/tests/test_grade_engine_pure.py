@@ -2,9 +2,30 @@
 """polymas_grade_engine 评分解析纯函数单测：extract_scores / _parse_llm_json_object / dim_score。"""
 import json
 
-from polymas_grade_engine import _parse_llm_json_object, dim_score, extract_scores
+from polymas_grade_engine import (
+    _advance,
+    _parse_llm_json_object,
+    attach_eval_nonce,
+    bust_filename,
+    cache_bust_enabled,
+    dim_score,
+    extract_scores,
+    aggregate_score_breakdown,
+    score_breakdown_from_run,
+)
 
-EMPTY_RESULT = {"total": None, "items": {}, "overall_comment": None, "raw_names": [], "max_items": {}}
+EMPTY_RESULT = {
+    "schema_version": "score-breakdown.v1",
+    "score_mode": "total_only",
+    "total": None,
+    "full_mark": None,
+    "items": {},
+    "max_items": {},
+    "breakdown": [],
+    "overall_comment": None,
+    "raw_names": [],
+    "warnings": [],
+}
 
 
 # ---------------------------------------------------------------- extract_scores
@@ -71,6 +92,85 @@ class TestExtractScores:
         assert out["items"] == {}
         assert out["raw_names"] == ["A"]
 
+    def test_dimension_scores_are_normalized(self):
+        data = {
+            "totalScore": 82,
+            "fullMark": 100,
+            "comprehensiveComment": "总体不错",
+            "dimensionScores": [
+                {"evaluationDimension": "论点", "dimensionScore": 34, "dimensionFullMark": 40},
+                {"evaluationDimension": "论据", "dimensionScore": 28, "dimensionFullMark": 35},
+                {"evaluationDimension": "表达", "dimensionScore": 20, "dimensionFullMark": 25},
+            ],
+        }
+        out = extract_scores(self._payload(data))
+        assert out["score_mode"] == "dimension"
+        assert out["total"] == 82.0
+        assert out["full_mark"] == 100.0
+        assert out["items"] == {"论点": 34.0, "论据": 28.0, "表达": 20.0}
+        assert out["max_items"] == {"论点": 40.0, "论据": 35.0, "表达": 25.0}
+        assert [(item["name"], item["score"], item["max_score"]) for item in out["breakdown"]] == [
+            ("论点", 34.0, 40.0),
+            ("论据", 28.0, 35.0),
+            ("表达", 20.0, 25.0),
+        ]
+        assert out["overall_comment"] == "总体不错"
+
+    def test_dimension_score_without_value_is_kept_as_missing(self):
+        data = {
+            "totalScore": 50,
+            "dimensionScores": [
+                {"evaluationDimension": "结构", "dimensionScore": None, "dimensionFullMark": 20},
+                {"evaluationDimension": "内容", "dimensionScore": 50, "dimensionFullMark": 80},
+            ],
+        }
+        out = extract_scores(self._payload(data))
+        assert out["score_mode"] == "dimension"
+        assert out["breakdown"][0]["score"] is None
+        assert out["breakdown"][0]["max_score"] == 20.0
+        assert out["warnings"]
+
+
+class TestScoreBreakdownAggregation:
+    def test_aligns_rounds_and_calculates_part_variance(self):
+        runs = [
+            {
+                "run_index": 1,
+                "total_score": 80,
+                "score_mode": "dimension",
+                "score_breakdown": [
+                    {"id": "dimension:0", "name": "论点", "score": 30, "max_score": 40, "source_index": 0},
+                    {"id": "dimension:1", "name": "论据", "score": 50, "max_score": 60, "source_index": 1},
+                ],
+            },
+            {
+                "run_index": 2,
+                "total_score": 84,
+                "score_mode": "dimension",
+                "score_breakdown": [
+                    {"id": "dimension:0", "name": "论点", "score": 34, "max_score": 40, "source_index": 0},
+                    {"id": "dimension:1", "name": "论据", "score": 50, "max_score": 60, "source_index": 1},
+                ],
+            },
+        ]
+        out = aggregate_score_breakdown(runs, expected_runs=3)
+        assert out["score_mode"] == "dimension"
+        assert out["totals"] == [80.0, 84.0, None]
+        assert out["valid_runs"] == 2
+        assert out["expected_runs"] == 3
+        assert out["parts"][0]["scores"] == [30, 34, None]
+        assert out["parts"][0]["mean"] == 32.0
+        assert out["parts"][0]["variance"] == 4.0
+
+    def test_legacy_items_can_be_upgraded(self):
+        out = score_breakdown_from_run(
+            {"total_score": 90, "items": {"内容": 55, "表达": 35}, "max_items": {"内容": 60, "表达": 40}}
+        )
+        assert [(item["name"], item["score"], item["max_score"]) for item in out["breakdown"]] == [
+            ("内容", 55.0, 60.0),
+            ("表达", 35.0, 40.0),
+        ]
+
 
 # ---------------------------------------------------------------- _parse_llm_json_object
 
@@ -122,3 +222,51 @@ class TestDimScore:
     def test_non_numeric_values_ignored(self):
         assert dim_score({"A": "bad", "B": 3}, ["A", "B"], None) == 3.0
         assert dim_score({"A": "bad"}, ["A"], None) is None
+
+
+# ---------------------------------------------------------------- cache bust
+
+def _job(run=1, phase="poll"):
+    return {"current_run": run, "phase": phase}
+
+
+class TestCacheBust:
+    def test_enabled_by_default(self):
+        assert cache_bust_enabled({}) is True
+        assert cache_bust_enabled(None) is True
+        assert cache_bust_enabled({"bust_cache": True}) is True
+        assert cache_bust_enabled({"bust_cache": "true"}) is True
+
+    def test_can_be_turned_off(self):
+        assert cache_bust_enabled({"bust_cache": False}) is False
+        assert cache_bust_enabled({"bust_cache": "false"}) is False
+        assert cache_bust_enabled({"bust_cache": "0"}) is False
+
+    def test_attach_eval_nonce_marks_start_and_end(self):
+        text = attach_eval_nonce("答卷正文", 1, "aaa")
+        assert text.startswith("【系统评测标记")
+        assert "nonce=aaa" in text.split("答卷正文", 1)[0]
+        assert text.rstrip().endswith("nonce=aaa")
+        assert text.count("nonce=aaa") == 2
+        assert "答卷正文" in text and "round=1" in text
+        assert attach_eval_nonce("答卷正文", 2, "bbb") != text
+
+    def test_bust_filename_prefix(self):
+        name = bust_filename("优秀_学生答案.docx", 2, "abcdef12zzzz")
+        assert name.startswith("r2_abcdef12_")
+        assert name.endswith("优秀_学生答案.docx")
+
+    def test_advance_cache_bust_goes_upload(self):
+        st = {"jobs": [_job()], "job_index": 0, "done": False}
+        job = st["jobs"][0]
+        _advance(st, job, 3, bust_cache=True)
+        assert job["current_run"] == 2
+        assert job["phase"] == "upload"
+        assert st["job_index"] == 0
+
+    def test_advance_without_cache_bust_goes_execute(self):
+        st = {"jobs": [_job()], "job_index": 0, "done": False}
+        job = st["jobs"][0]
+        _advance(st, job, 3, bust_cache=False)
+        assert job["current_run"] == 2
+        assert job["phase"] == "execute"

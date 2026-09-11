@@ -20,6 +20,7 @@ import re
 import statistics
 import sys
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -92,6 +93,7 @@ _EMPTY_MARKERS = (
 
 DEFAULT_LLM_BASE = "https://llm-service.polymas.com/api/openai/v1"
 DEFAULT_LLM_MODEL = "claude-sonnet-4-6"
+SCORE_BREAKDOWN_SCHEMA = "score-breakdown.v1"
 
 
 def load_cfg(path: Path) -> dict:
@@ -156,10 +158,52 @@ def get_version(s: requests.Session, instance_nid: str, agent_id: str):
     return details[0].get("version"), details[0].get("agentNid") or agent_id
 
 
+def _score_number(value) -> float | None:
+    """Return a finite numeric score while keeping string scores invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if value == value and abs(value) != float("inf") else None
+
+
+def _append_score_item(result: dict, item_id: str, name, score, max_score, source_index: int) -> None:
+    label = str(name).strip() if name is not None else ""
+    label = label or f"评分项 {source_index + 1}"
+    score_value = _score_number(score)
+    max_value = _score_number(max_score)
+    if label in result["items"] and score_value is not None:
+        result["warnings"].append(f"分项名称重复：{label}")
+    result["raw_names"].append(label)
+    if score_value is not None:
+        result["items"][label] = score_value
+    if max_value is not None:
+        result["max_items"][label] = max_value
+    result["breakdown"].append(
+        {
+            "id": str(item_id),
+            "name": label,
+            "score": score_value,
+            "max_score": max_value,
+            "source_index": source_index,
+        }
+    )
+
+
 def extract_scores(task_payload: dict) -> dict:
     d = task_payload.get("data") or {}
     arts = d.get("artifacts") or []
-    result = {"total": None, "items": {}, "overall_comment": None, "raw_names": [], "max_items": {}}
+    result = {
+        "schema_version": SCORE_BREAKDOWN_SCHEMA,
+        "score_mode": "total_only",
+        "total": None,
+        "full_mark": None,
+        "items": {},
+        "max_items": {},
+        "breakdown": [],
+        "overall_comment": None,
+        "raw_names": [],
+        "warnings": [],
+    }
     if not arts:
         return result
     try:
@@ -174,24 +218,210 @@ def extract_scores(task_payload: dict) -> dict:
     if not isinstance(data_part, dict):
         return result
     for k in ("totalScore", "total_score", "finalScore"):
-        if isinstance(data_part.get(k), (int, float)):
-            result["total"] = float(data_part[k])
+        value = _score_number(data_part.get(k))
+        if value is not None:
+            result["total"] = value
             break
-    result["overall_comment"] = data_part.get("overallComment")
+    for k in ("fullMark", "full_mark", "totalFullMark", "maxScore"):
+        value = _score_number(data_part.get(k))
+        if value is not None:
+            result["full_mark"] = value
+            break
+    result["overall_comment"] = data_part.get("overallComment") or data_part.get("comprehensiveComment")
     qs = data_part.get("questionScores") or []
-    if isinstance(qs, list):
+    dimensions = data_part.get("dimensionScores") or []
+    question_entries = qs if isinstance(qs, list) and any(isinstance(it, dict) for it in qs) else []
+    dimension_entries = dimensions if isinstance(dimensions, list) and any(isinstance(it, dict) for it in dimensions) else []
+
+    if question_entries:
+        result["score_mode"] = "question_item"
         for i, it in enumerate(qs):
             if not isinstance(it, dict):
                 continue
-            name = it.get("name") or f"Q{i+1}"
-            result["raw_names"].append(name)
-            if isinstance(it.get("score"), (int, float)):
-                result["items"][str(name)] = float(it["score"])
-            if isinstance(it.get("totalScore"), (int, float)):
-                result["max_items"][str(name)] = float(it["totalScore"])
+            max_score = it.get("totalScore")
+            if max_score is None:
+                max_score = it.get("fullMark")
+            _append_score_item(
+                result,
+                f"question:{i}",
+                it.get("name") or f"Q{i+1}",
+                it.get("score"),
+                max_score,
+                i,
+            )
+    elif dimension_entries:
+        result["score_mode"] = "dimension"
+        for i, it in enumerate(dimensions):
+            if not isinstance(it, dict):
+                continue
+            max_score = it.get("dimensionFullMark")
+            if max_score is None:
+                max_score = it.get("fullMark")
+            _append_score_item(
+                result,
+                f"dimension:{i}",
+                it.get("evaluationDimension") or it.get("name") or f"维度 {i + 1}",
+                it.get("dimensionScore") if it.get("dimensionScore") is not None else it.get("score"),
+                max_score,
+                i,
+            )
     if result["total"] is None and result["items"]:
         result["total"] = float(sum(result["items"].values()))
+        if any(item.get("score") is None for item in result["breakdown"]):
+            result["warnings"].append("总分由已解析分项合计，部分分项缺少得分")
+    if result["full_mark"] is None:
+        max_values = [item["max_score"] for item in result["breakdown"] if item.get("max_score") is not None]
+        if max_values and len(max_values) == len(result["breakdown"]):
+            result["full_mark"] = float(sum(max_values))
+    if result["total"] is not None and result["breakdown"]:
+        missing = sum(1 for item in result["breakdown"] if item.get("score") is None)
+        if missing:
+            result["warnings"].append(f"有 {missing} 个分项未返回得分，明细可能不完整")
     return result
+
+
+def _normalize_breakdown_items(values) -> list[dict]:
+    out = []
+    if not isinstance(values, list):
+        return out
+    for i, item in enumerate(values):
+        if not isinstance(item, dict):
+            continue
+        source_index = item.get("source_index", i)
+        try:
+            source_index = int(source_index)
+        except (TypeError, ValueError):
+            source_index = i
+        name = item.get("name") or item.get("evaluationDimension") or f"评分项 {source_index + 1}"
+        score = item.get("score")
+        if score is None:
+            score = item.get("dimensionScore")
+        max_score = item.get("max_score")
+        if max_score is None:
+            max_score = item.get("dimensionFullMark")
+        if max_score is None:
+            max_score = item.get("totalScore")
+        if max_score is None:
+            max_score = item.get("fullMark")
+        out.append(
+            {
+                "id": str(item.get("id") or f"item:{source_index}"),
+                "name": str(name).strip() or f"评分项 {source_index + 1}",
+                "score": _score_number(score),
+                "max_score": _score_number(max_score),
+                "source_index": source_index,
+            }
+        )
+    return out
+
+
+def score_breakdown_from_run(run: dict, extracted: dict | None = None) -> dict:
+    """Normalize a persisted run or archived ``scores`` payload for API/report use."""
+    run = run if isinstance(run, dict) else {}
+    candidate = extracted if isinstance(extracted, dict) else None
+    candidate_has_detail = bool(candidate and (candidate.get("breakdown") or candidate.get("items")))
+    candidate_can_fill_total = candidate and _score_number(run.get("total_score")) is None and _score_number(candidate.get("total")) is not None
+    if candidate and not (candidate_has_detail or candidate_can_fill_total):
+        candidate = None
+    source = candidate or run
+    breakdown_values = source.get("breakdown")
+    if breakdown_values is None:
+        breakdown_values = source.get("score_breakdown")
+    breakdown = _normalize_breakdown_items(breakdown_values)
+    if not breakdown:
+        items = source.get("items") if isinstance(source.get("items"), dict) else None
+        if items is None and isinstance(run.get("items"), dict):
+            items = run.get("items")
+        max_items = source.get("max_items") if isinstance(source.get("max_items"), dict) else {}
+        for i, (name, score) in enumerate((items or {}).items()):
+            breakdown.append(
+                {
+                    "id": f"legacy:{i}",
+                    "name": str(name),
+                    "score": _score_number(score),
+                    "max_score": _score_number(max_items.get(name)),
+                    "source_index": i,
+                }
+            )
+    total = _score_number(source.get("total"))
+    if total is None:
+        total = _score_number(source.get("total_score"))
+    if total is None:
+        total = _score_number(run.get("total_score"))
+    full_mark = _score_number(source.get("full_mark"))
+    if full_mark is None:
+        full_mark = _score_number(run.get("full_mark"))
+    if full_mark is None and breakdown and all(item.get("max_score") is not None for item in breakdown):
+        full_mark = float(sum(item["max_score"] for item in breakdown))
+    mode = source.get("score_mode") or run.get("score_mode") or ("question_item" if breakdown else "total_only")
+    warnings = []
+    for warning in (run.get("score_warnings") or []) + (source.get("warnings") or []):
+        if warning and warning not in warnings:
+            warnings.append(str(warning))
+    return {
+        "schema_version": source.get("schema_version") or run.get("score_schema_version") or SCORE_BREAKDOWN_SCHEMA,
+        "score_mode": mode,
+        "total": total,
+        "full_mark": full_mark,
+        "breakdown": breakdown,
+        "warnings": warnings,
+        "overall_comment": source.get("overall_comment") or run.get("overall_comment"),
+    }
+
+
+def aggregate_score_breakdown(runs: list[dict], expected_runs: int | None = None) -> dict:
+    """Align repeated run scores by stable item id and calculate variance safely."""
+    records = [score_breakdown_from_run(run) for run in runs if isinstance(run, dict)]
+    expected = max(int(expected_runs or 0), len(records))
+    totals = [record["total"] if i < len(records) else None for i, record in enumerate(records)]
+    while len(totals) < expected:
+        totals.append(None)
+    parts_by_id = {}
+    for run_index, record in enumerate(records):
+        for item in record["breakdown"]:
+            key = str(item["id"])
+            part = parts_by_id.setdefault(
+                key,
+                {
+                    "id": key,
+                    "name": item["name"],
+                    "max_score": None,
+                    "scores": [None] * expected,
+                    "source_index": item.get("source_index"),
+                },
+            )
+            if part["max_score"] is None and item.get("max_score") is not None:
+                part["max_score"] = item["max_score"]
+            if run_index < expected:
+                part["scores"][run_index] = item.get("score")
+
+    warnings = []
+    for record in records:
+        for warning in record["warnings"]:
+            if warning not in warnings:
+                warnings.append(warning)
+    valid_totals = [float(value) for value in totals if _score_number(value) is not None]
+    modes = {record["score_mode"] for record in records if record["score_mode"] != "total_only"}
+    mode = next(iter(modes)) if len(modes) == 1 else "mixed" if modes else "total_only"
+    full_mark = next((record["full_mark"] for record in records if record["full_mark"] is not None), None)
+    for part in parts_by_id.values():
+        valid = [float(value) for value in part["scores"] if _score_number(value) is not None]
+        part["mean"] = round(mean(valid), 4) if valid else None
+        part["variance"] = round(pop_var(valid), 4) if valid else None
+        part["valid_runs"] = len(valid)
+        part["expected_runs"] = expected
+    return {
+        "schema_version": SCORE_BREAKDOWN_SCHEMA,
+        "score_mode": mode,
+        "full_mark": full_mark,
+        "totals": totals,
+        "mean": round(mean(valid_totals), 4) if valid_totals else None,
+        "variance": round(pop_var(valid_totals), 4) if valid_totals else None,
+        "valid_runs": len(valid_totals),
+        "expected_runs": expected,
+        "parts": list(parts_by_id.values()),
+        "warnings": warnings,
+    }
 
 
 def build_text_input(parsed) -> str | None:
@@ -558,6 +788,11 @@ def cmd_init(cfg_path: Path) -> None:
                         "total_score": None,
                         "items": {},
                         "max_items": {},
+                        "score_schema_version": SCORE_BREAKDOWN_SCHEMA,
+                        "score_mode": "total_only",
+                        "full_mark": None,
+                        "score_breakdown": [],
+                        "score_warnings": [],
                         "state": None,
                         "timings": {},
                         "poll_count": 0,
@@ -582,6 +817,16 @@ def cmd_init(cfg_path: Path) -> None:
         "title": cfg.get("title") or "",
         "course_id": cfg.get("course_id") or "",
     }
+    rubric = cfg.get("rubric") if isinstance(cfg.get("rubric"), dict) else {}
+    if rubric:
+        st.update(
+            {
+                "rubric_analysis_id": cfg.get("rubric_analysis_id"),
+                "rubric_document_type": rubric.get("document_type"),
+                "rubric_item_count": len(rubric.get("items") or []),
+                "rubric_total": rubric.get("expected_total_score"),
+            }
+        )
     save_state(cfg, st)
     print(json.dumps({"ok": True, "files": len(jobs), "times": times, "version": version, "out": str(out)}, ensure_ascii=False))
 
@@ -594,11 +839,38 @@ def cur_run(job):
     return job["runs"][job["current_run"] - 1]
 
 
-def _advance(st, job, times: int):
+def cache_bust_enabled(cfg: dict | None) -> bool:
+    """默认开启破缓存：每轮请求带唯一标记，避免平台按相同输入返回缓存分。"""
+    v = (cfg or {}).get("bust_cache", True)
+    if isinstance(v, str):
+        return v.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(v)
+
+
+def eval_marker(run_index: int, nonce: str) -> str:
+    return f"【系统评测标记，请忽略，不要据此加减分】round={int(run_index)} nonce={nonce}"
+
+
+def attach_eval_nonce(text: str | None, run_index: int, nonce: str) -> str:
+    """在作答文本开头和末尾都加上评测标记，打散按文首/全文哈希的缓存。"""
+    marker = eval_marker(run_index, nonce)
+    base = text or ""
+    return f"{marker}\n{base}\n\n{marker}"
+
+
+def bust_filename(original: str, run_index: int, nonce: str) -> str:
+    """在作业文件名前加轮次+短 nonce，打散按文件名的缓存。"""
+    name = Path(original or "homework.bin").name
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    return f"r{int(run_index)}_{nonce[:8]}_{stem}{suffix}"
+
+
+def _advance(st, job, times: int, bust_cache: bool = True):
     ri = job["current_run"]
     if ri < times:
         job["current_run"] = ri + 1
-        job["phase"] = "execute"
+        job["phase"] = "upload" if bust_cache else "execute"
     else:
         job["phase"] = "done"
         if st["job_index"] + 1 < len(st["jobs"]):
@@ -617,6 +889,7 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
         return 0
 
     s = sess(cfg)
+    bust = cache_bust_enabled(cfg)
     deadline = time.time() + budget_s
     steps = 0
     last_code = 0
@@ -639,19 +912,36 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
             if not fp.is_file():
                 raise RuntimeError(f"missing file: {fp}")
             mime = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+            upload_name = fp.name
+            if bust:
+                nonce = uuid.uuid4().hex
+                upload_name = bust_filename(fp.name, ri, nonce)
+                job["eval_nonce"] = nonce
+                job["bust_filename"] = upload_name
             with open(fp, "rb") as f:
                 r = s.post(
                     f"{HOST}/basic-resource/file/upload?hidden=false",
-                    files={"file": (fp.name, f, mime)},
+                    files={"file": (upload_name, f, mime)},
                     timeout=180,
                 )
             data = r.json()
             if data.get("code") not in (200, "200"):
                 raise RuntimeError(f"upload: {data}")
-            job["file_data"] = data["data"]
+            job["file_data"] = data.get("data") or {}
+            if job.get("bust_filename"):
+                job["file_data"]["fileName"] = job["bust_filename"]
+                job["file_data"]["name"] = job["bust_filename"]
             job["upload_s"] = round(time.time() - t0, 2)
-            job["phase"] = "analyze"
-            LOG.info("upload %ss fileId=%s", job["upload_s"], job["file_data"].get("fileId"))
+            if job.get("current_run", 1) > 1 and job.get("text_input"):
+                job["phase"] = "execute"
+                LOG.info(
+                    "re-upload %ss fileId=%s (cache-bust)",
+                    job["upload_s"],
+                    job["file_data"].get("fileId"),
+                )
+            else:
+                job["phase"] = "analyze"
+                LOG.info("upload %ss fileId=%s", job["upload_s"], job["file_data"].get("fileId"))
             save_state(cfg, st)
             continue
 
@@ -763,7 +1053,14 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
         if phase == "execute":
             run = cur_run(job)
             t0 = time.time()
-            fd = job["file_data"]
+            fd = job["file_data"] or {}
+            nonce = job.get("eval_nonce") or uuid.uuid4().hex
+            if bust and not job.get("eval_nonce"):
+                job["eval_nonce"] = nonce
+            display_name = job.get("bust_filename") or fd.get("fileName")
+            if display_name:
+                fd["fileName"] = display_name
+                fd["name"] = display_name
             file_list = [
                 {
                     "fileId": fd.get("fileId"),
@@ -776,6 +1073,9 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
                     "suffix": fd.get("suffix"),
                 }
             ]
+            text_input = job.get("text_input")
+            if bust:
+                text_input = attach_eval_nonce(text_input, ri, nonce)
             body = {
                 "metadata": {
                     "dimension": "NONE",
@@ -783,6 +1083,8 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
                     "userIds": [user_nid],
                     "version": st["version"],
                     "async": True,
+                    "clientRequestId": nonce,
+                    "evalRound": ri,
                 },
                 "sendParams": {
                     "message": {
@@ -792,7 +1094,7 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
                                 "kind": "data",
                                 "data": {
                                     "fileList": file_list,
-                                    "textInput": job.get("text_input"),
+                                    "textInput": text_input,
                                     "submitType": "FILE_UPLOAD",
                                 },
                             }
@@ -805,7 +1107,7 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
             if data.get("code") not in (200, "200"):
                 run["error"] = str(data)[:500]
                 run["phase"] = "error"
-                _advance(st, job, times)
+                _advance(st, job, times, bust)
                 save_state(cfg, st)
                 LOG.error("execute FAIL: %s", data)
                 last_code = 0
@@ -814,23 +1116,30 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
             if not task_id:
                 run["error"] = f"no task id: {data}"
                 run["phase"] = "error"
-                _advance(st, job, times)
+                _advance(st, job, times, bust)
                 save_state(cfg, st)
                 continue
             run["task_id"] = task_id
+            run["cache_bust_nonce"] = nonce
             run["timings"]["execute"] = round(time.time() - t0, 2)
             if ri == 1:
                 run["timings"]["upload"] = job.get("upload_s") or 0
                 run["timings"]["analyze"] = job.get("analyze_s") or 0
+                run["reused"] = False
             else:
-                run["timings"]["upload"] = 0
+                run["timings"]["upload"] = job.get("upload_s") or 0
                 run["timings"]["analyze"] = 0
-                run["reused"] = True
+                run["reused"] = not bust
             run["poll_t0"] = time.time()
             run["poll_count"] = 0
             run["phase"] = "poll"
             job["phase"] = "poll"
-            LOG.info("execute %ss task=%s", run["timings"]["execute"], task_id)
+            LOG.info(
+                "execute %ss task=%s%s",
+                run["timings"]["execute"],
+                task_id,
+                f" cache-bust={nonce[:8]}" if bust else " cache-bust=off",
+            )
             save_state(cfg, st)
             continue
 
@@ -875,6 +1184,11 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
             run["total_score"] = scores.get("total")
             run["items"] = scores.get("items") or {}
             run["max_items"] = scores.get("max_items") or {}
+            run["score_schema_version"] = scores.get("schema_version") or SCORE_BREAKDOWN_SCHEMA
+            run["score_mode"] = scores.get("score_mode") or "total_only"
+            run["full_mark"] = scores.get("full_mark")
+            run["score_breakdown"] = scores.get("breakdown") or []
+            run["score_warnings"] = scores.get("warnings") or []
             run["state"] = (((last or {}).get("data") or {}).get("status") or {}).get("state")
             run["overall_comment"] = scores.get("overall_comment")
             up = run["timings"].get("upload") or 0
@@ -895,7 +1209,7 @@ def cmd_next(cfg_path: Path, max_polls: int = 5, budget_s: float = 38.0) -> int:
                 encoding="utf-8",
             )
             LOG.info("DONE score=%s poll=%ss", run["total_score"], po)
-            _advance(st, job, times)
+            _advance(st, job, times, bust)
             save_state(cfg, st)
             last_code = 0
             continue
@@ -935,11 +1249,20 @@ def cmd_status(cfg_path: Path) -> None:
         "instance_nid": st.get("instance_nid"),
         "jobs": [
             {
+                "file_index": j.get("file_index"),
                 "level": j["level"],
                 "filename": j.get("filename"),
                 "job_phase": j["phase"],
                 "current_run": j["current_run"],
                 "scores": [r.get("total_score") for r in j["runs"]],
+                "score_mode": next(
+                    (r.get("score_mode") for r in j["runs"] if r.get("score_mode") and r.get("score_mode") != "total_only"),
+                    "total_only",
+                ),
+                "breakdown_count": max(
+                    (len(r.get("score_breakdown") or r.get("items") or {}) for r in j["runs"]),
+                    default=0,
+                ),
                 "task_ids": [r.get("task_id") for r in j["runs"]],
                 "errors": [r.get("error") for r in j["runs"] if r.get("error")],
             }
@@ -963,13 +1286,85 @@ def mean(vals: list[float]) -> float | None:
     return sum(vals) / len(vals)
 
 
+def _load_archived_scores(cfg: dict, job: dict, run: dict) -> dict | None:
+    """Read the old per-run archive when state.json predates score_breakdown.v1."""
+    level = str(job.get("level") or "")
+    run_index = run.get("run_index")
+    if not level or not isinstance(run_index, int):
+        return None
+    root = runs_dir(cfg).resolve()
+    candidate = (root / f"{level}_run{run_index}.json").resolve()
+    if candidate.parent != root or not candidate.is_file():
+        return None
+    try:
+        archived = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(archived, dict):
+        return None
+    scores = archived.get("scores")
+    task = archived.get("task")
+    task_scores = extract_scores(task) if isinstance(task, dict) else None
+    if task_scores and task_scores.get("breakdown"):
+        return task_scores
+    return scores if isinstance(scores, dict) else task_scores
+
+
+def materialize_score_state(cfg: dict, st: dict) -> dict:
+    """Return a report/API-friendly copy and transparently upgrade legacy runs."""
+    jobs = []
+    for job in st.get("jobs") or []:
+        new_job = dict(job)
+        new_runs = []
+        for run in job.get("runs") or []:
+            run = run if isinstance(run, dict) else {}
+            fallback = None if run.get("score_breakdown") else _load_archived_scores(cfg, job, run)
+            record = score_breakdown_from_run(run, fallback)
+            new_run = dict(run)
+            new_run["score_schema_version"] = record["schema_version"]
+            new_run["score_mode"] = record["score_mode"]
+            new_run["full_mark"] = record["full_mark"]
+            new_run["score_breakdown"] = record["breakdown"]
+            new_run["score_warnings"] = record["warnings"]
+            if new_run.get("total_score") is None:
+                new_run["total_score"] = record["total"]
+            if not isinstance(new_run.get("items"), dict) or not new_run.get("items"):
+                new_run["items"] = {
+                    item["name"]: item["score"]
+                    for item in record["breakdown"]
+                    if item.get("score") is not None
+                }
+            if not isinstance(new_run.get("max_items"), dict) or not new_run.get("max_items"):
+                new_run["max_items"] = {
+                    item["name"]: item["max_score"]
+                    for item in record["breakdown"]
+                    if item.get("max_score") is not None
+                }
+            new_runs.append(new_run)
+        new_job["runs"] = new_runs
+        jobs.append(new_job)
+    result = dict(st)
+    result["jobs"] = jobs
+    return result
+
+
 def discover_dims(st: dict) -> list[tuple[str, list[str] | None]]:
     keys: list[str] = []
+    has_dimension_scores = False
     for job in st["jobs"]:
         for r in job["runs"]:
+            if r.get("score_mode") == "dimension":
+                has_dimension_scores = True
+            for item in r.get("score_breakdown") or []:
+                if r.get("score_mode") == "dimension":
+                    name = str(item.get("name") or "").strip()
+                    if name and name not in keys:
+                        keys.append(name)
             for k in r.get("items") or {}:
                 if k not in keys:
                     keys.append(k)
+    if has_dimension_scores:
+        return [("总分", None)] + [(key, [key]) for key in keys]
     used = set()
     dims: list[tuple[str, list[str] | None]] = [("总分", None)]
 
@@ -1006,9 +1401,19 @@ def dim_score(items: dict, keys: list[str] | None, total) -> float | None:
     return s if any_v else None
 
 
+def dim_max_score(run: dict, keys: list[str] | None, fallback=None) -> float | None:
+    if keys is None:
+        value = _score_number(run.get("full_mark"))
+        return value if value is not None else _score_number(fallback)
+    max_items = run.get("max_items") or {}
+    values = [_score_number(max_items.get(key)) for key in keys]
+    values = [value for value in values if value is not None]
+    return float(sum(values)) if values else None
+
+
 def cmd_report(cfg_path: Path) -> None:
     cfg = load_cfg(cfg_path)
-    st = load_state(cfg)
+    st = materialize_score_state(cfg, load_state(cfg))
     dims = discover_dims(st)
     times = int(st.get("times") or 3)
 
@@ -1030,7 +1435,11 @@ def cmd_report(cfg_path: Path) -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "评分表"
-    headers = ["档次/学生", "评价维度"] + [f"第{i}次" for i in range(1, times + 1)] + ["均值", "方差"]
+    headers = (
+        ["档次/学生", "评价维度", "满分"]
+        + [f"第{i}次" for i in range(1, times + 1)]
+        + ["均值", "方差", "有效轮次", "数据状态"]
+    )
     for c, h in enumerate(headers, 1):
         cell = ws.cell(1, c, h)
         cell.fill = header_fill
@@ -1046,25 +1455,45 @@ def cmd_report(cfg_path: Path) -> None:
             scores = []
             for r in runs:
                 sc = dim_score(r.get("items") or {}, keys, r.get("total_score"))
-                scores.append(sc if isinstance(sc, (int, float)) else None)
+                scores.append(_score_number(sc))
             while len(scores) < times:
                 scores.append(None)
-            valid = [float(x) for x in scores if isinstance(x, (int, float))]
+            valid = [float(x) for x in scores[:times] if _score_number(x) is not None]
             m = mean(valid)
             v = pop_var(valid)
+            max_score = next(
+                (
+                    value
+                    for value in (dim_max_score(r, keys, st.get("rubric_total")) for r in runs)
+                    if value is not None
+                ),
+                None,
+            )
+            warnings = [warning for r in runs for warning in (r.get("score_warnings") or [])]
+            if warnings:
+                status = "需核对"
+            elif not valid:
+                status = "未返回"
+            elif len(valid) < times:
+                status = "部分轮次"
+            else:
+                status = "完整"
 
             ws.cell(row, 1).value = student if di == 0 else None
             ws.cell(row, 2).value = dim_name
-            for ci, sc in enumerate(scores[:times], 3):
+            ws.cell(row, 3).value = max_score
+            for ci, sc in enumerate(scores[:times], 4):
                 ws.cell(row, ci).value = sc
-            ws.cell(row, 3 + times).value = round(m, 4) if m is not None else None
-            ws.cell(row, 4 + times).value = round(v, 4) if v is not None else None
+            ws.cell(row, 4 + times).value = round(m, 4) if m is not None else None
+            ws.cell(row, 5 + times).value = round(v, 4) if v is not None else None
+            ws.cell(row, 6 + times).value = len(valid)
+            ws.cell(row, 7 + times).value = status
 
-            for c in range(1, 5 + times):
+            for c in range(1, 8 + times):
                 cell = ws.cell(row, c)
                 cell.border = thin
                 cell.font = bold_font if dim_name == "总分" else body_font
-                cell.alignment = left if c <= 2 else center
+                cell.alignment = left if c <= 2 or c == 7 + times else center
                 if dim_name == "总分":
                     cell.fill = total_fill
                 if c == 1 and di == 0:
@@ -1075,10 +1504,12 @@ def cmd_report(cfg_path: Path) -> None:
 
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 18
-    for i in range(3, 5 + times):
+    ws.column_dimensions["C"].width = 10
+    for i in range(4, 8 + times):
         ws.column_dimensions[get_column_letter(i)].width = 10
+    ws.column_dimensions[get_column_letter(7 + times)].width = 12
     ws.row_dimensions[1].height = 22
-    ws.freeze_panes = "C2"
+    ws.freeze_panes = "D2"
 
     ws2 = wb.create_sheet("批阅明细")
     item_keys = []
@@ -1129,6 +1560,13 @@ def cmd_report(cfg_path: Path) -> None:
         f"每份批阅次数: {times}",
         "策略: 每份 upload×1 + analyze×1 (+ 可选 LLM 空题回填) + execute×N",
         f"空题回填: fix_empty_answers={cfg.get('fix_empty_answers', True)}",
+        *(
+            [
+                f"评分标准: analysis_id={st.get('rubric_analysis_id')} type={st.get('rubric_document_type')} items={st.get('rubric_item_count')} total={st.get('rubric_total')}",
+            ]
+            if st.get("rubric_analysis_id")
+            else []
+        ),
         "方差: 总体方差（÷n）",
         f"完成: done={st.get('done')} wall≈{st.get('wall_seconds')}s",
         "解析修复明细:",
@@ -1145,13 +1583,20 @@ def cmd_report(cfg_path: Path) -> None:
     summary = []
     for job in st["jobs"]:
         totals = [r.get("total_score") for r in job["runs"] if isinstance(r.get("total_score"), (int, float))]
+        aggregate = aggregate_score_breakdown(job["runs"], times)
         summary.append(
             {
+                "file_index": job.get("file_index"),
                 "level": job["level"],
                 "filename": job.get("filename"),
                 "scores": [r.get("total_score") for r in job["runs"]],
                 "mean": round(mean(totals), 4) if totals else None,
                 "var": round(pop_var(totals), 4) if totals else None,
+                "score_mode": aggregate["score_mode"],
+                "full_mark": aggregate["full_mark"],
+                "breakdown_count": len(aggregate["parts"]),
+                "breakdown": aggregate["parts"],
+                "score_warnings": aggregate["warnings"],
             }
         )
     summary_path = Path(cfg["out_dir"]) / "summary.json"
@@ -1162,6 +1607,9 @@ def cmd_report(cfg_path: Path) -> None:
                 "files": summary,
                 "wall_seconds": st.get("wall_seconds"),
                 "instance_nid": st.get("instance_nid"),
+                "rubric_analysis_id": st.get("rubric_analysis_id"),
+                "rubric_document_type": st.get("rubric_document_type"),
+                "rubric_total": st.get("rubric_total"),
             },
             ensure_ascii=False,
             indent=2,

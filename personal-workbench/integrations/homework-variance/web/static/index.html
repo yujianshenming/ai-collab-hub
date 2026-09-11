@@ -58,7 +58,7 @@
     color: var(--text);
     min-height: 100vh;
   }
-  .shell { max-width: 1180px; margin: 0 auto; padding: 24px 24px 48px; }
+  .shell { width: 100%; max-width: none; margin: 0; padding: 24px 32px 48px; }
 
   /* ===== header ===== */
   header.top {
@@ -83,7 +83,7 @@
   .chip b { color: var(--brand); font-weight: 600; }
 
   /* ===== layout ===== */
-  .layout { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 20px; align-items: start; }
+  .layout { display: grid; grid-template-columns: minmax(520px, .92fr) minmax(600px, 1.08fr); gap: 24px; align-items: start; }
   .col-right { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 
   .card {
@@ -181,6 +181,51 @@
   }
   .file-chip button:hover { color: var(--err); }
 
+  /* ===== rubric analysis ===== */
+  .rubric-source {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
+    padding: 12px 13px; border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--fill);
+  }
+  .rubric-source .source-copy { min-width: 0; }
+  .rubric-source .source-copy strong { display: block; font-size: 13px; }
+  .rubric-source .source-copy span { display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  .rubric-source input[type="file"] { max-width: 220px; font: 12px var(--font); color: var(--text-2); }
+  .analysis-panel {
+    margin-top: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: linear-gradient(180deg, var(--brand-tint), var(--card));
+  }
+  .analysis-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .analysis-head strong { font-size: 13px; }
+  .analysis-state { color: var(--muted); font-size: 11.5px; margin-left: auto; }
+  .analysis-state.ok { color: var(--ok-text); }
+  .analysis-state.warn { color: var(--warn); }
+  .analysis-state.err { color: var(--err); }
+  .analysis-badges { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+  .analysis-badge { padding: 4px 9px; border-radius: 999px; background: var(--fill-2); color: var(--text-2); font-size: 11px; }
+  .analysis-badge b { color: var(--brand); }
+  .analysis-summary { margin-top: 10px; color: var(--text-2); font-size: 12px; line-height: 1.55; white-space: pre-wrap; }
+  .analysis-warning { margin-top: 10px; padding: 9px 10px; color: var(--warn); background: var(--warn-soft); border: 1px solid #fedf89; border-radius: var(--radius-sm); font-size: 11.5px; line-height: 1.5; }
+  .rubric-items { display: grid; gap: 10px; margin-top: 12px; }
+  .rubric-item { padding: 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card); }
+  .rubric-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+  .rubric-item-head b { font-size: 12.5px; }
+  .rubric-item-head span { margin-left: auto; color: var(--muted); font: 11px var(--mono); }
+  .rubric-fields { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 8px; }
+  .rubric-fields label { display: block; }
+  .rubric-fields label.full { grid-column: 1 / -1; }
+  .rubric-fields small { display: block; margin-bottom: 4px; color: var(--muted); font-size: 10.5px; }
+  .rubric-fields input, .rubric-fields textarea { padding: 7px 9px; font-size: 12px; }
+  .rubric-fields textarea { min-height: 56px; font-family: var(--font); font-size: 12px; }
+  .analysis-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .analysis-note { margin-top: 9px; color: var(--muted); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+  @media (max-width: 600px) {
+    .rubric-source { grid-template-columns: 1fr; }
+    .rubric-source input[type="file"] { max-width: 100%; }
+    .rubric-fields { grid-template-columns: 1fr; }
+    .rubric-fields label.full { grid-column: auto; }
+  }
+
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); }
   button.btn {
     appearance: none; border: 0; border-radius: var(--radius-md);
@@ -232,7 +277,8 @@
   }
 
   .tbl-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
-  table.score { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .score-table-scroll { width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-gutter: stable; }
+  table.score { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
   table.score th {
     text-align: left; font-size: 10.5px; font-weight: 600; letter-spacing: .05em;
     text-transform: uppercase; color: var(--muted);
@@ -240,8 +286,32 @@
   }
   table.score td { padding: 9px 10px; border-bottom: 1px solid var(--fill-3); font-variant-numeric: tabular-nums; }
   table.score tr:last-child td { border-bottom: 0; }
+  table.score th:first-child, table.score td:first-child { width: 240px; position: sticky; left: 0; z-index: 1; }
+  table.score th:first-child { background: var(--card); }
+  table.score td:first-child { background: var(--card); }
+  table.score td:first-child b { display: -webkit-box; overflow: hidden; text-overflow: ellipsis; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  table.score th:not(:first-child), table.score td:not(:first-child) { width: 74px; text-align: center; }
+  table.score th:last-child, table.score td:last-child { width: 104px; }
   table.score td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
   table.score td b { font-weight: 600; }
+  .score-expand { appearance: none; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--card); color: var(--brand); padding: 5px 8px; font: 600 11px/1 var(--font); cursor: pointer; white-space: nowrap; }
+  .score-expand:hover { background: var(--brand-soft); border-color: var(--brand-border); }
+  .score-expand:focus-visible, .hist-del:focus-visible { outline: 2px solid var(--brand-border); outline-offset: 2px; }
+  .score-detail-row td { padding: 0; background: var(--brand-tint); border-bottom: 1px solid var(--border); }
+  .score-detail-row td:first-child { width: auto; position: static; background: var(--brand-tint); }
+  .score-detail { padding: 12px 14px 14px 18px; border-left: 3px solid var(--brand-border); }
+  .score-detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; }
+  .score-detail-head strong { font-size: 12px; }
+  .score-detail-meta { color: var(--muted); font-size: 11px; }
+  .score-detail-warning { margin-top: 9px; padding: 8px 10px; color: var(--warn); background: var(--warn-soft); border: 1px solid #fedf89; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.45; }
+  .score-detail-table-scroll { overflow-x: auto; scrollbar-gutter: stable; }
+  table.score-breakdown { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 11.5px; }
+  table.score-breakdown th { padding: 6px 8px; color: var(--muted); font-size: 10px; font-weight: 600; text-align: center; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.score-breakdown td { padding: 7px 8px; text-align: center; border-bottom: 1px solid var(--fill-3); font-variant-numeric: tabular-nums; }
+  table.score-breakdown th:first-child, table.score-breakdown td:first-child { min-width: 180px; text-align: left; }
+  table.score-breakdown tr:last-child td { border-bottom: 0; }
+  .score-breakdown .coverage { color: var(--muted); font-family: var(--mono); font-size: 10.5px; }
+  .score-detail-empty { padding: 12px 0 2px; color: var(--muted); font-size: 11.5px; }
   .var-chip { font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-sm); }
   .var-chip.lo { color: var(--ok); background: var(--ok-soft); }
   .var-chip.mid { color: var(--warn); background: var(--warn-soft); }
@@ -270,7 +340,7 @@
   }
 
   /* ===== history ===== */
-  .hist { padding: 6px 8px; }
+  .hist { padding: 6px 8px; max-height: min(45vh, 520px); overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
   .hist-item {
     display: flex; align-items: center; gap: 12px;
     padding: 10px 12px; border-radius: var(--radius-md); cursor: pointer;
@@ -305,7 +375,7 @@
   }
   .toast.show { opacity: 1; transform: none; }
 
-  @media (max-width: 960px) {
+  @media (max-width: 1120px) {
     .layout { grid-template-columns: 1fr; }
     .grid-2 { grid-template-columns: 1fr; }
     header.top { flex-wrap: wrap; }
@@ -378,6 +448,13 @@
               <span class="ck-desc">平台解析漏题时，用本地答卷正文 + Claude Sonnet 4.6 补全后再批改。密钥读 secrets.json，不上传表单。</span>
             </span>
           </label>
+          <label class="check-row" for="bust_cache">
+            <input id="bust_cache" type="checkbox" checked />
+            <span class="ck-body">
+              <span class="ck-title">打破服务端缓存（推荐）</span>
+              <span class="ck-desc">每轮换新文件名，并在作答文本开头、末尾加入唯一标记，避免平台按文件名或文首缓存。</span>
+            </span>
+          </label>
         </div>
         <!-- 隐藏字段：自动解析后填入，仍随表单提交以便覆盖 -->
         <input type="hidden" id="instance_nid" />
@@ -398,6 +475,41 @@
           </div>
           <div id="fileList"></div>
         </div>
+
+        <div class="sec">
+          <div class="sec-title"><span class="sec-num">4</span>评分标准分析</div>
+          <div class="rubric-source">
+            <div class="source-copy">
+              <strong>上传评分标准来源文件</strong>
+              <span>题卷会生成“逐项评分”字段；论文/报告会生成“维度评分”字段。先预览和确认，再进入批阅任务。</span>
+            </div>
+            <input id="rubricSourceFile" type="file" accept=".txt,.md,.csv,.docx,.pdf,.pptx" />
+          </div>
+          <label class="check-row" for="use_rubric">
+            <input id="use_rubric" type="checkbox" checked />
+            <span class="ck-body">
+              <span class="ck-title">创建任务时带入已确认的评分标准</span>
+              <span class="ck-desc">分析请求不会携带 JWT / Cookie；平台写回先生成映射预览，确认接口协议后再启用。</span>
+            </span>
+          </label>
+          <div class="analysis-panel" id="analysisPanel">
+            <div class="analysis-head">
+              <strong>待分析</strong>
+              <span class="analysis-state" id="analysisState">请选择一个评分标准文件</span>
+            </div>
+            <div class="analysis-badges" id="analysisBadges"></div>
+            <div class="analysis-summary" id="analysisSummary"></div>
+            <div class="analysis-warning" id="analysisWarning" hidden></div>
+            <div class="rubric-items" id="rubricItems"></div>
+            <div class="analysis-actions">
+              <button class="btn btn-secondary" id="btnAnalyzeRubric" type="button" disabled>分析评分标准</button>
+              <button class="btn btn-primary" id="btnApproveRubric" type="button" disabled>确认评分标准</button>
+              <button class="btn btn-ghost" id="btnSyncPreview" type="button" disabled>生成对应位置预览</button>
+            </div>
+            <div class="analysis-note" id="analysisNote">确认后可在任务元数据中追溯来源、类型、总分与条目数量。</div>
+          </div>
+        </div>
+        <input type="hidden" id="analysis_id" />
 
         <div class="actions">
           <button class="btn btn-primary" id="btnCreate" type="button">
@@ -431,12 +543,14 @@
           <div class="progress-bar"><i id="bar"></i></div>
 
           <div class="tbl-title">各答卷得分（实时）</div>
-          <table class="score">
-            <thead><tr><th>答卷</th><th>各轮总分</th><th>均值</th><th>方差</th></tr></thead>
-            <tbody id="scoreBody">
-              <tr><td colspan="4" class="empty">批阅结果会显示在这里</td></tr>
-            </tbody>
-          </table>
+          <div class="score-table-scroll">
+            <table class="score" id="scoreTable">
+              <thead><tr id="scoreHead"><th>答卷</th><th>第1次</th><th>均值</th><th>方差</th><th>明细</th></tr></thead>
+              <tbody id="scoreBody">
+                <tr><td colspan="5" class="empty">批阅结果会显示在这里</td></tr>
+              </tbody>
+            </table>
+          </div>
 
           <div class="actions in-card">
             <button class="btn btn-primary" id="btnStart" type="button" disabled>启动</button>
@@ -456,7 +570,7 @@
       <section class="card">
         <div class="card-h">
           <h2>历史任务</h2>
-          <span class="tag">JOBS</span>
+          <span class="tag" id="historyCount">JOBS</span>
         </div>
         <div class="hist" id="historyList">
           <div class="empty">暂无任务</div>
@@ -481,6 +595,10 @@ const $ = (id) => document.getElementById(id);
 let selectedFiles = [];
 let currentJobId = null;
 let pollTimer = null;
+let currentAnalysis = null;
+const expandedScoreFiles = new Set();
+const scoreDetailCache = new Map();
+const scoreDetailLoading = new Set();
 const accessToken = new URLSearchParams(window.location.search).get("token") || "";
 if (accessToken && window.history?.replaceState) {
   window.history.replaceState({}, document.title, window.location.pathname);
@@ -538,6 +656,71 @@ function varBadge(v) {
   return `<span class="var-chip ${cls}">${v.toFixed(2)}</span>`;
 }
 
+function formatScore(value) {
+  if (value == null || value === "") return "—";
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(2) : escapeHtml(value);
+}
+
+function clearScoreDetailState() {
+  expandedScoreFiles.clear();
+  scoreDetailCache.clear();
+  scoreDetailLoading.clear();
+}
+
+function renderScoreBreakdown(detail) {
+  const parts = Array.isArray(detail && detail.parts) ? detail.parts : [];
+  const expected = Number(detail && detail.expected_runs) || 0;
+  const modeLabel = detail && detail.score_mode === "dimension" ? "维度评分" : detail && detail.score_mode === "question_item" ? "逐项评分" : "平台仅返回总分";
+  const warningList = Array.isArray(detail && detail.warnings) ? detail.warnings.filter(Boolean) : [];
+  const roundCount = Math.max(expected, ...parts.map((part) => Array.isArray(part.scores) ? part.scores.length : 0), 0);
+  const roundHeaders = Array.from({ length: roundCount }, (_, index) => `<th>第${index + 1}次</th>`).join("");
+  const rows = parts.map((part) => {
+    const scores = Array.isArray(part.scores) ? part.scores : [];
+    const cells = Array.from({ length: roundCount }, (_, index) => `<td class="mono">${formatScore(scores[index])}</td>`).join("");
+    const valid = Number(part.valid_runs) || scores.filter((score) => score != null).length;
+    const coverage = roundCount ? `${valid}/${roundCount}` : `${valid}/0`;
+    return `<tr>
+      <td title="${escapeHtml(part.name || "评分项")}">${escapeHtml(part.name || "评分项")}</td>
+      <td>${formatScore(part.max_score)}</td>
+      ${cells}
+      <td><b>${formatScore(part.mean)}</b></td>
+      <td>${varBadge(part.variance == null ? null : Number(part.variance))}</td>
+      <td class="coverage">${coverage}</td>
+    </tr>`;
+  }).join("");
+  const warning = warningList.length ? `<div class="score-detail-warning">${escapeHtml(warningList.join("；"))}</div>` : "";
+  const summary = `${modeLabel} · 有效总分 ${Number(detail && detail.valid_runs) || 0}/${expected || "—"}`;
+  if (!parts.length) {
+    return `<div class="score-detail"><div class="score-detail-head"><strong>${summary}</strong></div>${warning}<div class="score-detail-empty">平台本轮未返回可识别的分项得分，评分表仅能保留总分。</div></div>`;
+  }
+  return `<div class="score-detail">
+    <div class="score-detail-head"><strong>${summary}</strong><span class="score-detail-meta">满分 ${formatScore(detail && detail.full_mark)} · 分项 ${parts.length} 项</span></div>
+    ${warning}
+    <div class="score-detail-table-scroll"><table class="score-breakdown">
+      <thead><tr><th>评分项 / 评价维度</th><th>满分</th>${roundHeaders}<th>均值</th><th>方差</th><th>覆盖</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`;
+}
+
+async function fetchScoreBreakdown(fileIndex) {
+  if (!currentJobId || scoreDetailLoading.has(fileIndex) || scoreDetailCache.has(fileIndex)) return;
+  const jobId = currentJobId;
+  scoreDetailLoading.add(fileIndex);
+  try {
+    const r = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/score-breakdown?file_index=${encodeURIComponent(fileIndex)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(errorMessage(d, "分项得分加载失败"));
+    scoreDetailCache.set(fileIndex, d);
+  } catch (e) {
+    scoreDetailCache.set(fileIndex, { parts: [], warnings: [e.message || "分项得分加载失败"] });
+  } finally {
+    scoreDetailLoading.delete(fileIndex);
+    if (currentJobId === jobId) refreshJob();
+  }
+}
+
 // 自动解析：URL + JWT + Cookie → instance/agent/course/user_nid
 async function autoParse() {
   const url = $("url").value.trim();
@@ -578,6 +761,195 @@ function scheduleParse() {
   $(id).addEventListener("change", autoParse);
   $(id).addEventListener("blur", autoParse);
 });
+
+function errorMessage(data, fallback = "请求失败") {
+  if (!data) return fallback;
+  if (typeof data.detail === "string") return data.detail;
+  if (data.detail && typeof data.detail.message === "string") {
+    const errors = Array.isArray(data.detail.errors) ? `：${data.detail.errors.join("；")}` : "";
+    return data.detail.message + errors;
+  }
+  return data.message || fallback;
+}
+
+function setAnalysisState(text, cls = "") {
+  const el = $("analysisState");
+  el.className = "analysis-state" + (cls ? ` ${cls}` : "");
+  el.textContent = text;
+}
+
+function rubricField(label, field, value, index, full = false) {
+  return `<label class="${full ? "full" : ""}"><small>${escapeHtml(label)}</small><textarea data-rubric-field="${escapeHtml(field)}" data-rubric-index="${index}">${escapeHtml(value || "")}</textarea></label>`;
+}
+
+function rubricInput(label, field, value, index) {
+  return `<label><small>${escapeHtml(label)}</small><input data-rubric-field="${escapeHtml(field)}" data-rubric-index="${index}" type="text" value="${escapeHtml(value == null ? "" : value)}" /></label>`;
+}
+
+function renderAnalysis(record) {
+  currentAnalysis = record || null;
+  const rubric = record && record.rubric;
+  $("analysis_id").value = record && record.analysis_id ? record.analysis_id : "";
+  $("analysisBadges").innerHTML = "";
+  $("analysisSummary").textContent = "";
+  $("analysisWarning").hidden = true;
+  $("rubricItems").innerHTML = "";
+  $("btnApproveRubric").disabled = true;
+  $("btnSyncPreview").disabled = true;
+  if (!rubric) {
+    setAnalysisState("请选择一个评分标准文件");
+    $("analysisNote").textContent = "确认后可在任务元数据中追溯来源、类型、总分与条目数量。";
+    return;
+  }
+  const typeLabel = rubric.document_type === "report" ? "论文 / 报告 · 维度评分" : rubric.document_type === "question_paper" ? "题卷 · 逐项评分" : "未确定类型";
+  const confidence = Math.round((Number(rubric.confidence || 0) * 100));
+  $("analysisBadges").innerHTML = [
+    `<span class="analysis-badge"><b>类型</b> ${escapeHtml(typeLabel)}</span>`,
+    `<span class="analysis-badge"><b>置信度</b> ${confidence}%</span>`,
+    `<span class="analysis-badge"><b>条目</b> ${(rubric.items || []).length}</span>`,
+    `<span class="analysis-badge"><b>总分</b> ${rubric.expected_total_score == null ? "—" : escapeHtml(rubric.expected_total_score)}</span>`,
+  ].join("");
+  $("analysisSummary").textContent = rubric.summary || "模型未提供摘要，请直接核对下面的字段。";
+  const warnings = (rubric.warnings || []).filter(Boolean);
+  if (warnings.length) {
+    $("analysisWarning").hidden = false;
+    $("analysisWarning").textContent = warnings.join("；");
+  }
+  const items = Array.isArray(rubric.items) ? rubric.items : [];
+  $("rubricItems").innerHTML = items.map((item, index) => {
+    const isReport = rubric.document_type === "report";
+    const name = isReport ? item.dimension_name : item.item_name;
+    const evidence = Array.isArray(item.source_evidence) ? item.source_evidence.join("\n") : (item.source_evidence || "");
+    const bands = Array.isArray(item.score_bands) ? item.score_bands.map((band) => [band.label, band.description].filter(Boolean).join(": ")).join("\n") : "";
+    const fields = isReport
+      ? rubricInput("维度", "dimension_name", name, index) + rubricInput("分值", "score", item.score, index) +
+        rubricField("维度描述", "dimension_description", item.dimension_description, index, true) +
+        rubricField("分档规则（每行一档）", "score_bands", bands, index, true) + rubricField("来源证据（每行一条）", "source_evidence", evidence, index, true)
+      : rubricInput("评分项名称", "item_name", name, index) + rubricInput("分值", "score", item.score, index) +
+        rubricField("题干", "question_stem", item.question_stem, index, true) + rubricField("评分标准规则", "scoring_rule", item.scoring_rule, index, true) +
+        rubricField("参考答案（可选）", "reference_answer", item.reference_answer, index, true) + rubricField("来源证据（每行一条）", "source_evidence", evidence, index, true);
+    return `<article class="rubric-item"><div class="rubric-item-head"><b>${escapeHtml(name || `条目 ${index + 1}`)}</b><span>confidence ${(Number(item.confidence || 0) * 100).toFixed(0)}%</span></div><div class="rubric-fields">${fields}</div></article>`;
+  }).join("");
+  if (record.approved) {
+    setAnalysisState(record.sync_allowed ? "已确认，可带入任务" : "已确认，但低置信度已阻止写回", record.sync_allowed ? "ok" : "warn");
+    $("btnSyncPreview").disabled = false;
+    $("analysisNote").textContent = record.sync_allowed ? "已确认。生成对应位置预览不会发起平台写入。" : "已确认但置信度低于 0.60，平台写回被阻止；可继续用于本地任务预览。";
+  } else {
+    setAnalysisState("分析完成，请逐项核对后确认", confidence < 60 ? "warn" : "");
+    $("btnApproveRubric").disabled = items.length === 0;
+    $("analysisNote").textContent = confidence < 85 ? "置信度低于 85%，确认前请重点核对文档类型、名称和分值。" : "请核对字段和原文证据，确认后才会写入批阅任务元数据。";
+  }
+}
+
+function collectRubric() {
+  if (!currentAnalysis || !currentAnalysis.rubric) return null;
+  const rubric = JSON.parse(JSON.stringify(currentAnalysis.rubric));
+  document.querySelectorAll("[data-rubric-field]").forEach((el) => {
+    const index = Number(el.dataset.rubricIndex);
+    const field = el.dataset.rubricField;
+    if (!rubric.items || !rubric.items[index]) return;
+    const value = el.value.trim();
+    if (field === "score") {
+      const parsed = Number(value);
+      rubric.items[index][field] = Number.isFinite(parsed) ? parsed : null;
+    } else if (field === "source_evidence") {
+      rubric.items[index][field] = value.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+    } else if (field === "score_bands") {
+      rubric.items[index][field] = value.split(/\n+/).map((line) => {
+        const p = line.indexOf(":");
+        return p >= 0 ? { label: line.slice(0, p).trim(), description: line.slice(p + 1).trim() } : { label: "", description: line.trim() };
+      }).filter((x) => x.label || x.description);
+    } else {
+      rubric.items[index][field] = value;
+    }
+  });
+  const total = rubric.items.reduce((sum, item) => sum + (Number(item.score) || 0), 0);
+  rubric.expected_total_score = rubric.expected_total_score == null ? total : rubric.expected_total_score;
+  return rubric;
+}
+
+async function analyzeRubric() {
+  const file = $("rubricSourceFile").files[0];
+  if (!file) {
+    toast("请先选择评分标准来源文件");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("source_file", file, file.name);
+  fd.append("url", $("url").value.trim());
+  setAnalysisState("正在提取正文并请求模型…");
+  $("btnAnalyzeRubric").disabled = true;
+  try {
+    const r = await apiFetch("/api/analyses", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(errorMessage(d, "评分标准分析失败"));
+    renderAnalysis(d);
+    toast("评分标准已生成草稿，请人工核对");
+  } catch (e) {
+    setAnalysisState(e.message || "分析失败", "err");
+    toast("分析失败：" + (e.message || "未知错误"));
+  } finally {
+    $("btnAnalyzeRubric").disabled = false;
+  }
+}
+
+async function approveRubric() {
+  if (!currentAnalysis || !currentAnalysis.analysis_id) return;
+  const rubric = collectRubric();
+  if (!rubric) return;
+  $("btnApproveRubric").disabled = true;
+  try {
+    let r = await apiFetch(`/api/analyses/${currentAnalysis.analysis_id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rubric }),
+    });
+    let d = await r.json();
+    if (!r.ok) throw new Error(errorMessage(d, "保存评分标准失败"));
+    r = await apiFetch(`/api/analyses/${currentAnalysis.analysis_id}/approve`, { method: "POST" });
+    d = await r.json();
+    if (!r.ok) throw new Error(errorMessage(d, "确认评分标准失败"));
+    renderAnalysis(d);
+    toast("评分标准已确认");
+  } catch (e) {
+    toast("确认失败：" + (e.message || "未知错误"));
+    $("btnApproveRubric").disabled = false;
+  }
+}
+
+async function showSyncPreview() {
+  if (!currentAnalysis || !currentAnalysis.analysis_id) return;
+  try {
+    const r = await apiFetch(`/api/analyses/${currentAnalysis.analysis_id}/sync-preview`, { method: "POST" });
+    const d = await r.json();
+    if (!r.ok) throw new Error(errorMessage(d, "生成预览失败"));
+    const lines = (d.mappings || []).map((m, i) => {
+      const fields = Object.entries(m.fields || {}).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${v}`).join("；");
+      return `${i + 1}. ${m.target}：${fields}`;
+    });
+    $("analysisNote").textContent = `${d.reason || "已生成映射预览"}${lines.length ? "\n" + lines.join("\n") : ""}`;
+    toast("已生成对应位置预览，未写入平台");
+  } catch (e) {
+    toast("预览失败：" + (e.message || "未知错误"));
+  }
+}
+
+$("rubricSourceFile").addEventListener("change", () => {
+  currentAnalysis = null;
+  $("analysis_id").value = "";
+  $("btnAnalyzeRubric").disabled = !$("rubricSourceFile").files.length;
+  renderAnalysis(null);
+});
+$("rubricItems").addEventListener("input", () => {
+  if (!currentAnalysis || !currentAnalysis.approved) return;
+  currentAnalysis.approved = false;
+  currentAnalysis.sync_allowed = false;
+  $("btnApproveRubric").disabled = false;
+  $("btnSyncPreview").disabled = true;
+  setAnalysisState("内容已修改，请重新确认", "warn");
+  $("analysisNote").textContent = "检测到人工修改，必须重新确认后才能带入批阅任务。";
+});
+$("btnAnalyzeRubric").addEventListener("click", analyzeRubric);
+$("btnApproveRubric").addEventListener("click", approveRubric);
+$("btnSyncPreview").addEventListener("click", showSyncPreview);
 
 // files
 const drop = $("drop");
@@ -648,6 +1020,14 @@ async function createJob(autoStart) {
     toast("请填写 JWT 或 Cookie");
     return;
   }
+  if ($("use_rubric").checked && !$("analysis_id").value.trim()) {
+    toast("请先分析并确认评分标准，或取消“带入评分标准”");
+    return;
+  }
+  if ($("use_rubric").checked && (!currentAnalysis || !currentAnalysis.approved)) {
+    toast("评分标准还未确认");
+    return;
+  }
   // 提交前再解析一次，确保 user_nid 最新
   await autoParse();
 
@@ -663,6 +1043,8 @@ async function createJob(autoStart) {
   fd.append("times", $("times").value || "3");
   fd.append("poll_interval", $("poll_interval").value || "3");
   fd.append("fix_empty_answers", $("fix_empty").checked ? "true" : "false");
+  fd.append("bust_cache", $("bust_cache").checked ? "true" : "false");
+  if ($("use_rubric").checked) fd.append("analysis_id", $("analysis_id").value.trim());
   for (const f of selectedFiles) fd.append("files", f, f.name);
 
   $("btnCreate").disabled = true;
@@ -671,6 +1053,7 @@ async function createJob(autoStart) {
     const r = await apiFetch("/api/jobs", { method: "POST", body: fd });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || JSON.stringify(d));
+    if (currentJobId !== d.job_id) clearScoreDetailState();
     currentJobId = d.job_id;
     const uid = (d.meta && d.meta.user_nid) || "";
     const src = (d.meta && d.meta.user_nid_source) || "";
@@ -751,28 +1134,54 @@ async function refreshJob() {
     $("barDetail").textContent = p.progress || `${num} / ${den} runs`;
     $("stProgress").textContent = p.progress || (d.status === "done" ? "完成" : "—");
 
-    // scores table（含方差列，前端实时算总体方差）
-    const jobs = (p.jobs || d.summary || []).map((j) => {
-      if (j.scores) return j;
-      return { level: j.level || j.filename, scores: j.scores || [] };
+    // scores table：每轮独立列，分项明细按需从同一任务接口加载
+    const sourceJobs = p.jobs || d.summary || [];
+    const jobs = sourceJobs.map((j, index) => {
+      const item = j && typeof j === "object" ? j : {};
+      return { ...item, file_index: Number.isInteger(item.file_index) ? item.file_index : index };
     });
     const body = $("scoreBody");
+    const roundCount = Math.max(Number(meta.times) || 0, ...jobs.map((j) => (j.scores || []).length), 1);
+    $("scoreHead").innerHTML = [
+      "<th>答卷</th>",
+      ...Array.from({ length: roundCount }, (_, index) => `<th>第${index + 1}次</th>`),
+      "<th>均值</th><th>方差</th><th>明细</th>",
+    ].join("");
+    const pendingDetails = [];
     if (jobs.length) {
-      body.innerHTML = jobs
-        .map((j) => {
-          const scores = j.scores || [];
-          const nums = scores.filter((x) => x != null).map(Number);
-          const m = mean(nums);
-          const v = pvariance(nums);
-          return `<tr>
-            <td><b>${escapeHtml(j.level || j.filename || "—")}</b></td>
-            <td class="mono">${scores.map((s) => (s == null ? "…" : s)).join(" · ")}</td>
-            <td><b>${m == null ? "—" : m.toFixed(2)}</b></td>
-            <td>${varBadge(v)}</td>
-          </tr>`;
-        })
-        .join("");
+      body.innerHTML = jobs.map((j) => {
+        const scores = Array.isArray(j.scores) ? j.scores : [];
+        const nums = scores.filter((x) => x != null && Number.isFinite(Number(x))).map(Number);
+        const m = mean(nums);
+        const v = pvariance(nums);
+        const fileIndex = j.file_index;
+        const expanded = expandedScoreFiles.has(fileIndex);
+        const detail = scoreDetailCache.get(fileIndex);
+        const scoreCells = Array.from({ length: roundCount }, (_, index) => {
+          const value = index < scores.length ? scores[index] : null;
+          return `<td class="mono">${index < scores.length ? formatScore(value) : "…"}</td>`;
+        }).join("");
+        const detailLabel = expanded ? "收起" : j.breakdown_count ? `展开分项 · ${j.breakdown_count}` : "展开分项";
+        let html = `<tr>
+          <td title="${escapeHtml(j.level || j.filename || "—")}"><b>${escapeHtml(j.level || j.filename || "—")}</b></td>
+          ${scoreCells}
+          <td><b>${m == null ? "—" : m.toFixed(2)}</b></td>
+          <td>${varBadge(v)}</td>
+          <td><button class="score-expand" type="button" data-score-detail="${escapeHtml(fileIndex)}" aria-expanded="${expanded}">${detailLabel}</button></td>
+        </tr>`;
+        if (expanded) {
+          const panel = detail
+            ? renderScoreBreakdown(detail)
+            : '<div class="score-detail"><div class="score-detail-empty">正在加载分项得分…</div></div>';
+          html += `<tr class="score-detail-row"><td colspan="${roundCount + 4}">${panel}</td></tr>`;
+          if (!detail && !scoreDetailLoading.has(fileIndex)) pendingDetails.push(fileIndex);
+        }
+        return html;
+      }).join("");
+    } else {
+      body.innerHTML = `<tr><td colspan="${roundCount + 4}" class="empty">批阅结果会显示在这里</td></tr>`;
     }
+    pendingDetails.forEach((fileIndex) => fetchScoreBreakdown(fileIndex));
 
     const logs = d.logs || [];
     if (logs.length) $("log").textContent = logs.join("\n---\n");
@@ -798,7 +1207,9 @@ function resetStatusPanel() {
   $("bar").style.width = "0%";
   $("barLabel").textContent = "0%";
   $("barDetail").textContent = "0 / 0 runs";
-  $("scoreBody").innerHTML = '<tr><td colspan="4" class="empty">批阅结果会显示在这里</td></tr>';
+  clearScoreDetailState();
+  $("scoreHead").innerHTML = '<th>答卷</th><th>第1次</th><th>均值</th><th>方差</th><th>明细</th>';
+  $("scoreBody").innerHTML = '<tr><td colspan="5" class="empty">批阅结果会显示在这里</td></tr>';
   $("log").textContent = "// 运行日志";
   setPill(null);
   $("btnStart").disabled = true;
@@ -834,6 +1245,7 @@ async function loadHistory() {
     const d = await r.json();
     const list = d.jobs || [];
     const box = $("historyList");
+    $("historyCount").textContent = `${list.length} 条 · 最多 50`;
     if (!list.length) {
       box.innerHTML = '<div class="empty">暂无任务</div>';
       return;
@@ -844,15 +1256,16 @@ async function loadHistory() {
       <div class="hist-item ${j.job_id === currentJobId ? "active" : ""}" data-id="${escapeHtml(j.job_id)}">
         <div>
           <div class="t">${escapeHtml(j.title || j.job_id)}</div>
-          <div class="m">${escapeHtml(j.job_id)} · ${(j.files || []).length} files × ${j.times || "?"} · ${escapeHtml(j.created_at || "")}</div>
+          <div class="m">${escapeHtml(j.job_id)} · ${(j.files || []).length} files × ${j.times || "?"}${j.rubric_type ? ` · ${escapeHtml(j.rubric_type)}` : ""} · ${escapeHtml(j.created_at || "")}</div>
         </div>
         <span class="pill ${j.status === "done" ? "ok" : j.status === "running" ? "run" : j.status === "error" ? "err" : j.status === "cancelled" ? "cancel" : "idle"}">${escapeHtml(j.status || "")}</span>
-        <button class="hist-del" data-del="${escapeHtml(j.job_id)}" title="删除">×</button>
+        <button class="hist-del" data-del="${escapeHtml(j.job_id)}" title="删除" aria-label="删除历史任务 ${escapeHtml(j.title || j.job_id)}">×</button>
       </div>`
       )
       .join("");
     box.querySelectorAll(".hist-item").forEach((el) => {
       el.addEventListener("click", () => {
+        if (currentJobId !== el.dataset.id) clearScoreDetailState();
         currentJobId = el.dataset.id;
         startPolling();
       });
@@ -864,6 +1277,16 @@ async function loadHistory() {
     /* ignore */
   }
 }
+
+$("scoreBody").addEventListener("click", (ev) => {
+  const button = ev.target.closest("[data-score-detail]");
+  if (!button) return;
+  const fileIndex = Number(button.dataset.scoreDetail);
+  if (!Number.isInteger(fileIndex)) return;
+  if (expandedScoreFiles.has(fileIndex)) expandedScoreFiles.delete(fileIndex);
+  else expandedScoreFiles.add(fileIndex);
+  refreshJob();
+});
 
 $("btnCreate").addEventListener("click", () => createJob(true));
 $("btnCreateOnly").addEventListener("click", () => createJob(false));

@@ -1,0 +1,30 @@
+{
+  "compositionRequirement": {
+    "writingRequirementType": "DYNAMIC",
+    "writingRequirement": "",
+    "requirementFile": { "fileInfos": [], "content": "" },
+    "wordCountCheck": false,
+    "queryPaperCitations": false,
+    "parseFileName": false,
+    "checkKeywords": false,
+    "keywords": []
+  },
+  "compositionGradingConfig": {
+    "dimensionScore": { "isOpen": true, "dimensionScores": [] },
+    "gradedScore": { "isOpen": false },
+    "comprehensiveComment": {
+      "isOpen": true,
+      "modelConfiguration": { "selectedModel": "Doubao-Seed-1.6", "modelType": "非深度思考模型" },
+      "defaultPrompt": "从整体角度撰写一段中肯、平衡、有鼓励性的综合评语。请综合语言表达、内容结构、逻辑思路、语法词汇、主题契合度等方面的表现进行点评，对优点给予明确肯定，对不足之处温和指出，并给予鼓励性建议。",
+      "customPrompt": "从整体角度撰写一段中肯、平衡、有鼓励性的综合评语。请综合语言表达、内容结构、逻辑思路、语法词汇、主题契合度等方面的表现进行点评，对优点给予明确肯定，对不足之处温和指出，并给予鼓励性建议。",
+      "commentStyleConfiguration": { "toneStyle": "中性客观", "outputLanguage": "中文", "commentLength": "详细描述" }
+    },
+    "improvementSuggestions": {
+      "isOpen": true,
+      "modelConfiguration": { "selectedModel": "Doubao-Seed-1.6", "modelType": "非深度思考模型" },
+      "defaultPrompt": "建议应聚焦学生当前作文存在的主要问题，具备针对性；应表达清晰，操作性强，适合学生实际水平；内容可涵盖词汇、语法、逻辑、内容充实度、结构组织等方面；避免空泛表述，如 “多读书”，鼓励结合学生原文举例分析。",
+      "customPrompt": "建议应聚焦学生当前作文存在的主要问题，具备针对性；应表达清晰，操作性强，适合学生实际水平；内容可涵盖词汇、语法、逻辑、内容充实度、结构组织等方面；避免空泛表述，如 “多读书”，鼓励结合学生原文举例分析。",
+      "commentStyleConfiguration": { "toneStyle": "中性客观", "outputLanguage": "中文", "commentLength": "详细描述" }
+    }
+  }
+}

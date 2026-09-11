@@ -1,0 +1,25 @@
+{
+  "compositionRequirement": {},
+  "compositionGradingConfig": {
+    "scoreItem": {
+      "isOpen": true,
+      "scoreItems": [
+        { "scoreItemName": "", "scoreItemFullMark": null, "questionStem": "", "evaluationDescription": "" }
+      ]
+    },
+    "comprehensiveComment": {
+      "isOpen": true,
+      "modelConfiguration": { "selectedModel": "Doubao-Seed-1.6", "modelType": "非深度思考模型" },
+      "defaultPrompt": "请基于上述各模块批阅结果（得分、扣分点）生成综合评语\n##要求\n1. 结合题卷真实作答情况（如题 1 计算思路、题 2 数值错误、题 3 公式混乱等具体表现），客观指出知识掌握程度与能力短板，避免假大空表述；\n2. 穿插体现学生优势（如基础计算思路正确、主动尝试公式应用等），保持评价客观性。\n3. 在评语或建议结尾，添加真诚自然的鼓励内容，结合学生努力点（如思考痕迹、进步空间），避免机械化表扬，增强激励效果。",
+      "customPrompt": "请基于上述各模块批阅结果（得分、扣分点）生成综合评语\n##要求\n1. 结合题卷真实作答情况（如题 1 计算思路、题 2 数值错误、题 3 公式混乱等具体表现），客观指出知识掌握程度与能力短板，避免假大空表述；\n2. 穿插体现学生优势（如基础计算思路正确、主动尝试公式应用等），保持评价客观性。\n3. 在评语或建议结尾，添加真诚自然的鼓励内容，结合学生努力点（如思考痕迹、进步空间），避免机械化表扬，增强激励效果。",
+      "commentStyleConfiguration": { "toneStyle": "中性客观", "outputLanguage": "中文", "commentLength": "详细描述" }
+    },
+    "improvementSuggestions": {
+      "isOpen": true,
+      "modelConfiguration": { "selectedModel": "Doubao-Seed-1.6", "modelType": "非深度思考模型" },
+      "defaultPrompt": "请基于上述各模块批阅结果（得分、扣分点）生成改进建议\n##要求\n1. 针对各模块典型问题（如不确定度计算错误、公式推导不规范、未作答题目等），分点给出具体可操作的指导意见；\n2. 建议需具备实操性（如 “用具体案例练习 XX 计算”“建立错题本标注 XX 错误”），避免泛泛而谈。\n3. 在建议结尾，添加真诚自然的鼓励内容，结合学生努力点（如思考痕迹、进步空间），避免机械化表扬，增强激励效果。",
+      "customPrompt": "请基于上述各模块批阅结果（得分、扣分点）生成改进建议\n##要求\n1. 针对各模块典型问题（如不确定度计算错误、公式推导不规范、未作答题目等），分点给出具体可操作的指导意见；\n2. 建议需具备实操性（如 “用具体案例练习 XX 计算”“建立错题本标注 XX 错误”），避免泛泛而谈。\n3. 在建议结尾，添加真诚自然的鼓励内容，结合学生努力点（如思考痕迹、进步空间），避免机械化表扬，增强激励效果。",
+      "commentStyleConfiguration": { "toneStyle": "中性客观", "outputLanguage": "中文", "commentLength": "详细描述" }
+    }
+  }
+}

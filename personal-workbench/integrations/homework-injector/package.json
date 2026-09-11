@@ -1,0 +1,21 @@
+{
+  "name": "homework-injector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal workbench sidecar for Polymas homework injection",
+  "main": "webui.js",
+  "scripts": {
+    "start": "node webui.js"
+  },
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@xmldom/xmldom": "^0.8.15",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.12.1",
+    "pdf-parse": "^2.4.5"
+  },
+  "optionalDependencies": {
+    "playwright-core": "^1.62.1"
+  }
+}

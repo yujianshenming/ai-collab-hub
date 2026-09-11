@@ -13,6 +13,8 @@ Polymas 作业批阅前端 API。
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -59,12 +61,29 @@ def _setup_logging() -> None:
 _setup_logging()
 
 try:
-    from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+    from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
     from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
 except Exception:
     LOG.exception("依赖导入失败，侧车无法启动（请确认已安装 fastapi/uvicorn）")
     raise
+
+from polymas_grade_engine import (
+    aggregate_score_breakdown,
+    extract_local_file_text,
+    extract_scores,
+    llm_chat,
+    resolve_llm_cfg,
+    score_breakdown_from_run,
+)
+from rubric_analysis import (
+    MAX_TEXT,
+    build_analysis_messages,
+    build_sync_preview,
+    normalize_analysis_payload,
+    parse_json_object,
+    validate_rubric,
+)
 
 ROOT = Path(__file__).resolve().parent
 ENGINE = ROOT / "polymas_grade_engine.py"
@@ -72,24 +91,28 @@ STATIC = ROOT / "web" / "static"
 DATA_ROOT = ROOT / "output"
 UPLOADS = DATA_ROOT / "uploads"
 JOBS = DATA_ROOT / "web_jobs"
+ANALYSES = DATA_ROOT / "analyses"
 ACCESS_TOKEN = ""
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_UPLOAD_FILES = 100
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+ANALYSIS_ID_RE = re.compile(r"^analysis_[A-Za-z0-9_-]{1,80}$")
 
 
 def configure_runtime(data_root: str | None = None, access_token: str | None = None) -> None:
     """Configure writable data and the optional local IPC token before serving."""
-    global DATA_ROOT, UPLOADS, JOBS, ACCESS_TOKEN
+    global DATA_ROOT, UPLOADS, JOBS, ANALYSES, ACCESS_TOKEN
     configured_root = data_root or os.environ.get("PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_DATA")
     DATA_ROOT = Path(configured_root).expanduser().resolve() if configured_root else ROOT / "output"
     UPLOADS = DATA_ROOT / "uploads"
     JOBS = DATA_ROOT / "web_jobs"
+    ANALYSES = DATA_ROOT / "analyses"
     ACCESS_TOKEN = (access_token if access_token is not None else os.environ.get(
         "PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_TOKEN", ""
     )).strip()
     UPLOADS.mkdir(parents=True, exist_ok=True)
     JOBS.mkdir(parents=True, exist_ok=True)
+    ANALYSES.mkdir(parents=True, exist_ok=True)
 
 STATIC.mkdir(parents=True, exist_ok=True)
 
@@ -335,6 +358,133 @@ def save_job_meta(job_id: str, meta: dict) -> None:
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
 
 
+def load_job_state(job_id: str) -> dict:
+    path = job_dir(job_id) / "state.json"
+    if not path.exists():
+        raise HTTPException(404, "任务尚未生成评分状态")
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "评分状态记录损坏") from exc
+    if not isinstance(state, dict):
+        raise HTTPException(500, "评分状态格式不正确")
+    return state
+
+
+def score_record_for_run(job_id: str, job: dict, run: dict) -> dict:
+    """Read current normalized fields, then fall back to a legacy run archive."""
+    run = run if isinstance(run, dict) else {}
+    if run.get("score_breakdown"):
+        return score_breakdown_from_run(run)
+    record = score_breakdown_from_run(run)
+    level = str(job.get("level") or "")
+    run_index = run.get("run_index")
+    if not level or not isinstance(run_index, int):
+        return record
+    root = (job_dir(job_id) / "runs").resolve()
+    candidate = (root / f"{level}_run{run_index}.json").resolve()
+    if candidate.parent != root or not candidate.is_file():
+        return record
+    try:
+        archived = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return record
+    if not isinstance(archived, dict):
+        return record
+    scores = archived.get("scores")
+    task = archived.get("task")
+    task_scores = extract_scores(task) if isinstance(task, dict) else None
+    if task_scores and task_scores.get("breakdown"):
+        scores = task_scores
+    return score_breakdown_from_run(run, scores if isinstance(scores, dict) else task_scores)
+
+
+def analysis_dir(analysis_id: str) -> Path:
+    if not isinstance(analysis_id, str) or not ANALYSIS_ID_RE.fullmatch(analysis_id):
+        raise HTTPException(400, "非法评分标准分析编号")
+    return ANALYSES / analysis_id
+
+
+def load_analysis(analysis_id: str) -> dict:
+    p = analysis_dir(analysis_id) / "analysis.json"
+    if not p.exists():
+        raise HTTPException(404, f"analysis not found: {analysis_id}")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "评分标准分析记录损坏") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(500, "评分标准分析记录格式不正确")
+    return data
+
+
+def save_analysis(analysis_id: str, data: dict) -> None:
+    d = analysis_dir(analysis_id)
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / "analysis.json"
+    tmp = d / "analysis.json.tmp"
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    tmp.replace(target)
+
+
+def _extract_analysis_text(path: Path) -> tuple[str, list[str]]:
+    """尽量提取常见文档正文；OCR 作为后续阶段，当前明确提示而不是伪造内容。"""
+    suffix = path.suffix.lower()
+    warnings: list[str] = []
+    if suffix in {".txt", ".md", ".csv", ".docx"}:
+        text = extract_local_file_text(path, max_chars=MAX_TEXT)
+        return text, warnings
+    if suffix == ".pdf":
+        try:
+            import fitz  # type: ignore
+
+            chunks = []
+            with fitz.open(path) as doc:
+                for page in doc:
+                    chunks.append(page.get_text("text"))
+                    if sum(len(x) for x in chunks) >= MAX_TEXT:
+                        break
+            text = "\n".join(chunks)[:MAX_TEXT]
+            if not text.strip():
+                warnings.append("PDF 没有可复制文本，扫描件需要 OCR 阶段。")
+            return text, warnings
+        except ImportError:
+            warnings.append("当前环境未安装 PDF 文本提取依赖；扫描件还需要 OCR。")
+            return "", warnings
+        except Exception as exc:
+            warnings.append(f"PDF 文本提取失败：{type(exc).__name__}")
+            return "", warnings
+    if suffix == ".pptx":
+        try:
+            from pptx import Presentation  # type: ignore
+
+            prs = Presentation(str(path))
+            chunks = []
+            for slide in prs.slides:
+                for shape in slide.shapes:
+                    if hasattr(shape, "text") and shape.text:
+                        chunks.append(shape.text)
+                if sum(len(x) for x in chunks) >= MAX_TEXT:
+                    break
+            return "\n".join(chunks)[:MAX_TEXT], warnings
+        except ImportError:
+            warnings.append("当前环境未安装 PPTX 文本提取依赖。")
+            return "", warnings
+        except Exception as exc:
+            warnings.append(f"PPTX 文本提取失败：{type(exc).__name__}")
+            return "", warnings
+    if suffix in {".doc", ".ppt", ".png", ".jpg", ".jpeg"}:
+        warnings.append(f"暂不支持 {suffix} 的正文/OCR 提取，请先转换为 DOCX、PDF 或 PPTX。")
+        return "", warnings
+    warnings.append(f"不支持的评分标准文件类型：{suffix or '无扩展名'}。")
+    return "", warnings
+
+
+def _safe_analysis_error(exc: Exception) -> str:
+    # 不把请求体、密钥或模型原始回复写入本地记录/前端。
+    return f"{type(exc).__name__}: 评分标准分析请求失败"
+
+
 def resolve_job_file(job_id: str, candidate: str | Path) -> Path | None:
     """Resolve generated files without allowing metadata to escape the job directory."""
     root = job_dir(job_id).resolve()
@@ -525,6 +675,168 @@ def api_parse_url(body: dict):
     }
 
 
+ANALYSIS_EXTENSIONS = {".txt", ".md", ".csv", ".docx", ".pdf", ".pptx", ".doc", ".ppt", ".png", ".jpg", ".jpeg"}
+
+
+def _analyze_source(path: Path, file_name: str, expected_total: str, parsed_target: dict) -> dict:
+    text, extraction_warnings = _extract_analysis_text(path)
+    if not text.strip():
+        detail = "；".join(extraction_warnings) or "没有提取到正文文本。"
+        raise RuntimeError(f"无法分析评分标准文件：{detail}")
+    llm_cfg = resolve_llm_cfg({})
+    if not llm_cfg:
+        raise RuntimeError("未配置评分标准分析模型，请在 secrets.json 或 POLY_LLM_API_KEY 中配置。")
+    content = llm_chat(
+        llm_cfg,
+        build_analysis_messages(text, file_name=file_name, expected_total=expected_total),
+        temperature=0.1,
+        max_tokens=12000,
+    )
+    raw = parse_json_object(content)
+    rubric = normalize_analysis_payload(raw, source_text=text, file_name=file_name)
+    rubric["model"] = llm_cfg.get("model", "")
+    rubric["warnings"] = list(dict.fromkeys(extraction_warnings + rubric.get("warnings", [])))
+    return {"rubric": rubric, "extraction_warnings": extraction_warnings, "source_text": text, "target": parsed_target}
+
+
+@app.post("/api/analyses")
+async def create_analysis(
+    source_file: UploadFile = File(...),
+    expected_total: str = Form(""),
+    url: str = Form(""),
+):
+    """上传评分标准来源，分类并生成题卷/报告结构化草稿。
+
+    此接口不接收 JWT/Cookie：分析本身不需要平台会话，避免把凭证带进
+    LLM 请求或分析记录。平台凭证仍只在创建批阅任务时使用。
+    """
+    file_name = Path(source_file.filename or "rubric.txt").name
+    suffix = Path(file_name).suffix.lower()
+    if suffix not in ANALYSIS_EXTENSIONS:
+        raise HTTPException(415, "评分标准文件仅支持 TXT、MD、CSV、DOCX、PDF、PPTX（图片/旧格式需转换或 OCR）")
+    content = await source_file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"评分标准文件不能超过 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    analysis_id = "analysis_" + datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+    d = analysis_dir(analysis_id)
+    d.mkdir(parents=True, exist_ok=True)
+    stored = d / ("source" + suffix if suffix else "source.bin")
+    stored.write_bytes(content)
+    parsed_target = parse_homework_url(url)
+    # 不把可能含 query token 的原始 URL 写入分析记录；只保留路由所需的 ID。
+    target = {key: parsed_target.get(key) for key in ("course_id", "instance_nid", "agent_id", "library_id")}
+    try:
+        result = await asyncio.to_thread(_analyze_source, stored, file_name, expected_total, target)
+    except RuntimeError as exc:
+        # 删除只属于本次请求的临时分析目录，避免失败文件无限堆积。
+        shutil.rmtree(d, ignore_errors=True)
+        message = str(exc)
+        if message.startswith("未配置"):
+            raise HTTPException(503, message) from exc
+        raise HTTPException(422, message) from exc
+    except Exception as exc:
+        LOG.exception("评分标准分析失败 (analysis_id=%s)", analysis_id)
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(502, _safe_analysis_error(exc)) from exc
+
+    extracted = result.pop("source_text")
+    (d / "extracted.txt").write_text(extracted, encoding="utf-8")
+    record = {
+        "analysis_id": analysis_id,
+        "status": "ready",
+        "approved": False,
+        "sync_allowed": False,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "source": {
+            "name": file_name,
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "stored": stored.name,
+        },
+        "target": result["target"],
+        "extraction_warnings": result["extraction_warnings"],
+        "rubric": result["rubric"],
+    }
+    save_analysis(analysis_id, record)
+    return record
+
+
+@app.get("/api/analyses/{analysis_id}")
+def get_analysis(analysis_id: str):
+    return load_analysis(analysis_id)
+
+
+@app.patch("/api/analyses/{analysis_id}")
+def update_analysis(analysis_id: str, body: dict):
+    record = load_analysis(analysis_id)
+    rubric = body.get("rubric") if isinstance(body, dict) else None
+    if not isinstance(rubric, dict):
+        raise HTTPException(400, "请求中缺少 rubric 对象")
+    normalized = normalize_analysis_payload(
+        rubric,
+        file_name=(record.get("source") or {}).get("name", ""),
+    )
+    # 编辑器只允许修改结构化草稿，不允许从请求体改变来源文件或目标凭证。
+    record["rubric"] = normalized
+    record["approved"] = False
+    record["sync_allowed"] = False
+    record.pop("approval", None)
+    record["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    save_analysis(analysis_id, record)
+    return record
+
+
+@app.post("/api/analyses/{analysis_id}/approve")
+def approve_analysis(analysis_id: str):
+    record = load_analysis(analysis_id)
+    rubric = record.get("rubric")
+    errors = validate_rubric(rubric)
+    if errors:
+        raise HTTPException(422, {"message": "评分标准还不能确认", "errors": errors})
+    confidence = float((rubric or {}).get("confidence") or 0)
+    record["approved"] = True
+    record["sync_allowed"] = confidence >= 0.60
+    record["approval"] = {
+        "approved_at": datetime.now().isoformat(timespec="seconds"),
+        "confidence": confidence,
+        "requires_manual_type_review": confidence < 0.85,
+        "sync_blocked_reason": "置信度低于 0.60" if confidence < 0.60 else None,
+    }
+    record["status"] = "approved"
+    save_analysis(analysis_id, record)
+    return record
+
+
+@app.post("/api/analyses/{analysis_id}/sync-preview")
+def analysis_sync_preview(analysis_id: str):
+    record = load_analysis(analysis_id)
+    if not record.get("approved"):
+        raise HTTPException(409, "请先人工确认评分标准")
+    preview = build_sync_preview(record.get("rubric"))
+    preview["analysis_id"] = analysis_id
+    preview["sync_allowed"] = bool(record.get("sync_allowed"))
+    if not record.get("sync_allowed"):
+        preview["reason"] = "识别置信度低于 0.60，已阻止平台写回；请重新核对或手工编辑。"
+    return preview
+
+
+@app.post("/api/analyses/{analysis_id}/sync")
+def sync_analysis(analysis_id: str):
+    """保留显式写回入口；平台协议未确认前绝不猜测远端字段或发起写入。"""
+    record = load_analysis(analysis_id)
+    preview = build_sync_preview(record.get("rubric"))
+    preview["analysis_id"] = analysis_id
+    preview["sync_allowed"] = False
+    raise HTTPException(
+        409,
+        {
+            "message": "平台评分标准写回尚未启用",
+            "reason": preview["reason"],
+            "preview": preview,
+        },
+    )
+
+
 @app.post("/api/jobs")
 async def create_job(
     title: str = Form(""),
@@ -538,6 +850,8 @@ async def create_job(
     times: int = Form(3),
     poll_interval: float = Form(3.0),
     fix_empty_answers: str = Form("true"),
+    bust_cache: str = Form("true"),
+    analysis_id: str = Form(""),
     files: list[UploadFile] = File(...),
 ):
     if not files:
@@ -566,6 +880,15 @@ async def create_job(
     except (TypeError, ValueError):
         raise HTTPException(400, "批阅次数或轮询间隔无效")
     fix_flag = str(fix_empty_answers or "true").strip().lower() in {"1", "true", "yes", "on"}
+    bust_flag = str(bust_cache or "true").strip().lower() in {"1", "true", "yes", "on"}
+
+    rubric_record = None
+    if (analysis_id or "").strip():
+        rubric_record = load_analysis(analysis_id.strip())
+        if not rubric_record.get("approved"):
+            raise HTTPException(409, "评分标准分析尚未人工确认")
+        if not isinstance(rubric_record.get("rubric"), dict):
+            raise HTTPException(422, "评分标准分析记录缺少 rubric")
 
     job_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     d = job_dir(job_id)
@@ -601,10 +924,15 @@ async def create_job(
         "times": times,
         "poll_interval": float(poll_interval),
         "fix_empty_answers": fix_flag,
+        "bust_cache": bust_flag,
         "out_dir": str(d),
         "excel_name": f"评分表_{job_id}.xlsx",
         "files": file_entries,
     }
+    if rubric_record:
+        cfg["rubric_analysis_id"] = rubric_record["analysis_id"]
+        cfg["rubric"] = rubric_record["rubric"]
+        cfg["rubric_approval"] = rubric_record.get("approval") or {}
     # LLM 凭证不进 job.json（防泄漏进 output）；引擎从 secrets.json / 环境变量读取
     cfg_path(job_id).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -618,11 +946,20 @@ async def create_job(
         "user_nid_source": uid_src,
         "times": times,
         "fix_empty_answers": fix_flag,
+        "bust_cache": bust_flag,
         "files": [{"label": f["label"], "name": Path(f["path"]).name} for f in file_entries],
         "status": "created",
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "excel": None,
     }
+    if rubric_record:
+        meta.update({
+            "analysis_id": rubric_record["analysis_id"],
+            "rubric_type": (rubric_record.get("rubric") or {}).get("document_type"),
+            "rubric_items": len((rubric_record.get("rubric") or {}).get("items") or []),
+            "rubric_total": (rubric_record.get("rubric") or {}).get("expected_total_score"),
+            "rubric_reviewed": True,
+        })
     save_job_meta(job_id, meta)
 
     with LOCK:
@@ -685,7 +1022,7 @@ def get_job(job_id: str):
     sp = job_dir(job_id) / "state.json"
     if sp.exists() and not progress:
         try:
-            st = json.loads(sp.read_text(encoding="utf-8"))
+            st = load_job_state(job_id)
             done_runs = sum(1 for j in st["jobs"] for r in j["runs"] if r.get("phase") == "done")
             total_runs = len(st["jobs"]) * int(st.get("times") or 3)
             progress = {
@@ -695,10 +1032,19 @@ def get_job(job_id: str):
                 "progress_den": total_runs,
                 "jobs": [
                     {
+                        "file_index": index,
                         "level": j["level"],
                         "scores": [r.get("total_score") for r in j["runs"]],
+                        "score_mode": next(
+                            (r.get("score_mode") for r in j["runs"] if r.get("score_mode") and r.get("score_mode") != "total_only"),
+                            "total_only",
+                        ),
+                        "breakdown_count": max(
+                            (len(r.get("score_breakdown") or r.get("items") or {}) for r in j["runs"]),
+                            default=0,
+                        ),
                     }
-                    for j in st["jobs"]
+                    for index, j in enumerate(st["jobs"])
                 ],
             }
         except Exception:
@@ -711,6 +1057,57 @@ def get_job(job_id: str):
         "excel": rt.get("excel") or meta.get("excel"),
         "summary": rt.get("summary"),
         "logs": (rt.get("logs") or [])[-30:],
+    }
+
+
+@app.get("/api/jobs/{job_id}/score-breakdown")
+def get_score_breakdown(job_id: str, file_index: int = Query(0, ge=0)):
+    load_job_meta(job_id)
+    state = load_job_state(job_id)
+    jobs = state.get("jobs") or []
+    if file_index >= len(jobs):
+        raise HTTPException(404, "答卷编号不存在")
+    job = jobs[file_index]
+    raw_runs = job.get("runs") or []
+    records = []
+    run_rows = []
+    for run in raw_runs:
+        record = score_record_for_run(job_id, job, run)
+        records.append(
+            {
+                "schema_version": record["schema_version"],
+                "score_mode": record["score_mode"],
+                "total": record["total"],
+                "full_mark": record["full_mark"],
+                "breakdown": record["breakdown"],
+                "warnings": record["warnings"],
+            }
+        )
+        run_rows.append(
+            {
+                "run_index": run.get("run_index"),
+                "state": run.get("state"),
+                "phase": run.get("phase"),
+                "total": record["total"],
+                "warnings": record["warnings"],
+            }
+        )
+    aggregate = aggregate_score_breakdown(records, int(state.get("times") or len(raw_runs) or 0))
+    return {
+        "schema_version": aggregate["schema_version"],
+        "file_index": file_index,
+        "level": job.get("level"),
+        "filename": job.get("filename"),
+        "score_mode": aggregate["score_mode"],
+        "full_mark": aggregate["full_mark"],
+        "totals": aggregate["totals"],
+        "mean": aggregate["mean"],
+        "variance": aggregate["variance"],
+        "valid_runs": aggregate["valid_runs"],
+        "expected_runs": aggregate["expected_runs"],
+        "parts": aggregate["parts"],
+        "warnings": aggregate["warnings"],
+        "runs": run_rows,
     }
 
 
@@ -737,6 +1134,8 @@ def list_jobs():
                     "created_at": meta.get("created_at"),
                     "files": meta.get("files"),
                     "times": meta.get("times"),
+                    "analysis_id": meta.get("analysis_id"),
+                    "rubric_type": meta.get("rubric_type"),
                 }
             )
         except Exception:
