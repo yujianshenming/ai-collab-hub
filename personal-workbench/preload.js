@@ -28,98 +28,21 @@ contextBridge.exposeInMainWorld("workbench", {
   taskFileAction: (action, filePath, extra = {}) =>
     ipcRenderer.invoke("tasks:file-action", { action, filePath, ...(extra && typeof extra === "object" ? extra : {}) }),
   readTaskTextFile: (filePath) => ipcRenderer.invoke("tasks:read-text-file", filePath),
-  getTrainingContext: () => ipcRenderer.invoke("training:get-context"),
-  trainingApiRequest: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:api-request", {
-      requestId: typeof request.requestId === "string" ? request.requestId.slice(0, 64) : "",
-      endpoint: typeof request.endpoint === "string" ? request.endpoint : "",
-      method: typeof request.method === "string" ? request.method : "POST",
-      body: request.body && typeof request.body === "object" && !Array.isArray(request.body) ? request.body : request.body
-    });
-  },
-  cancelTrainingRequest: (requestId) => ipcRenderer.invoke("training:cancel-request", requestId),
-  generateTrainingAnswer: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:generate-answer", {
-      requestId: typeof request.requestId === "string" ? request.requestId.slice(0, 64) : "",
-      question: typeof request.question === "string" ? request.question : "",
-      history: Array.isArray(request.history) ? request.history : []
-    });
-  },
-  cancelTrainingAnswer: (requestId) => ipcRenderer.invoke("training:cancel-answer", requestId),
-  trainingProCommand: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:pro-command", {
-      webContentsId: Number(request.webContentsId),
-      command: typeof request.command === "string" ? request.command : "",
-      taskId: typeof request.taskId === "string" ? request.taskId : "",
-      sessionId: typeof request.sessionId === "string" ? request.sessionId : "",
-      text: typeof request.text === "string" ? request.text : ""
-    });
-  },
-  trainingProPoll: (webContentsId) => ipcRenderer.invoke("training:pro-poll", {
-    webContentsId: Number(webContentsId)
-  }),
-  saveTrainingCardPrompt: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:save-card-prompt", {
-      stepId: typeof request.stepId === "string" ? request.stepId : "",
-      prompt: typeof request.prompt === "string" ? request.prompt : "",
-      confirmed: request.confirmed === true
-    });
-  },
-  modifyTrainingPrompts: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:modify-prompts", {
-      requestId: typeof request.requestId === "string" ? request.requestId.slice(0, 64) : "",
-      modelId: typeof request.modelId === "string" ? request.modelId.slice(0, 120) : "",
-      userInput: typeof request.userInput === "string" ? request.userInput : "",
-      reportContent: typeof request.reportContent === "string" ? request.reportContent : "",
-      taskDocContent: typeof request.taskDocContent === "string" ? request.taskDocContent : "",
-      selectedCards: Array.isArray(request.selectedCards) ? request.selectedCards : []
-    });
-  },
-  cancelTrainingPromptModification: (requestId) => ipcRenderer.invoke("training:cancel-prompt-modification", requestId),
-  exportTrainingSessionDocx: (session) => ipcRenderer.invoke("training:export-session-docx", {
-    session: session && typeof session === "object" && !Array.isArray(session) ? session : {}
-  }),
-  exportTrainingPrompts: (payload = {}) => {
-    const request = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return ipcRenderer.invoke("training:export-prompts", {
-      subdirectory: typeof request.subdirectory === "string" ? request.subdirectory.slice(0, 240) : "",
-      cards: Array.isArray(request.cards) ? request.cards : []
-    });
-  },
-  getTrainingPromptHistory: () => ipcRenderer.invoke("training:get-prompt-history"),
-  saveTrainingPromptHistory: (entry) => ipcRenderer.invoke("training:save-prompt-history", entry),
-  clearTrainingPromptHistory: () => ipcRenderer.invoke("training:clear-prompt-history"),
-  deleteTrainingPromptHistory: (historyId) => ipcRenderer.invoke("training:delete-prompt-history", historyId),
-  readTrainingCardsDocument: () => ipcRenderer.invoke("training:read-cards-document"),
-  getTrainingPlatformConfig: () => ipcRenderer.invoke("training:get-platform-config"),
-  previewTrainingInjection: (payload = {}) => ipcRenderer.invoke("training:preview-injection", {
-    cardsMarkdown: typeof payload.cardsMarkdown === "string" ? payload.cardsMarkdown : "",
-    taskName: typeof payload.taskName === "string" ? payload.taskName : "",
-    taskDescription: typeof payload.taskDescription === "string" ? payload.taskDescription : "",
-    evaluationItems: Array.isArray(payload.evaluationItems) ? payload.evaluationItems : [],
-    cardConfig: payload.cardConfig && typeof payload.cardConfig === "object" ? payload.cardConfig : {}
-  }),
-  applyTrainingInjection: (payload = {}) => ipcRenderer.invoke("training:apply-injection", {
-    cardsMarkdown: typeof payload.cardsMarkdown === "string" ? payload.cardsMarkdown : "",
-    taskName: typeof payload.taskName === "string" ? payload.taskName : "",
-    taskDescription: typeof payload.taskDescription === "string" ? payload.taskDescription : "",
-    evaluationItems: Array.isArray(payload.evaluationItems) ? payload.evaluationItems : [],
-    cardConfig: payload.cardConfig && typeof payload.cardConfig === "object" ? payload.cardConfig : {},
-    confirmed: payload.confirmed === true
-  }),
-  generateTrainingBackgrounds: (payload = {}) => ipcRenderer.invoke("training:generate-backgrounds", {
-    trainName: typeof payload.trainName === "string" ? payload.trainName : "",
-    trainDescription: typeof payload.trainDescription === "string" ? payload.trainDescription : "",
-    steps: Array.isArray(payload.steps) ? payload.steps : [],
-    confirmed: payload.confirmed === true
-  }),
   testInjectField: (webContentsId, selector, value) =>
     ipcRenderer.invoke("platform:test-inject", { webContentsId, selector, value }),
+  readFindReplaceRoleClipboard: (webContentsId = 0) => ipcRenderer.invoke("find-replace:read-role-clipboard", {
+    webContentsId: Number(webContentsId) || 0
+  }),
+  pasteFindReplaceRole: (payload = {}) => ipcRenderer.invoke("find-replace:paste-role", {
+    token: typeof payload.token === "string" ? payload.token.slice(0, 128) : "",
+    webContentsId: Number(payload.webContentsId) || 0,
+    attemptId: typeof payload.attemptId === "string" ? payload.attemptId.slice(0, 128) : "",
+    triggerInMain: payload.triggerInMain === true
+  }),
+  releaseFindReplaceRoleClipboard: (token) => ipcRenderer.invoke(
+    "find-replace:release-role-clipboard",
+    typeof token === "string" ? token.slice(0, 128) : ""
+  ),
   onTaskFolderChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("task-folder-changed", listener);
@@ -142,6 +65,21 @@ contextBridge.exposeInMainWorld("workbench", {
   aiSetDefaultModel: (modelId) => ipcRenderer.invoke("ai:set-default-model", modelId),
   aiListModels: () => ipcRenderer.invoke("ai:list-models"),
   aiTestModel: (modelId) => ipcRenderer.invoke("ai:test-model", modelId),
+  aiSetBaseUrl: (url) => ipcRenderer.invoke("ai:set-base-url", url),
+  aiFetchModels: () => ipcRenderer.invoke("ai:fetch-models"),
+  // 对话（P1）：会话与消息；流式事件订阅
+  agentListSessions: () => ipcRenderer.invoke("agent:list-sessions"),
+  agentGetSession: (sessionId) => ipcRenderer.invoke("agent:get-session", sessionId),
+  agentCreateSession: (model) => ipcRenderer.invoke("agent:create-session", model),
+  agentDeleteSession: (sessionId) => ipcRenderer.invoke("agent:delete-session", sessionId),
+  agentRenameSession: (sessionId, title) => ipcRenderer.invoke("agent:rename-session", sessionId, title),
+  agentSend: (payload) => ipcRenderer.invoke("agent:send", payload),
+  agentCancel: (runId) => ipcRenderer.invoke("agent:cancel", runId),
+  onAgentEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on("agent:event", listener);
+    return () => ipcRenderer.removeListener("agent:event", listener);
+  },
   aiParseTodoLines: (payload) => ipcRenderer.invoke("ai:parse-todo-lines", payload),
   // 问题 #4：明确的取消入口，按 requestId 中止主进程里进行中的 AI 解析请求
   aiCancelParse: (requestId) => ipcRenderer.invoke("ai:cancel-parse", requestId),
@@ -294,10 +232,19 @@ contextBridge.exposeInMainWorld("workbench", {
   getHomeworkInjectorStatus: () => ipcRenderer.invoke("homework-injector:status"),
   startHomeworkInjector: () => ipcRenderer.invoke("homework-injector:start"),
   stopHomeworkInjector: () => ipcRenderer.invoke("homework-injector:stop"),
+  adoptTabSessionCookies: (sourceTabId, targetTabId) => ipcRenderer.invoke("tab:session-adopt-cookies", {
+    sourceTabId: String(sourceTabId || ""),
+    targetTabId: String(targetTabId || "")
+  }),
   onWebviewNewPage: (callback) => {
     const listener = (_event, payload) => callback(payload || {});
     ipcRenderer.on("webview:new-page", listener);
     return () => ipcRenderer.removeListener("webview:new-page", listener);
+  },
+  onWebviewUserInput: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on("webview:user-input", listener);
+    return () => ipcRenderer.removeListener("webview:user-input", listener);
   },
   onDownloadCompleted: (callback) => {
     const listener = (_event, payload) => callback(payload);

@@ -1,5 +1,5 @@
 // ============ 公司模型网关注册表（M2，主进程纯逻辑，无网络依赖） ============
-// 固定网关：仅允许公司地址，renderer 不得注入任意 Base URL（计划书 §6.2）。
+// 默认网关：公司地址（下方常量）；用户自定义地址由主进程 `ai:set-base-url` 校验后经 prefs 注入，renderer 不能直接注入地址（计划书 §6.2）。
 // 注册表始终可显示；/models 成功仅更新可用状态，失败不删除本地条目。
 "use strict";
 
@@ -26,22 +26,23 @@ function sanitizeModelId(value) {
   if (typeof value !== "string") return "";
   const id = value.trim();
   if (!id || id.length > 120) return "";
-  return /^[A-Za-z0-9][\w.\-:/]*$/.test(id) ? id : "";
+  return /^[A-Za-z0-9][\w.\-:/ ]*$/.test(id) ? id : "";
+}
+
+// 动态已知集：主进程在目录刷新后注入远端模型 ID；回退注册表恒可用
+let knownModelIds = [];
+function setKnownModelIds(ids) {
+  knownModelIds = Array.isArray(ids) ? ids.slice(0, 2000) : [];
 }
 
 function isKnownModelId(id) {
-  return LLM_MODEL_REGISTRY.some((model) => model.id === id);
+  return LLM_MODEL_REGISTRY.some((model) => model.id === id) || knownModelIds.includes(id);
 }
 
-// 只有 stableDefault 的注册模型可以被设为默认（不稳定模型仍可测试与显式选用）
-function isAllowedDefaultModel(id) {
-  const entry = LLM_MODEL_REGISTRY.find((model) => model.id === id);
-  return Boolean(entry && entry.stableDefault);
-}
-
+// 默认模型：语法净化成功即保留（目录校验收口在 ai:set-default-model IPC 层），否则回落默认
 function normalizeDefaultModel(id) {
   const clean = sanitizeModelId(id);
-  return isAllowedDefaultModel(clean) ? clean : DEFAULT_MODEL_ID;
+  return clean || DEFAULT_MODEL_ID;
 }
 
 // /models 兼容两种形状：字符串数组 与 OpenAI 标准 { object, data: [{ id }] }
@@ -83,8 +84,8 @@ module.exports = {
   LLM_MODEL_REGISTRY,
   DEFAULT_MODEL_ID,
   sanitizeModelId,
+  setKnownModelIds,
   isKnownModelId,
-  isAllowedDefaultModel,
   normalizeDefaultModel,
   normalizeModelsResponse,
   buildModelList

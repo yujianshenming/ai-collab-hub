@@ -1,7 +1,7 @@
 // ============ Polymas OpenAI 兼容客户端（M2，仅主进程使用） ============
 // 安全边界（计划书 §6）：
-// - Base URL 固定为公司网关；createLlmClient 的 baseUrl 参数仅供本地假服务测试注入，
-//   main.js 生产路径不得传入，renderer 更无法触达本模块。
+// - Base URL 默认公司网关（`LLM_GATEWAY_BASE_URL`）；主进程经 `getBaseUrl` 注入有效地址
+//   （prefs 用户设置 > 公司默认，E2E 回环 env 覆写仅供测试）；`baseUrl` 参数仅供本地假服务测试注入。
 // - API key 只经 Authorization 头发出；错误消息、返回值一律经 sanitizeErrorText 脱敏。
 // - 响应体硬上限 2 MiB；默认超时 60s，连接测试 15s；AbortController 支持取消。
 "use strict";
@@ -12,6 +12,8 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60000;
 const TEST_TIMEOUT_MS = 15000;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+const STREAM_IDLE_TIMEOUT_MS = 60000;
+const STREAM_TOTAL_TIMEOUT_MS = 15 * 60 * 1000;
 
 // 网关错误 → 用户可理解的安全文案；不透传原始响应体（可能包含回显的请求头）
 function safeErrorForStatus(status) {
@@ -102,11 +104,11 @@ function normalizeMessageContent(content) {
   return { ok: true, content: normalized };
 }
 
-function normalizeMessages(messages) {
+function normalizeMessages(messages, { maxMessages = 32 } = {}) {
   if (!Array.isArray(messages)) return { ok: false, error: "消息格式不合法" };
   if (!messages.length) return { ok: true, messages: [] };
   const normalized = [];
-  for (const message of messages.slice(0, 32)) {
+  for (const message of messages.slice(0, maxMessages)) {
     if (!message || typeof message !== "object") return { ok: false, error: "消息格式不合法" };
     const role = String(message.role || "").trim();
     if (!["system", "user", "assistant"].includes(role)) return { ok: false, error: "消息角色不合法" };
@@ -119,9 +121,20 @@ function normalizeMessages(messages) {
 
 // getApiKey: () => string|Promise<string>，由 main.js 注入（safeStorage/env）
 function createLlmClient(options = {}) {
-  const baseUrl = String(options.baseUrl || LLM_GATEWAY_BASE_URL).replace(/\/+$/, "");
+  const staticBaseUrl = String(options.baseUrl || LLM_GATEWAY_BASE_URL).replace(/\/+$/, "");
+  const getBaseUrlOption = typeof options.getBaseUrl === "function" ? options.getBaseUrl : null;
   const getApiKey = typeof options.getApiKey === "function" ? options.getApiKey : () => "";
   const fetchImpl = options.fetchImpl || fetch;
+
+  function resolveBaseUrl() {
+    if (getBaseUrlOption) {
+      try {
+        const fromPrefs = String(getBaseUrlOption() || "").trim().replace(/\/+$/, "");
+        if (fromPrefs) return fromPrefs;
+      } catch {}
+    }
+    return staticBaseUrl;
+  }
 
   async function request(pathname, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
     const apiKey = String((await getApiKey()) || "");
@@ -136,7 +149,7 @@ function createLlmClient(options = {}) {
     }
 
     try {
-      const response = await fetchImpl(`${baseUrl}${pathname}`, {
+      const response = await fetchImpl(`${resolveBaseUrl()}${pathname}`, {
         method,
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -199,6 +212,150 @@ function createLlmClient(options = {}) {
     return { ok: true, content };
   }
 
+  // POST /chat/completions（stream:true）：容错解析非标准 SSE。
+  // 形状契约：data: 后无空格、增量在 choices[0].message.content、
+  // tool_calls 分片按 index 累积、无 [DONE]（以流关闭为结束）、usage 为字符串数字。
+  async function streamChatCompletion({ model, messages, signal, timeoutMs = STREAM_IDLE_TIMEOUT_MS, maxMessages = 200, onEvent } = {}) {
+    const normalized = normalizeMessages(messages, { maxMessages });
+    if (!normalized.ok) return normalized;
+    const apiKey = String((await getApiKey()) || "");
+    if (!apiKey) return { ok: false, error: "尚未配置 API key" };
+
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    let idleTimer = null;
+    const armIdleTimer = () => {
+      clearTimeout(idleTimer);
+      const remainingTotal = STREAM_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
+      idleTimer = setTimeout(() => controller.abort(new Error("timeout")), Math.max(1, Math.min(timeoutMs, remainingTotal)));
+    };
+    const onOuterAbort = () => controller.abort(signal?.reason || new Error("cancelled"));
+    if (signal) {
+      if (signal.aborted) onOuterAbort();
+      else signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    armIdleTimer();
+
+    let content = "";
+    let receivedBytes = 0;
+    let finishReason = "";
+    let usage = null;
+    const toolCalls = [];
+    const emit = (event) => { try { onEvent?.(event); } catch {} };
+
+    const absorbChunk = (payload) => {
+      const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
+      const message = choice?.message;
+      if (typeof message?.content === "string" && message.content) {
+        content += message.content;
+        emit({ type: "content-delta", text: message.content });
+      }
+      if (Array.isArray(message?.tool_calls)) {
+        for (const fragment of message.tool_calls) {
+          const index = Number.isInteger(fragment?.index) ? fragment.index : 0;
+          const target = toolCalls[index] || (toolCalls[index] = { id: "", type: "function", function: { name: "", arguments: "" } });
+          if (fragment?.id) target.id = target.id || fragment.id;
+          if (fragment?.type) target.type = fragment.type;
+          if (fragment?.function?.name) target.function.name = target.function.name || fragment.function.name;
+          if (typeof fragment?.function?.arguments === "string") target.function.arguments += fragment.function.arguments;
+        }
+      }
+      if (choice?.finish_reason) finishReason = String(choice.finish_reason);
+      if (payload?.usage && typeof payload.usage === "object") {
+        const toNumber = (value) => Number(value) || 0;
+        usage = {
+          promptTokens: toNumber(payload.usage.prompt_tokens),
+          completionTokens: toNumber(payload.usage.completion_tokens),
+          totalTokens: toNumber(payload.usage.total_tokens)
+        };
+        emit({ type: "usage", usage });
+      }
+    };
+
+    try {
+      const response = await fetchImpl(`${resolveBaseUrl()}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model, messages: normalized.messages, temperature: 0, stream: true }),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const text = await readBodyCapped(response).catch(() => "");
+        const provider = extractProviderErrorHints(text, apiKey);
+        return {
+          ok: false,
+          status: response.status,
+          error: safeErrorForStatus(response.status),
+          ...(provider.code ? { code: provider.code } : {}),
+          ...(provider.message ? { message: provider.message } : {})
+        };
+      }
+      if (!response.body || typeof response.body.getReader !== "function") {
+        return { ok: false, error: "网关不支持流式响应" };
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let crCarry = "";
+      const drainEvents = () => {
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const rawEvent = buffer.slice(0, boundary).trim();
+          buffer = buffer.slice(boundary + 2);
+          if (rawEvent) {
+            for (const line of rawEvent.split("\n")) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("data:")) continue;
+              const data = trimmed.slice(5).trim();
+              if (!data || data === "[DONE]") continue;
+              try { absorbChunk(JSON.parse(data)); } catch {}
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        armIdleTimer();
+        let text = decoder.decode(value, { stream: true });
+        if (crCarry) {
+          text = crCarry + text;
+          crCarry = "";
+        }
+        if (text.endsWith("\r")) {
+          crCarry = "\r";
+          text = text.slice(0, -1);
+        }
+        buffer += text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        receivedBytes += value?.byteLength || 0;
+        if (receivedBytes > MAX_RESPONSE_BYTES) throw new Error("响应体超过大小上限");
+        drainEvents();
+      }
+      // 流结束：冲刷扣留的半截 \r（作为行结束符时归一为 \n），并做最后一次事件提取
+      buffer += crCarry.replace(/\r/g, "\n");
+      crCarry = "";
+      drainEvents();
+      const finalToolCalls = toolCalls.filter(Boolean).map((call) => ({
+        id: call.id, type: call.type,
+        function: { name: call.function.name, arguments: call.function.arguments }
+      }));
+      if (!String(content).trim() && !finalToolCalls.length) return { ok: false, error: "模型返回了空内容" };
+      emit({ type: "finish", reason: finishReason });
+      return { ok: true, content, toolCalls: finalToolCalls, usage, finishReason };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        const reason = String(controller.signal.reason?.message || controller.signal.reason || "");
+        if (reason.includes("timeout")) return { ok: false, error: "请求超时", timedOut: true, content };
+        return { ok: false, error: "请求已取消", cancelled: true, content };
+      }
+      return { ok: false, error: `无法连接模型网关：${sanitizeErrorText(error?.message, apiKey)}`, content };
+    } finally {
+      clearTimeout(idleTimer);
+      if (signal) signal.removeEventListener("abort", onOuterAbort);
+    }
+  }
+
   // 逐模型连接测试：短请求 + 15s 超时；返回 { ok, latencyMs, error? }
   async function testModel(modelId, { signal } = {}) {
     const startedAt = Date.now();
@@ -213,7 +370,7 @@ function createLlmClient(options = {}) {
     return result.ok ? { ok: true, latencyMs } : { ok: false, latencyMs, error: result.error };
   }
 
-  return { listModels, chatCompletion, testModel, baseUrl };
+  return { listModels, chatCompletion, streamChatCompletion, testModel, get baseUrl() { return resolveBaseUrl(); } };
 }
 
 module.exports = {
@@ -226,5 +383,7 @@ module.exports = {
   MAX_RESPONSE_BYTES,
   MAX_INLINE_IMAGE_BYTES,
   DEFAULT_TIMEOUT_MS,
-  TEST_TIMEOUT_MS
+  TEST_TIMEOUT_MS,
+  STREAM_IDLE_TIMEOUT_MS,
+  STREAM_TOTAL_TIMEOUT_MS
 };

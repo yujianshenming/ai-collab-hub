@@ -9,19 +9,12 @@ const crypto = require("node:crypto");
 const { spawn, exec } = require("node:child_process");
 const llmRegistry = require("./llm-model-registry.js");
 const { createLlmClient } = require("./llm-client.js");
+const modelCatalog = require("./model-catalog.js");
+const { createAgentStore } = require("./agent-store.js");
+const { createAgentRuntime } = require("./agent-runtime.js");
+const { createTokenboxCore } = require("./tokenbox-core.js");
+const { defaultHermesDbPath } = require("./tokenbox-hermes.js");
 const { aiParseTodoLines } = require("./llm-task-parser.js");
-const trainingLlmHelpers = require("./training-llm-helpers.js");
-const trainingAgentHelpers = require("./training-agent-helpers.js");
-const trainingCardHelpers = require("./training-card-helpers.js");
-const trainingInjectionHelpers = require("./training-injection-helpers.js");
-const trainingPromptExportHelpers = require("./training-prompt-export-helpers.js");
-const { buildTrainingSessionDocx } = require("./training-session-docx.js");
-const {
-  buildProCommandScript,
-  buildProInstallScript,
-  buildProPollScript,
-  normalizeProCommand
-} = require("./training-pro-helpers.js");
 const {
   buildProAutopilotCommandScript,
   normalizeProAutopilotCommand
@@ -40,17 +33,13 @@ const {
   normalizeScriptHistory
 } = require("./cards-generation.js");
 const { normalizeWebviewPopupUrl } = require("./webview-navigation-helpers.js");
+const { parseRoleClipboard, serializeRoleMention } = require("./webview-find-replace-helpers.js");
 const { resolveContained } = require("./safe-paths");
 const diagnosticsCore = require("./diagnostics-core.js");
 const diagnosticsSource = require("./diagnostics-source.js");
 const diagnosticsAi = require("./diagnostics-ai.js");
 const { createDiagnosticsStore, MAX_SCREENSHOT_BYTES } = require("./diagnostics-store.js");
-const {
-  MAX_TRAINING_RESPONSE_BYTES,
-  parseTrainingUrl,
-  trainingContextForRenderer,
-  validateTrainingRequest
-} = require("./training-platform.js");
+const { parseTrainingUrl } = require("./training-platform.js");
 const tabSessions = require("./tab-sessions.js");
 
 if (process.env.PERSONAL_WORKBENCH_USER_DATA) {
@@ -107,17 +96,7 @@ const extensionAccessTokens = new Map();
 const extensionCapabilities = new Map();
 const loadedExtensionTokens = new Map();
 const extensionResultsByTabId = new Map();
-const tokenboxBridge = {
-  child: null,
-  path: "",
-  buffer: "",
-  nextId: 1,
-  pending: new Map(),
-  lastError: "",
-  stopping: false
-};
-const TOKENBOX_BRIDGE_REQUEST_TIMEOUT_MS = 120000;
-const TOKENBOX_BRIDGE_MAX_LINE_BYTES = 8 * 1024 * 1024;
+let tokenboxCore;
 const homeworkVarianceService = {
   child: null,
   root: "",
@@ -516,6 +495,66 @@ function workbenchSession(tabId = "") {
   return sessionForTabId(tabId, { create: true });
 }
 
+// Remote pages must never obtain devices, location, messaging or screen APIs.
+// Only the workbench's own local pages (host file://, extension panels) keep
+// clipboard reads, because the guided-paste flow depends on them. Checks and
+// requests share one policy so navigator.permissions reports what actually
+// happens.
+const DENIED_SESSION_PERMISSIONS = new Set([
+  "media", "geolocation", "notifications", "midi", "midiSysex", "hid",
+  "serial", "usb", "idle-detection", "keyboardLock", "speaker-selection",
+  "window-management", "fileSystem", "display-capture", "openExternal", "unknown"
+]);
+const permissionConfiguredSessions = new WeakSet();
+const loggedPermissionDenials = new Set();
+
+function isLocalTrustedPageUrl(rawUrl) {
+  try {
+    const protocol = new URL(String(rawUrl || "")).protocol;
+    return protocol === "file:" || protocol === "chrome-extension:";
+  } catch {
+    return false;
+  }
+}
+
+function sessionPermissionAllowed(permission, requestingUrl) {
+  const type = String(permission || "");
+  if (type === "clipboard-read" || type === "deprecated-sync-clipboard-read") {
+    return isLocalTrustedPageUrl(requestingUrl);
+  }
+  return !DENIED_SESSION_PERMISSIONS.has(type);
+}
+
+function recordPermissionDenial(permission, requestingUrl) {
+  let origin = "";
+  try { origin = new URL(String(requestingUrl || "")).origin; } catch {}
+  const key = `${permission}|${origin}`;
+  if (loggedPermissionDenials.has(key) || loggedPermissionDenials.size >= 50) return;
+  loggedPermissionDenials.add(key);
+  recordDiagnostic({
+    source: "system",
+    level: "warn",
+    category: "system",
+    name: "permission-denied",
+    message: "网页权限请求被拒绝",
+    details: { permission: String(permission || ""), origin }
+  });
+}
+
+function configureSessionPermissions(targetSession) {
+  if (!targetSession || permissionConfiguredSessions.has(targetSession)) return;
+  permissionConfiguredSessions.add(targetSession);
+  targetSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const requestingUrl = details?.requestingUrl || contents?.getURL?.() || "";
+    const allowed = sessionPermissionAllowed(permission, requestingUrl);
+    if (!allowed) recordPermissionDenial(permission, requestingUrl);
+    callback(allowed);
+  });
+  targetSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    return sessionPermissionAllowed(permission, requestingOrigin || details?.requestingUrl || "");
+  });
+}
+
 function extensionTokenContext(token) {
   const value = String(token || "");
   const context = extensionAccessTokens.get(value);
@@ -726,6 +765,57 @@ function queueTabSessionCookiePersist(tabId) {
       .finally(() => { state.cookiePersistQueueSettled = true; });
   }
   return state.cookiePersistQueue;
+}
+
+// A page-initiated popup becomes a new workbench web tab with its own
+// partition, so the new tab starts logged out. Copy the opener tab's cookies
+// once, before its webview is created. The target partition must be empty:
+// this IPC must never be usable to hop into another tab's session.
+async function adoptTabSessionCookies(sourceTabId, targetTabId) {
+  const sourceId = tabSessions.normalizeTabId(sourceTabId);
+  const targetId = tabSessions.normalizeTabId(targetTabId);
+  if (!sourceId || !targetId || sourceId === targetId) {
+    return { ok: false, error: "标签会话 ID 无效" };
+  }
+  const source = tabSessionStates.get(sourceId);
+  const target = tabSessionStates.get(targetId);
+  if (!source?.session?.cookies || !target?.session?.cookies) {
+    return { ok: false, error: "标签会话尚未准备" };
+  }
+  try {
+    const existing = await target.session.cookies.get({});
+    if (Array.isArray(existing) && existing.length) {
+      return { ok: true, copied: 0, skipped: true };
+    }
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+  let cookies = [];
+  try {
+    cookies = await source.session.cookies.get({});
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+  let copied = 0;
+  for (const cookie of Array.isArray(cookies) ? cookies : []) {
+    const normalized = normalizeCookieForRestore(cookie);
+    if (!normalized) continue;
+    try {
+      await target.session.cookies.set(normalized);
+      copied += 1;
+    } catch {
+      // 单条 Cookie 写入失败不阻断新标签打开
+    }
+  }
+  recordDiagnostic({
+    source: "system",
+    level: "info",
+    category: "system",
+    name: "tab-session-adopt-cookies",
+    message: "新网页标签继承发起页 Cookie",
+    details: { sourceTabId: sourceId, targetTabId: targetId, copied }
+  });
+  return { ok: true, copied };
 }
 
 async function initializeTabSession(tabId, targetSession) {
@@ -965,6 +1055,10 @@ function createWindow() {
     });
   });
   mainWindow.on("closed", () => {
+    for (const [token, snapshot] of findReplaceClipboardSnapshots) {
+      restoreFindReplaceClipboard(snapshot);
+      findReplaceClipboardSnapshots.delete(token);
+    }
     mainWindow = null;
     stopTerminal();
   });
@@ -1082,153 +1176,15 @@ function isApprovedDesktopAppPath(candidate) {
   return realPath && desktopAppAllowlist.has(desktopAppPathKey(realPath)) ? realPath : "";
 }
 
-function tokenboxBridgeCandidates() {
-  return [...new Set([
-    process.env.TOKENBOX_BRIDGE_PATH,
-    path.join(app.isPackaged ? process.resourcesPath : __dirname, "sidecars", "tokenbox-bridge.exe"),
-    path.resolve(__dirname, "..", "..", "tokenbox", "src-tauri", "target", "release", "tokenbox-bridge.exe"),
-    path.resolve(__dirname, "..", "..", "tokenbox", "src-tauri", "target", "x86_64-pc-windows-gnu", "release", "tokenbox-bridge.exe")
-  ].filter(Boolean))];
-}
-
-function resolveTokenboxBridgePath() {
-  for (const candidate of tokenboxBridgeCandidates()) {
-    try {
-      if (path.extname(candidate).toLowerCase() === ".exe" && fs.statSync(candidate).isFile()) {
-        return path.resolve(candidate);
-      }
-    } catch {}
+function getTokenboxCore() {
+  if (!tokenboxCore) {
+    tokenboxCore = createTokenboxCore({
+      dataDir: path.join(app.getPath("userData"), "tokenbox"),
+      homeDir: os.homedir(),
+      hermesDbPath: process.env.PERSONAL_WORKBENCH_HERMES_DB || defaultHermesDbPath()
+    });
   }
-  return "";
-}
-
-function rejectTokenboxBridgePending(error) {
-  for (const [id, request] of tokenboxBridge.pending) {
-    clearTimeout(request.timer);
-    request.reject(error);
-    tokenboxBridge.pending.delete(id);
-  }
-}
-
-function closeTokenboxBridge() {
-  const child = tokenboxBridge.child;
-  tokenboxBridge.stopping = true;
-  tokenboxBridge.child = null;
-  tokenboxBridge.buffer = "";
-  if (!child) return;
-  rejectTokenboxBridgePending(new Error("TokenBox bridge stopped"));
-  try {
-    child.kill();
-  } catch {}
-}
-
-function handleTokenboxBridgeOutput(chunk) {
-  tokenboxBridge.buffer += String(chunk);
-  if (Buffer.byteLength(tokenboxBridge.buffer, "utf8") > TOKENBOX_BRIDGE_MAX_LINE_BYTES * 2) {
-    tokenboxBridge.lastError = "TokenBox bridge response buffer exceeded the safety limit";
-    closeTokenboxBridge();
-    return;
-  }
-  let newlineIndex;
-  while ((newlineIndex = tokenboxBridge.buffer.indexOf("\n")) >= 0) {
-    const line = tokenboxBridge.buffer.slice(0, newlineIndex).trim();
-    tokenboxBridge.buffer = tokenboxBridge.buffer.slice(newlineIndex + 1);
-    if (!line) continue;
-    if (Buffer.byteLength(line, "utf8") > TOKENBOX_BRIDGE_MAX_LINE_BYTES) {
-      tokenboxBridge.lastError = "TokenBox bridge response line exceeded the safety limit";
-      closeTokenboxBridge();
-      return;
-    }
-    let response;
-    try {
-      response = JSON.parse(line);
-    } catch (error) {
-      tokenboxBridge.lastError = `TokenBox bridge returned invalid JSON: ${error.message}`;
-      continue;
-    }
-    const request = tokenboxBridge.pending.get(response?.id);
-    if (!request) continue;
-    tokenboxBridge.pending.delete(response.id);
-    clearTimeout(request.timer);
-    if (response.ok) request.resolve(response.result);
-    else request.reject(new Error(response.error || "TokenBox bridge request failed"));
-  }
-}
-
-function startTokenboxBridge() {
-  if (tokenboxBridge.child && !tokenboxBridge.child.killed) return tokenboxBridge.child;
-  const bridgePath = resolveTokenboxBridgePath();
-  if (!bridgePath) {
-    throw new Error("找不到 tokenbox-bridge.exe，请先构建 TokenBox sidecar 或设置 TOKENBOX_BRIDGE_PATH");
-  }
-  const child = spawn(bridgePath, [], {
-    cwd: path.dirname(bridgePath),
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true
-  });
-  tokenboxBridge.child = child;
-  tokenboxBridge.path = bridgePath;
-  tokenboxBridge.buffer = "";
-  tokenboxBridge.lastError = "";
-  tokenboxBridge.stopping = false;
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", handleTokenboxBridgeOutput);
-  child.stderr.on("data", (chunk) => {
-    tokenboxBridge.lastError = String(chunk).trim().slice(-2000);
-  });
-  child.on("error", (error) => {
-    tokenboxBridge.lastError = error.message;
-    if (tokenboxBridge.child === child) {
-      tokenboxBridge.child = null;
-      rejectTokenboxBridgePending(error);
-    }
-  });
-  child.on("exit", (code, signal) => {
-    if (tokenboxBridge.child !== child) return;
-    tokenboxBridge.child = null;
-    if (!tokenboxBridge.stopping && code !== 0) {
-      tokenboxBridge.lastError = `TokenBox bridge exited unexpectedly (${code ?? signal ?? "unknown"})`;
-    }
-    rejectTokenboxBridgePending(new Error(tokenboxBridge.lastError || "TokenBox bridge exited"));
-  });
-  return child;
-}
-
-function requestTokenboxBridge(method, params = {}) {
-  const child = startTokenboxBridge();
-  const id = tokenboxBridge.nextId++;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      tokenboxBridge.pending.delete(id);
-      reject(new Error(`TokenBox bridge request timed out: ${method}`));
-    }, TOKENBOX_BRIDGE_REQUEST_TIMEOUT_MS);
-    tokenboxBridge.pending.set(id, { resolve, reject, timer });
-    try {
-      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`, (error) => {
-        if (!error) return;
-        const request = tokenboxBridge.pending.get(id);
-        if (!request) return;
-        clearTimeout(request.timer);
-        tokenboxBridge.pending.delete(id);
-        request.reject(error);
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      tokenboxBridge.pending.delete(id);
-      reject(error);
-    }
-  });
-}
-
-function tokenboxBridgeStatus() {
-  const bridgePath = resolveTokenboxBridgePath();
-  return {
-    available: Boolean(bridgePath),
-    running: Boolean(tokenboxBridge.child && !tokenboxBridge.child.killed),
-    path: bridgePath || tokenboxBridge.path,
-    error: tokenboxBridge.lastError
-  };
+  return tokenboxCore;
 }
 
 function homeworkVarianceRootCandidates() {
@@ -1316,9 +1272,33 @@ async function waitForHomeworkVarianceHealth(port, child, generation) {
   throw new Error(`作业批阅服务启动超时：${homeworkVarianceService.output.slice(-600)}`);
 }
 
+function builtinPythonRuntimeCandidates() {
+  return [...new Set([
+    app.isPackaged ? path.join(process.resourcesPath, "runtime", "python", "python.exe") : "",
+    path.join(__dirname, "runtime", "python", "python.exe")
+  ].filter(Boolean).map((candidate) => path.resolve(candidate)))];
+}
+
+function resolveBuiltinPythonRuntime() {
+  for (const candidate of builtinPythonRuntimeCandidates()) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return "";
+}
+
+// 内置 Python 为 embeddable 发行版（python311._pth 隔离 → sys.path 不含脚本目录），
+// 直接执行 web_server.py 会找不到同目录模块；用 -c 引导恢复“脚本目录语义”，
+// 对系统兜底解释器同样成立（runpy 为标准库，路径插入与默认 path0 等价）。
+// 同语义引导也用于 variance 集成的 web_server.py engine_cmd（_ENGINE_BOOTSTRAP），两处需保持同步。
+const HOMEWORK_VARIANCE_SCRIPT_BOOTSTRAP = "import os, runpy, sys; script = sys.argv[1]; sys.argv = sys.argv[1:]; sys.path.insert(0, os.path.dirname(os.path.abspath(script))); runpy.run_path(script, run_name='__main__')";
+
 function homeworkVariancePythonCandidates() {
-  const configured = String(process.env.PERSONAL_WORKBENCH_PYTHON || "").trim();
   const candidates = [];
+  const builtin = resolveBuiltinPythonRuntime();
+  if (builtin) candidates.push({ command: builtin, prefix: [] });
+  const configured = String(process.env.PERSONAL_WORKBENCH_PYTHON || "").trim();
   if (configured) candidates.push({ command: configured, prefix: [] });
   candidates.push({ command: process.platform === "win32" ? "python.exe" : "python3", prefix: [] });
   candidates.push({ command: "python", prefix: [] });
@@ -1442,8 +1422,12 @@ async function startHomeworkVariance() {
       PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_TOKEN: token,
       PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_SECRETS: path.join(dataRoot, "secrets.json")
     };
+    delete env.PYTHONHOME;
+    delete env.PYTHONPATH;
     const child = await spawnHomeworkVariancePython(root, [
       "-u",
+      "-c",
+      HOMEWORK_VARIANCE_SCRIPT_BOOTSTRAP,
       "web_server.py",
       "--host",
       "127.0.0.1",
@@ -1590,11 +1574,11 @@ async function waitForHomeworkInjectorHealth(port, child, generation) {
 }
 
 function homeworkInjectorNodeCandidates() {
+  const candidates = [{ command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } }];
   const configured = String(process.env.PERSONAL_WORKBENCH_NODE || "").trim();
-  const candidates = [];
-  if (configured) candidates.push(configured);
-  candidates.push(process.platform === "win32" ? "node.exe" : "node");
-  if (process.platform === "win32") candidates.push("node");
+  if (configured) candidates.push({ command: configured, env: {} });
+  candidates.push({ command: process.platform === "win32" ? "node.exe" : "node", env: {} });
+  if (process.platform === "win32") candidates.push({ command: "node", env: {} });
   return candidates;
 }
 
@@ -1603,13 +1587,13 @@ function spawnHomeworkInjectorNode(root, args, env) {
   let index = 0;
   const attempt = () => {
     if (index >= candidates.length) {
-      throw new Error("找不到 Node.js，请安装 Node.js 或设置 PERSONAL_WORKBENCH_NODE");
+      throw new Error("找不到可用的 Node 运行时：内置运行时启动失败且系统未安装 Node.js，可用 PERSONAL_WORKBENCH_NODE 指定外部解释器");
     }
-    const command = candidates[index++];
+    const candidate = candidates[index++];
     return new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
+      const child = spawn(candidate.command, args, {
         cwd: root,
-        env,
+        env: { ...env, ...candidate.env },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true
       });
@@ -1704,7 +1688,7 @@ async function startHomeworkInjector() {
     if (!root) throw new Error("找不到作业注入集成文件，请确认 integrations/homework-injector 已随应用安装");
     const mammothPath = path.join(root, "node_modules", "mammoth");
     if (!fs.existsSync(mammothPath)) {
-      throw new Error("作业注入器依赖未安装，请在 integrations/homework-injector 执行 npm install");
+      throw new Error("作业注入器依赖缺失（node_modules 不完整）：开发态请在 integrations/homework-injector 执行 npm install，正式版请重新安装工作台");
     }
     const port = await reserveLoopbackPort();
     const token = crypto.randomBytes(32).toString("hex");
@@ -1715,6 +1699,10 @@ async function startHomeworkInjector() {
       PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_DATA: dataRoot,
       PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_TOKEN: token
     };
+    const builtinPython = resolveBuiltinPythonRuntime();
+    if (builtinPython) env.PERSONAL_WORKBENCH_INJECTOR_PYTHON = builtinPython;
+    delete env.PYTHONHOME;
+    delete env.PYTHONPATH;
     const child = await spawnHomeworkInjectorNode(root, [
       "webui.js",
       "--host",
@@ -1794,7 +1782,7 @@ function normalizeTokenboxFilter(value) {
   }
   const normalized = {};
   const provider = String(value.provider || "").trim().toLowerCase();
-  if (provider && !["all", "codex", "claude", "claude_code"].includes(provider)) {
+  if (provider && !["all", "codex", "claude", "claude_code", "grok", "hermes"].includes(provider)) {
     throw new Error("TokenBox provider is not supported");
   }
   if (provider && provider !== "all") normalized.provider = provider;
@@ -1832,7 +1820,7 @@ function normalizeTokenboxModel(value) {
 function normalizeTokenboxProvider(value, { allowEmpty = true } = {}) {
   const provider = String(value || "").trim().toLowerCase();
   if (!provider && allowEmpty) return "";
-  if (!["all", "codex", "claude", "claude_code"].includes(provider)) {
+  if (!["all", "codex", "claude", "claude_code", "grok", "hermes"].includes(provider)) {
     throw new Error("TokenBox provider is not supported");
   }
   return provider;
@@ -1844,9 +1832,9 @@ function normalizeTokenboxSourceName(value) {
   return sourceName;
 }
 
-async function callTokenboxBridge(method, params = {}) {
+async function callTokenboxCore(method, params = {}) {
   try {
-    const result = await requestTokenboxBridge(method, params);
+    const result = await getTokenboxCore()[method](params);
     return { success: true, ...result };
   } catch (error) {
     return { success: false, error: error?.message || String(error) };
@@ -1950,11 +1938,124 @@ function canLoadInWebview(url) {
 const webviewContentsSet = new Set();
 const pendingUploadRequests = new Map();
 const approvedUploadPaths = new Map();
+const findReplaceClipboardSnapshots = new Map();
+const FIND_REPLACE_CLIPBOARD_TTL_MS = 10 * 60 * 1000;
+const FIND_REPLACE_CLIPBOARD_MAX_HTML = 256 * 1024;
+const FIND_REPLACE_CLIPBOARD_MAX_TEXT = 64 * 1024;
+const FIND_REPLACE_CLIPBOARD_MAX_RTF = 256 * 1024;
 const debuggerMessageHandlers = new WeakMap();
 const appAttachedDebuggers = new WeakSet();
 let uploadRequestSeq = 0;
 let uploadInterceptionEnabled = false;
 const UPLOAD_APPROVAL_TTL_MS = 2 * 60 * 1000;
+
+function boundedClipboardValue(value, maxBytes) {
+  const text = String(value || "");
+  const encoded = Buffer.from(text, "utf8");
+  if (encoded.length <= maxBytes) return text;
+  // Truncate on a UTF-8 boundary so an oversized payload cannot smuggle an
+  // unbounded string through a character-count slice or leave broken text.
+  return encoded.subarray(0, Math.max(0, Number(maxBytes) || 0)).toString("utf8");
+}
+
+function readFindReplaceClipboardPayload() {
+  const read = (reader, maxBytes) => {
+    let raw = "";
+    try { raw = String(reader() || ""); } catch {}
+    return {
+      value: boundedClipboardValue(raw, maxBytes),
+      bytes: Buffer.byteLength(raw, "utf8"),
+      hash: crypto.createHash("sha256").update(raw, "utf8").digest("hex")
+    };
+  };
+  const html = read(() => clipboard.readHTML(), FIND_REPLACE_CLIPBOARD_MAX_HTML);
+  const text = read(() => clipboard.readText(), FIND_REPLACE_CLIPBOARD_MAX_TEXT);
+  const rtf = read(() => clipboard.readRTF(), FIND_REPLACE_CLIPBOARD_MAX_RTF);
+  return {
+    html: html.value,
+    text: text.value,
+    rtf: rtf.value,
+    htmlBytes: html.bytes,
+    textBytes: text.bytes,
+    rtfBytes: rtf.bytes,
+    htmlHash: html.hash,
+    textHash: text.hash,
+    rtfHash: rtf.hash
+  };
+}
+
+function clipboardFieldFingerprint(value, bytes, hash) {
+  const raw = String(value || "");
+  const size = Number.isFinite(Number(bytes)) ? Number(bytes) : Buffer.byteLength(raw, "utf8");
+  const digest = /^[a-f0-9]{64}$/i.test(String(hash || ""))
+    ? String(hash).toLowerCase()
+    : crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+  return `${digest}:${size}`;
+}
+
+function findReplaceClipboardFingerprint(payload = {}) {
+  return crypto.createHash("sha256")
+    .update(clipboardFieldFingerprint(payload.html, payload.htmlBytes, payload.htmlHash), "utf8")
+    .update("\0")
+    .update(clipboardFieldFingerprint(payload.text, payload.textBytes, payload.textHash), "utf8")
+    .update("\0")
+    .update(clipboardFieldFingerprint(payload.rtf, payload.rtfBytes, payload.rtfHash), "utf8")
+    .digest("hex");
+}
+
+function pruneFindReplaceClipboardSnapshots() {
+  const now = Date.now();
+  for (const [token, snapshot] of findReplaceClipboardSnapshots) {
+    if (now - snapshot.createdAt > FIND_REPLACE_CLIPBOARD_TTL_MS) {
+      restoreFindReplaceClipboard(snapshot);
+      findReplaceClipboardSnapshots.delete(token);
+    }
+  }
+}
+
+function trustedFindReplaceSender(event) {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents);
+}
+
+function findReplaceSnapshotFor(event, token) {
+  pruneFindReplaceClipboardSnapshots();
+  const value = String(token || "");
+  const snapshot = findReplaceClipboardSnapshots.get(value);
+  if (!snapshot || snapshot.senderId !== event?.sender?.id) return null;
+  return snapshot;
+}
+
+function findReplaceTargetContents(webContentsId) {
+  const id = Number(webContentsId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const target = [...webviewContentsSet].find((contents) =>
+    !contents.isDestroyed?.() && Number(contents.id) === id
+  );
+  if (!target || !tabIdForWebContents(target)) return null;
+  return target;
+}
+
+function writeFindReplaceClipboard(snapshot) {
+  const data = { text: snapshot.text, html: snapshot.html };
+  if (snapshot.rtf) data.rtf = snapshot.rtf;
+  clipboard.write(data);
+  snapshot.lastWrittenFingerprint = findReplaceClipboardFingerprint(readFindReplaceClipboardPayload());
+  snapshot.wrote = true;
+}
+
+function restoreFindReplaceClipboard(snapshot) {
+  if (!snapshot?.wrote) return;
+  const current = readFindReplaceClipboardPayload();
+  if (findReplaceClipboardFingerprint(current) !== snapshot.lastWrittenFingerprint) return;
+  const original = snapshot.original;
+  if (!original?.html && !original?.text && !original?.rtf) {
+    try { clipboard.clear(); } catch {}
+    return;
+  }
+  const data = { text: original.text || "", html: original.html || "" };
+  if (original.rtf) data.rtf = original.rtf;
+  try { clipboard.write(data); } catch {}
+}
 
 function setWebviewFileChooserInterception(contents, enabled) {
   if (contents.isDestroyed()) return;
@@ -2002,8 +2103,18 @@ function refreshUploadInterception() {
   }
 }
 
+const WEBVIEW_USER_INPUT_TYPES = new Set(["mouseDown", "keyDown", "touchStart"]);
+
 function registerWebviewContents(contents) {
   webviewContentsSet.add(contents);
+  // Clicks inside a page never reach the host document, so the renderer cannot
+  // dismiss its own popovers from DOM events. Guest focus events are unusable
+  // (every webContents of a focused window reports itself focused), so forward
+  // real user input on the guest instead.
+  contents.on("input-event", (_event, input) => {
+    if (!WEBVIEW_USER_INPUT_TYPES.has(String(input?.type || ""))) return;
+    sendToRenderer("webview:user-input", { webContentsId: Number(contents.id) || 0 });
+  });
   contents.on("before-input-event", (event, input) => {
     if (!isFindReplaceShortcut(input)) return;
     event.preventDefault();
@@ -2012,6 +2123,11 @@ function registerWebviewContents(contents) {
   contents.once("destroyed", () => {
     webviewContentsSet.delete(contents);
     tabIdByWebContentsId.delete(Number(contents.id));
+    for (const [token, snapshot] of findReplaceClipboardSnapshots) {
+      if (Number(snapshot.targetWebContentsId) !== Number(contents.id)) continue;
+      restoreFindReplaceClipboard(snapshot);
+      findReplaceClipboardSnapshots.delete(token);
+    }
     if (Number(activeTabInfo.webContentsId) === Number(contents.id)) {
       activeTabInfo = { ...activeTabInfo, webContentsId: 0 };
       const activeId = tabSessions.normalizeTabId(activeTabInfo.tabId);
@@ -2314,86 +2430,6 @@ async function readResponseTextLimited(response, maxBytes) {
     reader.releaseLock?.();
   }
   return Buffer.concat(chunks).toString("utf8");
-}
-
-const TRAINING_WRITE_ENDPOINTS = new Set([
-  "/teacher-course/abilityTrain/editConfiguration",
-  "/teacher-course/abilityTrain/createScoreItem",
-  "/teacher-course/abilityTrain/editScriptStep",
-  "/teacher-course/abilityTrain/createScriptStep",
-  "/teacher-course/abilityTrain/createScriptStepFlow",
-  "/teacher-course/abilityTrain/editScriptStepFlow",
-  "/ai-tools/image/generate"
-]);
-
-function trainingRequestUrl(validated) {
-  const mockOrigin = trainingE2eMockOrigin();
-  return mockOrigin ? `${mockOrigin}${validated.endpoint}` : validated.url;
-}
-
-async function requestTrainingApi(payload = {}, signal, options = {}) {
-  if (TRAINING_WRITE_ENDPOINTS.has(String(payload.endpoint || "").trim()) && !options.allowWrite) {
-    return { ok: false, error: "平台写操作必须通过工作台的显式确认流程" };
-  }
-  const source = options.sourceContext || (options.sourceSession
-    ? { session: options.sourceSession, tabId: options.sourceTabId || "", url: options.sourceUrl || "" }
-    : activeSourceContext());
-  if (!source?.session || !source.tabId || !source.url) {
-    return { ok: false, error: "训练请求缺少明确的来源标签会话" };
-  }
-  const validated = validateTrainingRequest(payload, source.url);
-  if (!validated.ok) return { ok: false, error: validated.error };
-
-  const { authorization, cookieHeader } = await getExtensionAuth(source);
-  if (!authorization && !cookieHeader) {
-    return { ok: false, error: "未检测到能力训练平台登录状态" };
-  }
-
-  extensionDebugLog("training-api-request:start", {
-    endpoint: validated.endpoint,
-    method: validated.method,
-    requestBytes: validated.requestBytes,
-    hasAuthorization: Boolean(authorization),
-    cookieNames: cookieHeader
-      ? cookieHeader.split(";").map((item) => item.trim().split("=")[0]).filter(Boolean)
-      : []
-  });
-
-  const headers = {
-    Accept: "application/json",
-    "Content-Type": "application/json"
-  };
-  if (authorization) headers.Authorization = authorization;
-  if (cookieHeader) headers.Cookie = cookieHeader;
-
-  try {
-    const response = await fetch(trainingRequestUrl(validated), {
-      method: validated.method,
-      headers,
-      body: validated.serializedBody,
-      signal
-    });
-    const rawText = await readResponseTextLimited(response, MAX_TRAINING_RESPONSE_BYTES);
-    let data = null;
-    try {
-      data = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      return { ok: false, error: "训练平台返回的不是 JSON", status: response.status };
-    }
-    extensionDebugLog("training-api-request:response", {
-      endpoint: validated.endpoint,
-      status: response.status,
-      ok: response.ok,
-      responseKeys: data && typeof data === "object" ? Object.keys(data).slice(0, 40) : [],
-      dataType: Array.isArray(data?.data) ? "data-array" : typeof data?.data
-    });
-    if (!response.ok) return { ok: false, error: `训练平台请求失败（HTTP ${response.status}）`, status: response.status };
-    return { ok: true, status: response.status, data };
-  } catch (error) {
-    const message = error?.name === "AbortError" ? "训练平台请求已取消" : error?.message || String(error);
-    extensionDebugLog("training-api-request:error", { endpoint: validated.endpoint, error: message });
-    return { ok: false, error: message, cancelled: error?.name === "AbortError" };
-  }
 }
 
 function sendJson(res, statusCode, payload) {
@@ -2911,8 +2947,40 @@ function normalizeWeeklyReportDefaults(value = {}) {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   return {
     author: String(source.author || "").trim().slice(0, 80),
-    titlePattern: String(source.titlePattern || "").trim().slice(0, 120)
+    titlePattern: String(source.titlePattern || "").trim().slice(0, 120),
+    template: require("./weekly-report-template").normalizeTemplate(source.template)
   };
+}
+
+// ============ 对话/Agent 偏好字段（P1 落地；根目录字段供 P2/P3 使用） ============
+function defaultAgentWorkspaceRoots() {
+  const home = os.homedir();
+  return [path.join(home, "Documents", "ai-collab-hub"), path.join(home, "Desktop"), path.join(home, ".agents", "skills")];
+}
+
+function defaultAgentSkillRoots() {
+  const home = os.homedir();
+  return [path.join(home, ".agents", "skills"), path.join(home, ".qoder", "skills")];
+}
+
+function normalizeRootList(value, defaults) {
+  if (!Array.isArray(value)) return defaults;
+  const roots = value.map((item) => String(item || "").trim()).filter(Boolean).slice(0, 20);
+  return roots.length ? Array.from(new Set(roots)) : defaults;
+}
+
+// 仅接受 https，或本机回环 http；其余返回空串（表示使用默认公司网关）
+function normalizeLlmBaseUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 300) return "";
+  try {
+    const parsed = new URL(raw);
+    const loopback = ["127.0.0.1", "localhost", "::1"].includes(parsed.hostname);
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
 }
 
 function normalizeWorkbenchPrefs(prefs = {}) {
@@ -2922,11 +2990,18 @@ function normalizeWorkbenchPrefs(prefs = {}) {
   const platformFieldMap = normalizePlatformFieldMap(prefs.platformFieldMap);
   const theme = ["sakura", "sky", "morning", "night"].includes(prefs.theme) ? prefs.theme : "morning";
   const weeklyReportDefaults = normalizeWeeklyReportDefaults(prefs.weeklyReportDefaults);
-  const trainingAssistant = trainingLlmHelpers.normalizeTrainingAssistantConfig(prefs.trainingAssistant);
-  const trainingCardConfig = trainingInjectionHelpers.normalizeCardConfig(prefs.trainingCardConfig);
-  // 默认模型只存模型 ID（仅限 stableDefault 注册模型），API key 绝不入 prefs
+  // 默认模型只存模型 ID（目录校验在 ai:set-default-model IPC 层做），API key 绝不入 prefs
   const llmDefaultModel = llmRegistry.normalizeDefaultModel(prefs.llmDefaultModel);
-  return { cropSide: side, cropPixels: pixels, todoFilePath, platformFieldMap, theme, weeklyReportDefaults, trainingAssistant, trainingCardConfig, llmDefaultModel };
+  const llmBaseUrl = normalizeLlmBaseUrl(prefs.llmBaseUrl);
+  const agentWorkspaceRoots = normalizeRootList(prefs.agentWorkspaceRoots, defaultAgentWorkspaceRoots());
+  const agentSkillRoots = normalizeRootList(prefs.agentSkillRoots, defaultAgentSkillRoots());
+  const agentContextBudget = Math.max(16000, Math.min(2000000, Math.round(Number(prefs.agentContextBudget) || 131072)));
+  const agentAutoMemory = prefs.agentAutoMemory !== false;
+  const agentAutoCompact = prefs.agentAutoCompact !== false;
+  return {
+    cropSide: side, cropPixels: pixels, todoFilePath, platformFieldMap, theme, weeklyReportDefaults, llmDefaultModel,
+    llmBaseUrl, agentWorkspaceRoots, agentSkillRoots, agentContextBudget, agentAutoMemory, agentAutoCompact
+  };
 }
 
 function saveWorkbenchPrefs(prefs) {
@@ -2935,6 +3010,7 @@ function saveWorkbenchPrefs(prefs) {
     fs.writeFileSync(workbenchPrefsPath(), JSON.stringify(normalized, null, 2));
   } catch (error) {
     console.warn("保存工作台偏好失败:", error);
+    throw error;
   }
   return normalized;
 }
@@ -2945,29 +3021,6 @@ function loadWorkbenchPrefs() {
   } catch {
     return normalizeWorkbenchPrefs();
   }
-}
-
-function trainingPromptHistoryPath() {
-  return path.join(app.getPath("userData"), "training-prompt-history.json");
-}
-
-function loadTrainingPromptHistory() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(trainingPromptHistoryPath(), "utf8"));
-    return trainingCardHelpers.normalizeHistory(parsed);
-  } catch {
-    return [];
-  }
-}
-
-function saveTrainingPromptHistory(entries) {
-  const normalized = trainingCardHelpers.normalizeHistory(entries);
-  try {
-    fs.writeFileSync(trainingPromptHistoryPath(), JSON.stringify(normalized, null, 2));
-  } catch (error) {
-    console.warn("保存训练 Prompt 历史失败:", error?.message || String(error));
-  }
-  return normalized;
 }
 
 function trainingScriptHistoryPath() {
@@ -3043,22 +3096,89 @@ function clearLlmApiKey() {
   return { ok: true };
 }
 
-// 客户端固定公司网关；不接受 renderer 传入的任何 Base URL。
-// 唯一例外：E2E 假网关经环境变量注入，且只接受 127.0.0.1 回环地址（renderer 无法触达该变量）。
+// 有效 Base URL：E2E 回环覆写（测试）> 用户设置（prefs）> 空串（client 使用公司网关默认常量）。
+// 用户设置经 ai:set-base-url 专用 IPC 持久化（spec §5）；renderer 其余通道无法注入地址。
 function llmBaseUrlOverride() {
   const raw = String(process.env.PERSONAL_WORKBENCH_LLM_BASE_URL || "");
   return raw.startsWith("http://127.0.0.1:") ? raw : "";
 }
-const llmClient = createLlmClient({ getApiKey: readLlmApiKey, baseUrl: llmBaseUrlOverride() || undefined });
+function currentLlmBaseUrl() {
+  const override = llmBaseUrlOverride();
+  if (override) return override;
+  return loadWorkbenchPrefs().llmBaseUrl || "";
+}
+const llmClient = createLlmClient({ getApiKey: readLlmApiKey, getBaseUrl: currentLlmBaseUrl });
 
-// renderer 只能看到 configured 布尔与注册表快照，拿不到 key/密文/密钥路径
+// renderer 只能看到 configured 布尔、baseUrl 与目录快照，拿不到 key/密文/密钥路径
 function llmConfigForRenderer() {
   return {
     configured: Boolean(readLlmApiKey()),
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    baseUrl: currentLlmBaseUrl() || llmRegistry.LLM_GATEWAY_BASE_URL,
+    defaultBaseUrl: llmRegistry.LLM_GATEWAY_BASE_URL,
     defaultModel: loadWorkbenchPrefs().llmDefaultModel,
-    models: llmRegistry.buildModelList(llmRemoteModelIds)
+    catalog: loadModelCatalog()
   };
+}
+
+// ============ 模型目录（P1）：/models 抓取 → 清洗分类 → userData 缓存 ============
+function modelCatalogPath() {
+  return path.join(app.getPath("userData"), "model-catalog.json");
+}
+let modelCatalogCache = null;
+
+function applyCatalogKnownIds(catalog) {
+  const ids = [];
+  for (const family of catalog?.families || []) {
+    for (const model of family.models || []) ids.push(model.id);
+  }
+  llmRegistry.setKnownModelIds(ids);
+}
+
+function loadModelCatalog() {
+  if (!modelCatalogCache) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(modelCatalogPath(), "utf8"));
+      if (parsed && Array.isArray(parsed.families) && typeof parsed.total === "number") modelCatalogCache = parsed;
+    } catch {}
+    if (!modelCatalogCache) modelCatalogCache = modelCatalog.buildFallbackCatalog();
+    applyCatalogKnownIds(modelCatalogCache);
+  }
+  return modelCatalogCache;
+}
+
+async function refreshModelCatalog() {
+  const result = await llmClient.listModels();
+  if (!result.ok) return result;
+  const catalog = modelCatalog.buildCatalog(result.ids, { fetchedAt: new Date().toISOString() });
+  modelCatalogCache = catalog;
+  try {
+    fs.writeFileSync(modelCatalogPath(), JSON.stringify(catalog, null, 2), "utf8");
+  } catch (error) {
+    console.warn("保存模型目录失败:", error?.message || String(error));
+  }
+  applyCatalogKnownIds(catalog);
+  recordDiagnostic({ level: "info", category: "ai", name: "model-catalog-refreshed", details: { total: catalog.total, families: catalog.families.length } });
+  return { ok: true, catalog };
+}
+
+// ============ 对话会话与运行时（P1） ============
+let agentStoreInstance = null;
+let agentRuntimeInstance = null;
+function agentStore() {
+  if (!agentStoreInstance) agentStoreInstance = createAgentStore({ baseDir: path.join(app.getPath("userData"), "agent-sessions") });
+  return agentStoreInstance;
+}
+function agentRuntime() {
+  if (!agentRuntimeInstance) {
+    agentRuntimeInstance = createAgentRuntime({
+      client: llmClient,
+      store: agentStore(),
+      sendEvent: (payload) => sendToRenderer("agent:event", payload),
+      getBudget: () => loadWorkbenchPrefs().agentContextBudget
+    });
+  }
+  return agentRuntimeInstance;
 }
 
 function resolveConfiguredPathCandidate(candidate) {
@@ -3785,9 +3905,6 @@ async function runDiagnosticAnalysis(event, payload = {}, { finalize = false } =
 }
 
 function registerIpc() {
-  const trainingRequestControllers = new Map();
-  const trainingRequestKey = (senderId, requestId) => `${senderId}:${String(requestId || "").slice(0, 64)}`;
-
   ipcMain.on("terminal:start", (_event, size) => startTerminal(size));
   ipcMain.on("terminal:input", (_event, data) => {
     if (!terminalProcess) startTerminal();
@@ -3891,6 +4008,12 @@ function registerIpc() {
     const state = id ? tabSessionStates.get(id) : null;
     if (!state?.session) return { ok: false, error: "标签会话尚未准备" };
     return { ok: true, tabId: id, partition: state.partition };
+  });
+  ipcMain.handle("tab:session-adopt-cookies", async (event, payload = {}) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return { ok: false, error: "标签会话继承仅允许可信工作台窗口调用" };
+    }
+    return adoptTabSessionCookies(payload?.sourceTabId, payload?.targetTabId);
   });
   ipcMain.handle("local-server:status", () => ({ ...localServerStatus }));
   ipcMain.handle("tab:cleanup-resources", async (_event, tabId) => {
@@ -4111,6 +4234,138 @@ function registerIpc() {
       return { ok: false, error: `注入失败: ${error.message}` };
     }
   });
+  ipcMain.handle("find-replace:read-role-clipboard", (event, request = {}) => {
+    if (!trustedFindReplaceSender(event)) {
+      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
+    }
+    pruneFindReplaceClipboardSnapshots();
+    // There is only one active role source per trusted workbench window. If a
+    // renderer retries the read without reaching its normal release callback,
+    // retire the old bounded snapshot instead of accumulating clipboard data.
+    for (const [oldToken, oldSnapshot] of findReplaceClipboardSnapshots) {
+      if (oldSnapshot.senderId !== event.sender.id) continue;
+      restoreFindReplaceClipboard(oldSnapshot);
+      findReplaceClipboardSnapshots.delete(oldToken);
+    }
+    const requestedWebContentsId = Number(request?.webContentsId) || 0;
+    if (!requestedWebContentsId) {
+      return { ok: false, error: "未指定目标网页，无法读取角色剪贴板" };
+    }
+    const target = findReplaceTargetContents(requestedWebContentsId);
+    if (!target || Number(activeTabInfo.webContentsId) !== Number(target.id)) {
+      return { ok: false, error: "目标网页不是当前活动标签" };
+    }
+    const payload = readFindReplaceClipboardPayload();
+    const parsed = parseRoleClipboard(payload);
+    if (!parsed?.role || !parsed.html) {
+      return {
+        ok: false,
+        error: "剪贴板中没有可识别的真实蓝色角色，请先在平台正文复制一个角色"
+      };
+    }
+    const token = crypto.randomUUID();
+    findReplaceClipboardSnapshots.set(token, {
+      senderId: event.sender.id,
+      createdAt: Date.now(),
+      capturedFingerprint: findReplaceClipboardFingerprint(payload),
+      targetWebContentsId: target?.id || 0,
+      role: parsed.role,
+      html: boundedClipboardValue(parsed.html, FIND_REPLACE_CLIPBOARD_MAX_HTML),
+      text: boundedClipboardValue(parsed.text || serializeRoleMention(parsed.role), FIND_REPLACE_CLIPBOARD_MAX_TEXT),
+      rtf: boundedClipboardValue(payload.rtf, FIND_REPLACE_CLIPBOARD_MAX_RTF),
+      original: null,
+      lastWrittenFingerprint: "",
+      wrote: false,
+      nativePasteAttempts: new Set(),
+      preparedPasteAttempts: new Set()
+    });
+    return {
+      ok: true,
+      token,
+      role: {
+        id: parsed.role.id,
+        label: parsed.role.label,
+        text: parsed.role.text
+      },
+      preview: serializeRoleMention(parsed.role),
+      source: parsed.source
+    };
+  });
+  ipcMain.handle("find-replace:paste-role", (event, payload = {}) => {
+    if (!trustedFindReplaceSender(event)) {
+      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
+    }
+    const snapshot = findReplaceSnapshotFor(event, payload?.token);
+    if (!snapshot) return { ok: false, error: "角色剪贴板快照已失效，请重新读取角色" };
+    const target = findReplaceTargetContents(payload?.webContentsId);
+    if (!target) return { ok: false, error: "目标网页标签不存在或已切换" };
+    if (Number(activeTabInfo.webContentsId) !== Number(target.id)) {
+      return { ok: false, error: "目标网页不是当前活动标签" };
+    }
+    if (snapshot.targetWebContentsId && Number(snapshot.targetWebContentsId) !== Number(target.id)) {
+      return { ok: false, error: "角色快照不属于当前网页，请重新读取角色" };
+    }
+    const attemptId = String(payload?.attemptId || "").slice(0, 128);
+    if (attemptId && payload?.triggerInMain !== true) {
+      if (snapshot.preparedPasteAttempts?.has(attemptId)) {
+        return { ok: false, code: "duplicate-paste-attempt", error: "同一替换尝试已准备过原生粘贴，已阻止重复操作" };
+      }
+      snapshot.preparedPasteAttempts ||= new Set();
+      snapshot.preparedPasteAttempts.add(attemptId);
+      while (snapshot.preparedPasteAttempts.size > 2048) {
+        const first = snapshot.preparedPasteAttempts.values().next().value;
+        snapshot.preparedPasteAttempts.delete(first);
+      }
+    }
+    if (!snapshot.wrote) {
+      const current = readFindReplaceClipboardPayload();
+      if (findReplaceClipboardFingerprint(current) !== snapshot.capturedFingerprint) {
+        return { ok: false, code: "clipboard-changed", error: "检测到剪贴板已被用户更新，已停止替换" };
+      }
+      snapshot.targetWebContentsId = target.id;
+      snapshot.original = current;
+      try {
+        writeFindReplaceClipboard(snapshot);
+      } catch (error) {
+        return { ok: false, error: `角色剪贴板写入失败: ${error?.message || String(error)}` };
+      }
+    } else {
+      const currentFingerprint = findReplaceClipboardFingerprint(readFindReplaceClipboardPayload());
+      if (currentFingerprint !== snapshot.lastWrittenFingerprint) {
+        return { ok: false, code: "clipboard-changed", error: "检测到剪贴板已被用户更新，已停止替换" };
+      }
+    }
+    if (payload?.triggerInMain === true) {
+      if (attemptId && snapshot.nativePasteAttempts?.has(attemptId)) {
+        return { ok: false, code: "duplicate-paste-attempt", error: "同一替换尝试已发出原生粘贴，已阻止重复操作" };
+      }
+      try {
+        if (attemptId) {
+          snapshot.nativePasteAttempts ||= new Set();
+          snapshot.nativePasteAttempts.add(attemptId);
+          while (snapshot.nativePasteAttempts.size > 2048) {
+            const first = snapshot.nativePasteAttempts.values().next().value;
+            snapshot.nativePasteAttempts.delete(first);
+          }
+        }
+        target.paste();
+        return { ok: true, pasted: true, token: String(payload.token || ""), attemptId };
+      } catch (error) {
+        return { ok: false, error: `网页原生粘贴失败: ${error?.message || String(error)}` };
+      }
+    }
+    return { ok: true, clipboardReady: true, token: String(payload.token || "") };
+  });
+  ipcMain.handle("find-replace:release-role-clipboard", (event, token) => {
+    if (!trustedFindReplaceSender(event)) {
+      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
+    }
+    const snapshot = findReplaceSnapshotFor(event, token);
+    if (!snapshot) return { ok: true, released: false };
+    restoreFindReplaceClipboard(snapshot);
+    findReplaceClipboardSnapshots.delete(String(token || ""));
+    return { ok: true, released: true };
+  });
   // 读取任务文件夹内文本文件（卡片舱 cards.md 用）：限制在 temp/tasks 内 + 2MB 上限
   ipcMain.handle("tasks:read-text-file", (_event, filePath) => {
     const target = resolveTaskPath(filePath);
@@ -4297,556 +4552,6 @@ function registerIpc() {
   };
   ipcMain.handle("workbench:extension-pro-command", handleExtensionProCommand);
   ipcMain.handle("workbench:extension-pro-v2-command", handleExtensionProCommand);
-  ipcMain.handle("training:get-context", async () => {
-    const source = activeSourceContext();
-    if (!source) return { ok: false, error: "当前没有可用的网页标签会话" };
-    const auth = await getExtensionAuth(source);
-    return trainingContextForRenderer(
-      source.url,
-      activeTabInfo.title,
-      Boolean(auth.authorization || auth.cookieHeader)
-    );
-  });
-  ipcMain.handle("training:api-request", async (event, payload = {}) => {
-    const requestId = typeof payload?.requestId === "string" && payload.requestId.trim()
-      ? payload.requestId.trim().slice(0, 64)
-      : `training-${Date.now()}-${crypto.randomUUID()}`;
-    const key = trainingRequestKey(event.sender.id, requestId);
-    const previous = trainingRequestControllers.get(key);
-    previous?.controller.abort();
-    const controller = new AbortController();
-    trainingRequestControllers.set(key, { senderId: event.sender.id, controller });
-    const source = activeSourceContext();
-    try {
-      return await requestTrainingApi(payload, controller.signal, { sourceContext: source });
-    } finally {
-      const current = trainingRequestControllers.get(key);
-      if (current?.controller === controller) trainingRequestControllers.delete(key);
-    }
-  });
-  ipcMain.handle("training:cancel-request", (event, requestId) => {
-    const key = trainingRequestKey(event.sender.id, requestId);
-    const current = trainingRequestControllers.get(key);
-    if (!current || current.senderId !== event.sender.id) return { ok: true, cancelled: false };
-    current.controller.abort();
-    trainingRequestControllers.delete(key);
-    return { ok: true, cancelled: true };
-  });
-  const trainingAnswerControllers = new Map();
-  ipcMain.handle("training:generate-answer", async (event, payload = {}) => {
-    const input = trainingLlmHelpers.normalizeTrainingAnswerInput(payload);
-    if (!input.ok) return input;
-    const source = activeSourceContext();
-    if (!source?.session || !source.tabId || !source.url) {
-      return { ok: false, error: "训练请求缺少明确的来源标签会话" };
-    }
-    const page = parseTrainingUrl(source.url);
-    if (!page.isTraining) return { ok: false, error: "当前活动网页不是能力训练页面" };
-    const model = loadWorkbenchPrefs().llmDefaultModel;
-    if (!model || !llmRegistry.isKnownModelId(model)) {
-      return { ok: false, error: "当前默认模型不可用，请先在偏好中选择已注册模型" };
-    }
-    const requestId = input.requestId || `training-answer-${Date.now()}-${crypto.randomUUID()}`;
-    const key = trainingRequestKey(event.sender.id, requestId);
-    trainingAnswerControllers.get(key)?.controller.abort();
-    const controller = new AbortController();
-    trainingAnswerControllers.set(key, { senderId: event.sender.id, controller });
-    try {
-      const prompt = trainingLlmHelpers.buildTrainingAnswerMessages({
-        question: input.question,
-        history: input.history,
-        config: loadWorkbenchPrefs().trainingAssistant
-      });
-      if (!prompt.ok) return prompt;
-      const result = await llmClient.chatCompletion({
-        model,
-        messages: prompt.messages,
-        temperature: 0.7,
-        maxTokens: 1024,
-        timeoutMs: 60000,
-        signal: controller.signal
-      });
-      if (!result.ok) return result;
-      const content = trainingLlmHelpers.text(result.content, 64 * 1024);
-      if (!content) return { ok: false, error: "模型未返回有效训练回答" };
-      return { ok: true, content, model, profileId: prompt.profileId };
-    } finally {
-      const current = trainingAnswerControllers.get(key);
-      if (current?.controller === controller) trainingAnswerControllers.delete(key);
-    }
-  });
-  ipcMain.handle("training:cancel-answer", (event, requestId) => {
-    const key = trainingRequestKey(event.sender.id, requestId);
-    const current = trainingAnswerControllers.get(key);
-    if (!current || current.senderId !== event.sender.id) return { ok: true, cancelled: false };
-    current.controller.abort();
-    trainingAnswerControllers.delete(key);
-    return { ok: true, cancelled: true };
-  });
-  function findTrainingProWebContents(payload = {}) {
-    const source = activeSourceContext();
-    const context = parseTrainingUrl(source?.url || "");
-    if (!context.ok || !context.isTraining || !context.isPro) {
-      return { ok: false, error: "当前活动网页不是能力训练 Pro 页面" };
-    }
-    const webContentsId = Number(payload.webContentsId);
-    const target = [...webviewContentsSet].find(
-      (contents) => !contents.isDestroyed() && contents.id === webContentsId
-    );
-    if (!target) return { ok: false, error: "目标 Pro 页面不存在或已销毁" };
-    if (!source?.session || target.session !== source.session) {
-      return { ok: false, error: "目标 Pro 页面不属于当前来源标签会话" };
-    }
-    const targetContext = parseTrainingUrl(target.getURL());
-    if (!targetContext.ok || !targetContext.isPro || targetContext.trainTaskId !== context.trainTaskId) {
-      return { ok: false, error: "目标页面不是当前活动训练任务的 Pro 页面" };
-    }
-    return { ok: true, target, context };
-  }
-  async function executeTrainingProCommand(payload = {}) {
-    const targetResult = findTrainingProWebContents(payload);
-    if (!targetResult.ok) return targetResult;
-    const command = normalizeProCommand(payload, targetResult.context);
-    if (!command.ok) return command;
-    let script;
-    if (command.command === "install") script = buildProInstallScript();
-    else if (command.command === "poll") script = buildProPollScript();
-    else script = buildProCommandScript(command);
-    try {
-      const result = await targetResult.target.executeJavaScript(script, true);
-      return result && typeof result === "object" ? result : { ok: false, error: "Pro 页面桥接没有返回结果" };
-    } catch (error) {
-      return { ok: false, error: `Pro 页面桥接执行失败：${error?.message || String(error)}` };
-    }
-  }
-  ipcMain.handle("training:pro-command", (_event, payload = {}) => executeTrainingProCommand(payload));
-  ipcMain.handle("training:pro-poll", (_event, payload = {}) => executeTrainingProCommand({ ...payload, command: "poll" }));
-  ipcMain.handle("training:save-card-prompt", async (event, payload = {}) => {
-    if (payload?.confirmed !== true) return { ok: false, error: "平台写回必须经过工作台的明确确认" };
-    const source = activeSourceContext();
-    const context = parseTrainingUrl(source?.url || "");
-    if (!context.ok || !context.isTraining) return { ok: false, error: "当前活动网页不是能力训练页面" };
-    const stepId = trainingLlmHelpers.text(payload.stepId, 256);
-    if (/[\u0000-\u001f\u007f]/.test(stepId)) return { ok: false, error: "卡片 ID 含非法控制字符" };
-    const prompt = trainingLlmHelpers.text(payload.prompt, trainingCardHelpers.MAX_PROMPT_BYTES);
-    if (!stepId || !prompt) return { ok: false, error: "缺少卡片 ID 或提示词" };
-    const query = await requestTrainingApi({
-      endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
-      method: "POST",
-      body: { trainTaskId: context.trainTaskId, courseId: context.courseId || "", trainSubType: "ability" }
-    }, undefined, { sourceContext: source });
-    if (!query?.ok) return query;
-    const card = trainingCardHelpers.normalizeRawCardList(query.data).find((entry) => entry.normalized.id === stepId);
-    if (!card) return { ok: false, error: "平台未找到要保存的卡片" };
-    const edit = trainingCardHelpers.buildCardEditBody(context, card.raw, prompt);
-    if (!edit.ok) return edit;
-    const result = await requestTrainingApi({
-      endpoint: "/teacher-course/abilityTrain/editScriptStep",
-      method: "POST",
-      body: edit.body
-    }, undefined, { allowWrite: true, sourceContext: source });
-    return result?.ok ? { ok: true, stepId, prompt } : result;
-  });
-  const trainingPromptModifyControllers = new Map();
-  ipcMain.handle("training:modify-prompts", async (event, payload = {}) => {
-    const source = activeSourceContext();
-    const context = parseTrainingUrl(source?.url || "");
-    if (!context.ok || !context.isTraining) return { ok: false, error: "当前活动网页不是能力训练页面" };
-    const input = trainingCardHelpers.normalizeModificationInput(payload);
-    if (!input.ok) return input;
-    const prompt = trainingCardHelpers.buildModificationMessages(input);
-    if (!prompt.ok) return prompt;
-    let model = loadWorkbenchPrefs().llmDefaultModel;
-    const requestedModel = trainingLlmHelpers.text(payload.modelId, 120);
-    if (requestedModel) {
-      const clean = llmRegistry.sanitizeModelId(requestedModel);
-      if (!clean || !llmRegistry.isKnownModelId(clean)) return { ok: false, error: "未注册的模型，已拒绝请求" };
-      model = clean;
-    }
-    if (!model || !llmRegistry.isKnownModelId(model)) return { ok: false, error: "当前默认模型不可用" };
-    const requestId = trainingLlmHelpers.text(payload.requestId, 64) || `training-prompt-${Date.now()}-${crypto.randomUUID()}`;
-    const key = trainingRequestKey(event.sender.id, requestId);
-    trainingPromptModifyControllers.get(key)?.controller.abort();
-    const controller = new AbortController();
-    trainingPromptModifyControllers.set(key, { senderId: event.sender.id, controller });
-    try {
-      const result = await llmClient.chatCompletion({
-        model,
-        messages: prompt.messages,
-        temperature: 0.3,
-        maxTokens: 8192,
-        timeoutMs: 120000,
-        signal: controller.signal
-      });
-      if (!result.ok) return result;
-      const parsed = trainingCardHelpers.parseModificationResponse(result.content, input.selectedCards);
-      return parsed.ok ? { ok: true, modifications: parsed.modifications, model } : parsed;
-    } finally {
-      const current = trainingPromptModifyControllers.get(key);
-      if (current?.controller === controller) trainingPromptModifyControllers.delete(key);
-    }
-  });
-  ipcMain.handle("training:cancel-prompt-modification", (event, requestId) => {
-    const key = trainingRequestKey(event.sender.id, requestId);
-    const current = trainingPromptModifyControllers.get(key);
-    if (!current || current.senderId !== event.sender.id) return { ok: true, cancelled: false };
-    current.controller.abort();
-    trainingPromptModifyControllers.delete(key);
-    return { ok: true, cancelled: true };
-  });
-  ipcMain.handle("training:export-session-docx", async (_event, payload = {}) => {
-    const rawSession = payload?.session && typeof payload.session === "object" && !Array.isArray(payload.session)
-      ? payload.session
-      : {};
-    const session = trainingAgentHelpers.normalizeTrainingSession(rawSession, rawSession.taskId || "");
-    if (!session.messages.length) return { ok: false, error: "没有可导出的训练对话" };
-    let buffer;
-    try {
-      buffer = await buildTrainingSessionDocx(session);
-    } catch (error) {
-      return { ok: false, error: `生成 DOCX 失败：${error?.message || String(error)}` };
-    }
-    const baseName = trainingAgentHelpers.trainingSessionDisplayName(session)
-      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120) || "training-session";
-    if (process.env.PERSONAL_WORKBENCH_E2E === "1") {
-      const testPath = path.join(downloadRoot, `${baseName}.docx`);
-      try {
-        fs.mkdirSync(downloadRoot, { recursive: true });
-        fs.writeFileSync(testPath, buffer);
-        return { ok: true, path: testPath, bytes: buffer.length, e2e: true };
-      } catch (error) {
-        return { ok: false, error: `写入测试 DOCX 失败：${error?.message || String(error)}` };
-      }
-    }
-    const result = await dialog.showSaveDialog(mainWindow ?? undefined, {
-      defaultPath: path.join(app.getPath("documents"), `${baseName}.docx`),
-      filters: [{ name: "Word Document", extensions: ["docx"] }]
-    });
-    if (result.canceled || !result.filePath) return { ok: false, cancelled: true };
-    try {
-      fs.writeFileSync(result.filePath, buffer);
-      return { ok: true, path: result.filePath, bytes: buffer.length };
-    } catch (error) {
-      return { ok: false, error: `保存 DOCX 失败：${error?.message || String(error)}` };
-    }
-  });
-  ipcMain.handle("training:export-prompts", async (_event, payload = {}) => {
-    const context = parseTrainingUrl(activeTabInfo.url);
-    if (!context.ok || !context.isTraining) return { ok: false, error: "当前活动网页不是能力训练页面" };
-    const cards = trainingPromptExportHelpers.buildPromptExportFiles(payload?.cards);
-    if (!cards.length) return { ok: false, error: "没有可导出的卡片 Prompt" };
-    const subdirectory = trainingPromptExportHelpers.normalizeSubdirectory(payload?.subdirectory);
-    if (!subdirectory.ok) return subdirectory;
-    let baseDirectory = "";
-    if (process.env.PERSONAL_WORKBENCH_E2E === "1") {
-      baseDirectory = path.join(downloadRoot, "training-prompt-exports");
-    } else {
-      const selected = await dialog.showOpenDialog(mainWindow ?? undefined, {
-        properties: ["openDirectory", "createDirectory"],
-        title: "选择 Prompt 导出目录"
-      });
-      if (selected.canceled || !selected.filePaths?.[0]) return { ok: false, cancelled: true };
-      baseDirectory = selected.filePaths[0];
-    }
-    const outputDirectory = path.resolve(baseDirectory, subdirectory.value || ".");
-    try {
-      fs.mkdirSync(outputDirectory, { recursive: true });
-      const safeBase = resolveContained(null, baseDirectory);
-      const safeOutput = resolveContained(safeBase, outputDirectory);
-      if (!safeBase || !safeOutput) return { ok: false, error: "Prompt 导出目录不在允许范围内" };
-    } catch (error) {
-      return { ok: false, error: `创建 Prompt 导出目录失败：${error?.message || String(error)}` };
-    }
-    const completed = [];
-    const failed = [];
-    for (const card of cards) {
-      try {
-        fs.writeFileSync(path.join(outputDirectory, card.fileName), card.prompt, "utf8");
-        completed.push(card.fileName);
-      } catch (error) {
-        failed.push({ stepId: card.stepId, error: error?.message || String(error) });
-      }
-    }
-    return {
-      ok: failed.length === 0,
-      successCount: completed.length,
-      failures: failed,
-      files: completed,
-      directory: outputDirectory,
-      error: failed.length ? "部分 Prompt 导出失败" : ""
-    };
-  });
-  ipcMain.handle("training:get-prompt-history", () => ({ ok: true, entries: loadTrainingPromptHistory() }));
-  ipcMain.handle("training:save-prompt-history", (_event, entry = {}) => ({
-    ok: true,
-    entries: saveTrainingPromptHistory([...loadTrainingPromptHistory(), entry])
-  }));
-  ipcMain.handle("training:clear-prompt-history", () => {
-    saveTrainingPromptHistory([]);
-    return { ok: true };
-  });
-  ipcMain.handle("training:delete-prompt-history", (_event, historyId) => {
-    const id = trainingLlmHelpers.text(historyId, 96);
-    const next = loadTrainingPromptHistory().filter((entry) => entry.id !== id);
-    return { ok: true, entries: saveTrainingPromptHistory(next) };
-  });
-
-  function currentTrainingWriteContext(source = activeSourceContext()) {
-    if (!source?.session || !source.tabId || !source.url) {
-      return { ok: false, error: "训练请求缺少明确的来源标签会话" };
-    }
-    const context = parseTrainingUrl(source.url);
-    if (!context.ok || !context.isTraining) return { ok: false, error: "当前活动网页不是能力训练页面" };
-    if (context.isPro) return { ok: false, error: "能力训练 Pro 页面暂不支持普通卡片注入" };
-    return { ok: true, context };
-  }
-
-  function trainingRandomId() {
-    return `pw-${crypto.randomBytes(16).toString("base64url")}`.slice(0, 64);
-  }
-
-  function findNestedString(value, keys, depth = 0) {
-    if (depth > 5 || value === null || value === undefined) return "";
-    if (typeof value === "object") {
-      for (const key of keys) {
-        const candidate = value[key];
-        if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-        if (typeof candidate === "number") return String(candidate);
-      }
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          const found = findNestedString(item, keys, depth + 1);
-          if (found) return found;
-        }
-      } else {
-        for (const item of Object.values(value)) {
-          const found = findNestedString(item, keys, depth + 1);
-          if (found) return found;
-        }
-      }
-    }
-    return "";
-  }
-
-  async function prepareTrainingInjection(payload = {}, source = activeSourceContext()) {
-    const contextResult = currentTrainingWriteContext(source);
-    if (!contextResult.ok) return contextResult;
-    const input = trainingInjectionHelpers.normalizeInjectionInput(payload);
-    if (!input.ok) return input;
-    const stepsResult = await requestTrainingApi({
-      endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
-      method: "POST",
-      body: {
-        trainTaskId: contextResult.context.trainTaskId,
-        courseId: contextResult.context.courseId || "",
-        trainSubType: "ability"
-      }
-    }, undefined, { sourceContext: source });
-    if (!stepsResult?.ok) return stepsResult;
-    const currentSteps = trainingInjectionHelpers.findStartEndNodes(stepsResult.data);
-    const plan = trainingInjectionHelpers.buildInjectionPlan(
-      input,
-      contextResult.context,
-      currentSteps,
-      trainingRandomId
-    );
-    return plan.ok ? { ok: true, context: contextResult.context, input, plan } : plan;
-  }
-
-  ipcMain.handle("training:read-cards-document", () => {
-    if (!activeTaskFolder) return { ok: false, error: "请先执行并激活一个任务" };
-    const target = resolveTaskPath(path.join(activeTaskFolder, "cards.md"));
-    if (!target || !fs.existsSync(target)) return { ok: false, error: "当前活动任务没有 cards.md" };
-    try {
-      const stat = fs.statSync(target);
-      if (!stat.isFile()) return { ok: false, error: "cards.md 不是普通文件" };
-      if (stat.size > trainingInjectionHelpers.MAX_CARDS_MARKDOWN_BYTES) return { ok: false, error: "cards.md 超过 2 MiB" };
-      return { ok: true, text: fs.readFileSync(target, "utf8").replace(/^\uFEFF/, ""), path: target };
-    } catch (error) {
-      return { ok: false, error: `读取 cards.md 失败: ${error?.message || String(error)}` };
-    }
-  });
-
-  ipcMain.handle("training:get-platform-config", async () => {
-    const source = activeSourceContext();
-    const contextResult = currentTrainingWriteContext(source);
-    if (!contextResult.ok) return contextResult;
-    const auth = await getExtensionAuth(source);
-    const [configResult, stepsResult] = await Promise.all([
-      requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/queryConfiguration",
-        method: "POST",
-        body: { trainTaskId: contextResult.context.trainTaskId }
-      }, undefined, { sourceContext: source }),
-      requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
-        method: "POST",
-        body: { trainTaskId: contextResult.context.trainTaskId, courseId: contextResult.context.courseId || "", trainSubType: "ability" }
-      }, undefined, { sourceContext: source })
-    ]);
-    if (!configResult?.ok && !stepsResult?.ok) return { ok: false, error: configResult?.error || stepsResult?.error || "读取平台配置失败" };
-    const nodes = stepsResult?.ok ? trainingInjectionHelpers.findStartEndNodes(stepsResult.data) : {};
-    return {
-      ok: true,
-      trainTaskId: contextResult.context.trainTaskId,
-      courseId: contextResult.context.courseId,
-      taskName: findNestedString(configResult?.data, ["taskName", "trainTaskName", "name"]),
-      description: findNestedString(configResult?.data, ["description", "taskDescription"]),
-      startNodeId: nodes.startNodeId || "",
-      endNodeId: nodes.endNodeId || "",
-      authenticated: Boolean(auth.authorization || auth.cookieHeader)
-    };
-  });
-
-  ipcMain.handle("training:preview-injection", async (_event, payload = {}) => {
-    const source = activeSourceContext();
-    const prepared = await prepareTrainingInjection(payload, source);
-    if (!prepared.ok) return prepared;
-    const { plan } = prepared;
-    return {
-      ok: true,
-      summary: plan.summary,
-      taskName: plan.taskName,
-      taskDescription: plan.taskDescription,
-      steps: plan.nodes.map((node) => ({ id: node.id, name: node.card.name, stageNum: node.card.stageNum })),
-      evaluationItems: plan.evaluationItems.map((item) => ({ ...item })),
-      warnings: ["预览不会写入平台；确认后主进程会按顺序创建节点、连线和评价项。"]
-    };
-  });
-
-  ipcMain.handle("training:apply-injection", async (_event, payload = {}) => {
-    if (payload?.confirmed !== true) return { ok: false, error: "平台注入必须经过工作台的明确确认" };
-    const source = activeSourceContext();
-    const prepared = await prepareTrainingInjection(payload, source);
-    if (!prepared.ok) return prepared;
-    const { context, plan } = prepared;
-    const completed = [];
-    const createdStepIds = [];
-    const fail = (error) => ({
-      ok: false,
-      partial: completed.length > 0,
-      error,
-      completed,
-      createdStepIds,
-      summary: plan.summary
-    });
-
-    const configResult = await requestTrainingApi({
-      endpoint: "/teacher-course/abilityTrain/editConfiguration",
-      method: "POST",
-      body: plan.configBody
-    }, undefined, { allowWrite: true, sourceContext: source });
-    if (!configResult?.ok) return fail(`更新平台任务配置失败：${configResult?.error || "未知错误"}`);
-    completed.push("configuration");
-
-    for (const node of plan.nodes) {
-      const result = await requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/createScriptStep",
-        method: "POST",
-        body: node.body
-      }, undefined, { allowWrite: true, sourceContext: source });
-      if (!result?.ok) return fail(`创建节点「${node.card.name}」失败：${result?.error || "未知错误"}`);
-      createdStepIds.push(node.id);
-      completed.push(`node:${node.id}`);
-    }
-
-    for (const flow of plan.flows) {
-      const result = await requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/createScriptStepFlow",
-        method: "POST",
-        body: flow.createBody
-      }, undefined, { allowWrite: true, sourceContext: source });
-      if (!result?.ok) return fail(`创建连线失败：${result?.error || "未知错误"}`);
-      const actualFlowId = findNestedString(result.data, ["flowId", "id"]) || flow.flowId;
-      if (flow.editBody) {
-        const editBody = { ...flow.editBody, flowId: actualFlowId };
-        const editResult = await requestTrainingApi({
-          endpoint: "/teacher-course/abilityTrain/editScriptStepFlow",
-          method: "POST",
-          body: editBody
-        }, undefined, { allowWrite: true, sourceContext: source });
-        if (!editResult?.ok) return fail(`写入连线过渡提示失败：${editResult?.error || "未知错误"}`);
-      }
-      completed.push(`flow:${actualFlowId}`);
-    }
-
-    let scoreCount = 0;
-    for (const item of plan.evaluationItems) {
-      const result = await requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/createScoreItem",
-        method: "POST",
-        body: trainingInjectionHelpers.buildScoreItemBody(context, item)
-      }, undefined, { allowWrite: true, sourceContext: source });
-      if (!result?.ok) return fail(`创建评价项「${item.itemName}」失败：${result?.error || "未知错误"}`);
-      scoreCount += 1;
-      completed.push(`evaluation:${item.itemName}`);
-    }
-    return {
-      ok: true,
-      summary: { ...plan.summary, evaluationCount: scoreCount },
-      createdStepIds,
-      steps: plan.nodes.map((node) => ({ id: node.id, name: node.card.name, stageNum: node.card.stageNum }))
-    };
-  });
-
-  ipcMain.handle("training:generate-backgrounds", async (_event, payload = {}) => {
-    if (payload?.confirmed !== true) return { ok: false, error: "背景图写回必须经过工作台的明确确认" };
-    const source = activeSourceContext();
-    const contextResult = currentTrainingWriteContext(source);
-    if (!contextResult.ok) return contextResult;
-    const selected = Array.isArray(payload.steps) ? payload.steps.slice(0, trainingInjectionHelpers.MAX_INJECT_CARDS) : [];
-    const ids = selected.map((step) => String(step?.id || "").trim().slice(0, 256)).filter(Boolean);
-    if (!ids.length) return { ok: false, error: "请先选择已注入的训练节点" };
-    const query = await requestTrainingApi({
-      endpoint: "/teacher-course/abilityTrain/queryScriptStepList",
-      method: "POST",
-      body: { trainTaskId: contextResult.context.trainTaskId, courseId: contextResult.context.courseId || "", trainSubType: "ability" }
-    }, undefined, { sourceContext: source });
-    if (!query?.ok) return query;
-    const rawSteps = trainingInjectionHelpers.extractTrainingSteps(query.data);
-    const byId = new Map(rawSteps.map((step) => [step.id, step.raw]));
-    const failed = [];
-    const completed = [];
-    for (const id of ids) {
-      const raw = byId.get(id);
-      if (!raw || ["SCRIPT_START", "SCRIPT_END"].includes(trainingInjectionHelpers.extractTrainingSteps([raw])[0]?.type)) {
-        failed.push({ id, error: "平台未找到可编辑的训练节点" });
-        continue;
-      }
-      const detail = raw.stepDetailDTO || raw.detail || raw;
-      const image = await requestTrainingApi({
-        endpoint: "/ai-tools/image/generate",
-        method: "POST",
-        body: {
-          trainName: String(payload.trainName || "训练任务").trim().slice(0, 256),
-          trainDescription: String(payload.trainDescription || "").trim().slice(0, 4000),
-          stageName: String(detail.stepName || "").trim().slice(0, 256),
-          stageDescription: String(detail.description || "").trim().slice(0, 4000)
-        }
-      }, undefined, { allowWrite: true, sourceContext: source });
-      if (!image?.ok) {
-        failed.push({ id, error: image?.error || "图片生成失败" });
-        continue;
-      }
-      const imageRef = trainingInjectionHelpers.extractImageReference(image.data);
-      const edit = trainingInjectionHelpers.buildBackgroundEditBody(raw, imageRef);
-      if (!edit.ok) {
-        failed.push({ id, error: edit.error });
-        continue;
-      }
-      const saved = await requestTrainingApi({
-        endpoint: "/teacher-course/abilityTrain/editScriptStep",
-        method: "POST",
-        body: edit.body
-      }, undefined, { allowWrite: true, sourceContext: source });
-      if (!saved?.ok) failed.push({ id, error: saved?.error || "图片写回失败" });
-      else completed.push(id);
-    }
-    return { ok: failed.length === 0, total: ids.length, okCount: completed.length, completed, failed, error: failed.length ? "部分背景图生成或写回失败" : "" };
-  });
   ipcMain.handle("tasks:read-weekly", () => readWeeklyTasks());
   ipcMain.handle("tasks:write-weekly", (_event, tasks) => writeWeeklyTasks(tasks));
 
@@ -4987,7 +4692,7 @@ function registerIpc() {
   });
   ipcMain.handle("ai:set-default-model", (_event, modelId) => {
     const clean = llmRegistry.sanitizeModelId(modelId);
-    if (!llmRegistry.isAllowedDefaultModel(clean)) return { ok: false, error: "该模型不能设为默认模型" };
+    if (!clean || !llmRegistry.isKnownModelId(clean)) return { ok: false, error: "未知模型，无法设为默认" };
     saveWorkbenchPrefs({ ...loadWorkbenchPrefs(), llmDefaultModel: clean });
     return { ok: true, defaultModel: clean };
   });
@@ -5007,6 +4712,29 @@ function registerIpc() {
     if (!llmRegistry.isKnownModelId(clean)) return { ok: false, error: "未注册的模型，已拒绝请求" };
     const result = await llmClient.testModel(clean);
     return { ok: result.ok, latencyMs: result.latencyMs, error: result.ok ? "" : result.error };
+  });
+  ipcMain.handle("ai:set-base-url", (_event, rawUrl) => {
+    const trimmed = String(rawUrl ?? "").trim();
+    const next = trimmed ? normalizeLlmBaseUrl(trimmed) : "";
+    if (trimmed && !next) return { ok: false, error: "地址不合法：仅支持 https，或本机回环 http（127.0.0.1/localhost）" };
+    saveWorkbenchPrefs({ ...loadWorkbenchPrefs(), llmBaseUrl: next });
+    return { ok: true, baseUrl: next || llmRegistry.LLM_GATEWAY_BASE_URL, isDefault: !next };
+  });
+  ipcMain.handle("ai:fetch-models", async () => {
+    if (!readLlmApiKey()) return { ok: false, error: "尚未配置 API key" };
+    const result = await refreshModelCatalog();
+    if (!result.ok) return result;
+    const catalog = result.catalog;
+    return {
+      ok: true,
+      catalog,
+      stats: {
+        total: catalog.total,
+        chatFamilies: catalog.families.filter((f) => f.kind === "chat").length,
+        nonChatFamilies: catalog.families.filter((f) => f.kind === "non-chat").length,
+        fetchedAt: catalog.fetchedAt
+      }
+    };
   });
   // AI 辅助解析（M3）：只接收 renderer 选中的任务行文本，候选在主进程过同一套 Schema 校验
   // 问题 #4：保存进行中的 AbortController，支持真取消；新请求会中止同一 renderer 的旧请求
@@ -5052,6 +4780,32 @@ function registerIpc() {
     }
     return { ok: true, cancelled: false };
   });
+
+  // ===== 对话（P1）：会话 CRUD 与消息发送；流式事件经 "agent:event" 推送 =====
+  ipcMain.handle("agent:list-sessions", () => ({ ok: true, sessions: agentStore().listSessions() }));
+  ipcMain.handle("agent:get-session", (_event, sessionId) => {
+    const session = agentStore().readSession(String(sessionId || ""));
+    return session ? { ok: true, session } : { ok: false, error: "会话不存在" };
+  });
+  ipcMain.handle("agent:create-session", (_event, model) => {
+    const clean = llmRegistry.sanitizeModelId(model) || loadWorkbenchPrefs().llmDefaultModel;
+    return { ok: true, session: agentStore().createSession({ model: clean }) };
+  });
+  ipcMain.handle("agent:delete-session", (_event, sessionId) => ({ ok: agentStore().deleteSession(String(sessionId || "")) }));
+  ipcMain.handle("agent:rename-session", (_event, sessionId, title) => {
+    const session = agentStore().renameSession(String(sessionId || ""), title);
+    return session ? { ok: true, session } : { ok: false, error: "会话不存在" };
+  });
+  ipcMain.handle("agent:send", (_event, payload = {}) => {
+    const clean = llmRegistry.sanitizeModelId(payload?.model) || loadWorkbenchPrefs().llmDefaultModel;
+    const model = llmRegistry.isKnownModelId(clean) ? clean : loadWorkbenchPrefs().llmDefaultModel;
+    return agentRuntime().startChat({
+      sessionId: String(payload?.sessionId || ""),
+      text: payload?.text,
+      model
+    });
+  });
+  ipcMain.handle("agent:cancel", (_event, runId) => agentRuntime().cancel(String(runId || "")));
 
   // 能力训练卡片生成：只允许写入当前活动任务的 cards.md；脚本由用户主动选择，
   // 内容先在主进程读取并送入固定模型网关，renderer 校验后再显式调用保存入口。
@@ -5203,13 +4957,13 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("tokenbox:status", () => tokenboxBridgeStatus());
-  ipcMain.handle("tokenbox:backup", async () => callTokenboxBridge("backup_database", {}));
+  ipcMain.handle("tokenbox:status", () => ({ available: true, mode: "native" }));
+  ipcMain.handle("tokenbox:backup", async () => callTokenboxCore("backup_database", {}));
   ipcMain.handle("tokenbox:rebuild", async (_event, payload = {}) => {
     try {
       const body = payload && typeof payload === "object" ? payload : {};
       const provider = normalizeTokenboxProvider(body.provider);
-      return await callTokenboxBridge("rebuild_usage_ledger", {
+      return await callTokenboxCore("rebuild_usage_ledger", {
         ...(provider && provider !== "all" ? { provider } : {})
       });
     } catch (error) {
@@ -5219,7 +4973,7 @@ function registerIpc() {
   ipcMain.handle("tokenbox:refresh", async (_event, payload = {}) => {
     try {
       const filter = normalizeTokenboxFilter(payload && typeof payload === "object" ? payload.filter : {});
-      const result = await requestTokenboxBridge("refresh_dashboard", { filter });
+      const result = await getTokenboxCore().refresh_dashboard({ filter });
       return { success: true, ...result };
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
@@ -5231,7 +4985,7 @@ function registerIpc() {
       const filter = normalizeTokenboxFilter(body.filter || {});
       const model = normalizeTokenboxModel(body.model);
       const provider = normalizeTokenboxProvider(body.provider);
-      return await callTokenboxBridge("get_evidence", {
+      return await callTokenboxCore("get_evidence", {
         filter,
         model,
         ...(provider && provider !== "all" ? { provider } : {})
@@ -5245,7 +4999,7 @@ function registerIpc() {
       const body = payload && typeof payload === "object" ? payload : {};
       const filter = normalizeTokenboxFilter(body.filter || {});
       const format = normalizeTokenboxFormat(body.format, ["json", "csv"]);
-      return await callTokenboxBridge("export_dashboard", { filter, format });
+      return await callTokenboxCore("export_dashboard", { filter, format });
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
     }
@@ -5254,7 +5008,7 @@ function registerIpc() {
     try {
       const body = payload && typeof payload === "object" ? payload : {};
       const filter = normalizeTokenboxFilter(body.filter || {});
-      return await callTokenboxBridge("get_audit_summary", { filter });
+      return await callTokenboxCore("get_audit_summary", { filter });
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
     }
@@ -5264,7 +5018,7 @@ function registerIpc() {
       const body = payload && typeof payload === "object" ? payload : {};
       const filter = normalizeTokenboxFilter(body.filter || {});
       const format = normalizeTokenboxFormat(body.format, ["json", "md"]);
-      return await callTokenboxBridge("export_audit_report", { filter, format });
+      return await callTokenboxCore("export_audit_report", { filter, format });
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
     }
@@ -5280,7 +5034,7 @@ function registerIpc() {
       }
       const format = body.format ? normalizeTokenboxFormat(body.format, ["auto", "json", "csv"]) : "auto";
       const sourceName = normalizeTokenboxSourceName(body.sourceName);
-      return await callTokenboxBridge("import_relay", {
+      return await callTokenboxCore("import_relay", {
         content: body.content,
         format,
         source_name: sourceName
@@ -5293,7 +5047,7 @@ function registerIpc() {
     try {
       const body = payload && typeof payload === "object" ? payload : {};
       const filter = normalizeTokenboxFilter(body.filter || {});
-      return await callTokenboxBridge("get_reconciliation", { filter });
+      return await callTokenboxCore("get_reconciliation", { filter });
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
     }
@@ -5303,7 +5057,7 @@ function registerIpc() {
       const body = payload && typeof payload === "object" ? payload : {};
       const filter = normalizeTokenboxFilter(body.filter || {});
       const format = normalizeTokenboxFormat(body.format, ["json", "csv"]);
-      return await callTokenboxBridge("export_reconciliation", { filter, format });
+      return await callTokenboxCore("export_reconciliation", { filter, format });
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
     }
@@ -5682,6 +5436,7 @@ app.whenReady().then(async () => {
   });
 
   app.on("web-contents-created", (_event, contents) => {
+    configureSessionPermissions(contents.session);
     if (contents.getType() === "webview") {
       registerWebviewContents(contents);
       contents.setWindowOpenHandler(({ url, frameName, disposition }) => {
@@ -5739,10 +5494,10 @@ app.on("before-quit", (event) => {
   diagnosticsStore?.revokeShareSync?.();
   stopHomeworkVariance();
   stopHomeworkInjector();
+  agentRuntimeInstance?.shutdown?.();
 });
 
 app.on("window-all-closed", () => {
-  closeTokenboxBridge();
   stopTerminal();
   stopHomeworkVariance();
   stopHomeworkInjector();
