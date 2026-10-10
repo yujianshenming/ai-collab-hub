@@ -31,10 +31,6 @@
             任务中心
             <span id="task-center-badge" class="badge-dot" hidden>0</span>
           </button>
-          <button id="nav-training-assistant" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 7.2v5.6c0 4.1 3 7 7.5 8.2 4.5-1.2 7.5-4.1 7.5-8.2V7.2L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
-            能力训练助手
-          </button>
           <button id="nav-weekly-report" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M7 7h10M7 11h10M7 15h6"/></svg>
             周报中心
@@ -48,9 +44,13 @@
             日志大厅
             <span id="diagnostics-badge" class="badge-dot diagnostics-badge" hidden>0</span>
           </button>
+          <button id="nav-agent-chat" class="nav-item" type="button" aria-label="打开对话">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>
+            对话
+          </button>
           <button id="nav-homework-variance" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h5M8 16h8"/><path d="m16 13 2 2 3-4"/></svg>
-            作业批阅方差
+            作业批阅
           </button>
           <button id="nav-homework-injector" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/><path d="m16 11 2 2 3-3"/></svg>
@@ -104,9 +104,6 @@
             <button id="page-find-replace-button" class="icon-button address-bar-action" type="button" title="查找并替换当前页面文字（Ctrl+H）" aria-label="查找并替换当前页面文字">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
             </button>
-            <button id="get-task-id-button" class="icon-button address-bar-action" type="button" title="提取并复制当前网址的 trainTaskId" aria-label="提取并复制当前网址的 trainTaskId">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            </button>
             <button id="go-button" class="go-button" type="button" aria-label="打开" title="打开">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -152,6 +149,11 @@
                 <span>替换为</span>
                 <input id="page-replace-value" type="text" autocomplete="off" spellcheck="false" placeholder="输入替换文字" aria-label="替换文字" />
               </label>
+            </div>
+            <div class="page-find-role-row">
+              <button id="page-find-role-read" class="btn btn-ghost btn-sm" type="button">读取已复制角色</button>
+              <button id="page-find-role-clear" class="icon-button" type="button" aria-label="清除已读取角色" title="清除角色" hidden>×</button>
+              <span id="page-find-role-status" class="page-find-role-status" role="status" aria-live="polite">未读取角色</span>
             </div>
             <div class="page-find-replace-actions">
               <button id="page-replace-one" class="btn btn-ghost btn-sm" type="button">替换当前</button>
@@ -260,221 +262,6 @@
           <div id="task-grid-done" class="task-grid" data-task-lane="done"></div>
         </section>
 
-        <section id="training-assistant-view" class="training-assistant-view" aria-label="能力训练助手">
-          <div class="training-page-head">
-            <div>
-              <span class="eyebrow">TRAINING ASSISTANT</span>
-              <h1>能力训练助手</h1>
-              <p>把训练页面上下文和步骤带回工作台；对平台的读写请求统一经过主进程安全边界。</p>
-            </div>
-            <div class="training-page-actions">
-              <button id="training-open-platform" class="btn btn-teal" type="button">打开教师平台</button>
-              <button id="training-context-refresh" class="btn btn-ghost" type="button">刷新页面上下文</button>
-              <button id="training-step-refresh" class="btn btn-teal" type="button" disabled>读取脚本步骤</button>
-            </div>
-          </div>
-          <div class="training-task-url-tools" aria-label="直接打开能力训练任务页">
-            <label for="training-task-url">直接打开训练页</label>
-            <div class="training-task-url-form">
-              <input id="training-task-url" type="url" autocomplete="off" spellcheck="false" placeholder="粘贴含 trainTaskId 的教师平台 URL">
-              <button id="training-open-task-url" class="btn btn-ghost" type="button">打开任务页</button>
-            </div>
-            <small>仅接受教师平台 HTTPS 地址且必须含 trainTaskId；外部 Edge 标签不会自动同步。</small>
-          </div>
-
-          <div id="training-context-status" class="training-status" role="status">尚未读取当前网页上下文</div>
-
-          <div class="training-context-grid">
-            <article class="training-context-card">
-              <span>训练任务 ID</span>
-              <strong id="training-task-id">—</strong>
-              <small id="training-task-kind">等待训练页面</small>
-            </article>
-            <article class="training-context-card">
-              <span>课程 ID</span>
-              <strong id="training-course-id">—</strong>
-              <small id="training-auth-state">未检测登录状态</small>
-            </article>
-            <article class="training-context-card training-context-url-card">
-              <span>当前平台页面</span>
-              <strong id="training-page-title">—</strong>
-              <small id="training-page-url">—</small>
-            </article>
-          </div>
-
-          <section class="training-panel training-chat-panel">
-            <div class="training-panel-heading">
-              <div>
-                <span class="eyebrow">NATIVE CHAT</span>
-                <h2>训练对话</h2>
-              </div>
-              <div class="training-chat-actions">
-                <span id="training-chat-state" class="training-count">尚未开始</span>
-                <button id="training-chat-start" class="btn btn-teal btn-sm" type="button" disabled>开始训练</button>
-                <button id="training-chat-auto-answer" class="btn btn-ghost btn-sm" type="button" disabled>AI 自动回答</button>
-                <button id="training-chat-auto-run" class="btn btn-ghost btn-sm" type="button" disabled>自动运行</button>
-                <button id="training-chat-history" class="btn btn-ghost btn-sm" type="button" disabled>历史日志</button>
-                <button id="training-chat-export" class="btn btn-ghost btn-sm" type="button" disabled>导出 TXT</button>
-                <button id="training-chat-reset" class="btn btn-ghost btn-sm" type="button" disabled>重置会话</button>
-              </div>
-            </div>
-            <div id="training-chat-messages" class="training-chat-messages" aria-live="polite">
-              <div class="training-empty">读取到训练步骤后，可以在这里启动普通能力训练对话。</div>
-            </div>
-            <form id="training-chat-form" class="training-chat-form">
-              <textarea id="training-chat-input" rows="3" maxlength="12000" placeholder="输入你的回答…" aria-label="训练回答" disabled></textarea>
-              <div class="training-chat-form-actions">
-                <small>当前版本只自动保存本地会话；发送前请确认内容。</small>
-                <button id="training-chat-send" class="btn btn-cta" type="submit" disabled>发送回答</button>
-              </div>
-            </form>
-          </section>
-
-          <section class="training-panel">
-            <div class="training-panel-heading">
-              <div>
-                <span class="eyebrow">SCRIPT STEPS</span>
-                <h2>训练脚本步骤</h2>
-              </div>
-              <span id="training-step-count" class="training-count">0 步</span>
-            </div>
-            <div id="training-step-list" class="training-step-list">
-              <div class="training-empty">先打开带有 <code>trainTaskId</code> 的能力训练页面，再读取步骤。</div>
-            </div>
-          </section>
-
-          <section class="training-panel training-prompt-panel">
-            <div class="training-panel-heading">
-              <div>
-                <span class="eyebrow">PROMPT EDITOR</span>
-                <h2>卡片提示词</h2>
-              </div>
-              <div class="training-chat-actions">
-                <button id="training-card-refresh" class="btn btn-ghost btn-sm" type="button" disabled>读取卡片提示词</button>
-                <span id="training-card-count" class="training-count">0 张</span>
-              </div>
-            </div>
-            <div id="training-card-editor" class="training-card-editor">
-              <div class="training-empty">读取训练页面后，可按卡片查看和编辑提示词。</div>
-            </div>
-            <div class="training-prompt-tools">
-              <div class="training-prompt-reference-grid" aria-label="Prompt 修改参考文件">
-                <label class="training-prompt-reference-field">
-                  <span>评估报告（可选）</span>
-                  <input id="training-prompt-report-file" type="file" accept=".md,.txt" aria-label="选择评估报告文件" />
-                  <span id="training-prompt-report-name" class="training-prompt-reference-name" aria-live="polite">未选择文件</span>
-                  <button id="training-prompt-report-clear" class="btn btn-ghost btn-sm" type="button" hidden>清除评估报告</button>
-                </label>
-                <label class="training-prompt-reference-field">
-                  <span>任务文档（可选）</span>
-                  <input id="training-prompt-task-doc-file" type="file" accept=".md,.txt,.doc,.docx" aria-label="选择任务文档文件" />
-                  <span id="training-prompt-task-doc-name" class="training-prompt-reference-name" aria-live="polite">未选择文件</span>
-                  <button id="training-prompt-task-doc-clear" class="btn btn-ghost btn-sm" type="button" hidden>清除任务文档</button>
-                </label>
-              </div>
-              <div class="training-prompt-model-row">
-                <label for="training-prompt-model">Prompt 修改模型</label>
-                <select id="training-prompt-model" aria-label="Prompt 修改模型"></select>
-                <button id="training-prompt-model-test" class="btn btn-ghost btn-sm" type="button">测试连接</button>
-                <small id="training-prompt-model-status" class="training-prompt-model-status" role="status">使用偏好中的注册模型；可单独测试当前模型。</small>
-              </div>
-              <textarea id="training-prompt-feedback" rows="3" maxlength="16000" placeholder="可选：输入评估反馈，让固定模型为选中的卡片生成修改预览…" aria-label="Prompt 修改反馈"></textarea>
-              <div class="training-prompt-tool-actions">
-                <button id="training-prompt-ai-modify" class="btn btn-ghost" type="button" disabled>AI 生成修改预览</button>
-                <button id="training-prompt-history" class="btn btn-ghost" type="button" disabled>查看修改历史</button>
-                <button id="training-prompt-clear-history" class="btn btn-ghost" type="button" disabled>清空历史</button>
-                <button id="training-prompt-download" class="btn btn-ghost" type="button" disabled>导出 Prompt</button>
-              </div>
-              <select id="training-prompt-history-select" class="training-prompt-history-select" aria-label="选择 Prompt 修改历史" hidden></select>
-              <div class="training-prompt-history-actions">
-                <button id="training-prompt-history-rollback" class="btn btn-ghost btn-sm" type="button" disabled>恢复选中历史</button>
-                <button id="training-prompt-history-delete" class="btn btn-ghost btn-sm" type="button" disabled>删除选中历史</button>
-              </div>
-              <div class="training-prompt-download-tools">
-                <label for="training-prompt-download-path">独立 TXT 导出子目录（可选）</label>
-                <input id="training-prompt-download-path" type="text" maxlength="240" placeholder="例如：prompts/2026-07" aria-label="Prompt 独立 TXT 导出子目录" />
-                <button id="training-prompt-download-all" class="btn btn-ghost btn-sm" type="button" disabled>导出全部 TXT</button>
-                <button id="training-prompt-download-selected" class="btn btn-ghost btn-sm" type="button" disabled>导出选中 TXT</button>
-                <small id="training-prompt-download-status" class="training-prompt-download-status" role="status"></small>
-              </div>
-            </div>
-            <div id="training-prompt-preview" class="training-prompt-preview" hidden></div>
-          </section>
-
-          <section class="training-panel training-injection-panel">
-            <div class="training-panel-heading">
-              <div>
-                <span class="eyebrow">PLATFORM WORKFLOW</span>
-                <h2>剧本注入与平台配置</h2>
-              </div>
-              <div class="training-chat-actions">
-                <button id="training-platform-config" class="btn btn-ghost btn-sm" type="button" disabled>读取平台配置</button>
-                <button id="training-injection-load" class="btn btn-ghost btn-sm" type="button" disabled>载入 cards.md</button>
-                <button id="training-injection-preview-run" class="btn btn-teal btn-sm" type="button" disabled>生成 dry-run</button>
-                <button id="training-script-history" class="btn btn-ghost btn-sm" type="button" disabled>生成历史</button>
-              </div>
-            </div>
-            <div id="training-injection-source-status" class="training-status">尚未载入当前任务 cards.md</div>
-            <select id="training-script-history-select" class="training-script-history-select" aria-label="选择剧本生成历史" hidden></select>
-            <div id="training-injection-preview" class="training-injection-preview" hidden></div>
-            <div class="training-prompt-tool-actions">
-              <button id="training-injection-apply" class="btn btn-cta" type="button" disabled>确认写入平台</button>
-              <button id="training-background-generate" class="btn btn-ghost" type="button" disabled>生成 AI 背景图</button>
-            </div>
-            <p class="helper-text">dry-run 只读取平台节点并展示即将创建的节点、连线和评价项；确认后由主进程顺序写入。Pro 页面和未登录页面会被拒绝。</p>
-          </section>
-        </section>
-
-        <dialog id="training-session-history-dialog" class="modal wide-modal">
-          <div class="training-session-history-panel">
-            <div class="modal-heading">
-              <div>
-                <span class="eyebrow">TRAINING LOGS</span>
-                <h2>训练历史记录</h2>
-              </div>
-              <button id="training-session-history-close" class="icon-button" type="button" aria-label="关闭历史记录">×</button>
-            </div>
-            <p class="training-session-history-warning">日志仅保存在本机工作台浏览器存储中。导出后请按需清理，避免把训练内容长期留在本机。</p>
-            <div class="training-session-history-layout">
-              <aside class="training-session-history-list-panel">
-                <div class="training-session-history-list-head">
-                  <span>日志列表</span>
-                  <button id="training-session-history-clear" class="btn btn-ghost btn-sm" type="button">清空全部</button>
-                </div>
-                <div id="training-session-history-list" class="training-session-history-list" aria-label="训练历史列表"></div>
-              </aside>
-              <section class="training-session-history-detail-panel" aria-label="训练历史详情">
-                <div class="training-session-history-detail-head">
-                  <div class="training-session-history-title-wrap">
-                    <strong id="training-session-history-title">未选择日志</strong>
-                    <small id="training-session-history-meta"></small>
-                    <span id="training-session-history-rename-form" class="training-session-history-rename-form" hidden>
-                      <input id="training-session-history-name-input" type="text" maxlength="120" placeholder="输入训练历史名称" aria-label="训练历史名称" />
-                      <button id="training-session-history-rename-save" class="btn btn-teal btn-sm" type="button">保存</button>
-                      <button id="training-session-history-rename-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
-                    </span>
-                  </div>
-                  <div class="training-chat-actions">
-                    <button id="training-session-history-rename" class="btn btn-ghost btn-sm" type="button" disabled>重命名</button>
-                    <button id="training-session-history-restore" class="btn btn-teal btn-sm" type="button" disabled>恢复到当前对话</button>
-                    <button id="training-session-history-export-txt" class="btn btn-ghost btn-sm" type="button" disabled>下载 TXT</button>
-                    <button id="training-session-history-export-docx" class="btn btn-ghost btn-sm" type="button" disabled>下载 DOCX</button>
-                    <button id="training-session-history-delete" class="btn btn-ghost btn-sm" type="button" disabled>删除</button>
-                  </div>
-                </div>
-                <div id="training-session-history-detail" class="training-session-history-detail">
-                  <div class="training-empty">请选择一条日志记录查看详情。</div>
-                </div>
-              </section>
-            </div>
-            <p id="training-session-history-status" class="training-session-history-status" role="status" aria-live="polite"></p>
-            <div class="modal-actions">
-              <span class="action-spacer"></span>
-              <button id="training-session-history-close-bottom" class="secondary-button" type="button">关闭</button>
-            </div>
-          </div>
-        </dialog>
-
         <section id="weekly-report-view" class="weekly-report-view" aria-label="周报中心">
           <div class="report-page-head">
             <div>
@@ -483,6 +270,7 @@
               <p>从任务生成初稿，编辑后复制到企业微信文档。</p>
             </div>
             <div class="report-page-actions">
+              <button id="report-template-settings" class="btn btn-ghost" type="button">模板设置</button>
               <button id="report-generate" class="btn btn-ghost" type="button">从任务生成</button>
               <button id="report-save" class="btn btn-ghost" type="button">保存草稿</button>
               <button id="report-copy-table" class="btn btn-ghost" type="button" title="复制表格，可粘贴到目标表格首个单元格">复制表格</button>
@@ -498,7 +286,7 @@
                     <span class="eyebrow">DRAFT</span>
                     <h2>周报信息</h2>
                   </div>
-                  <span id="report-save-state" class="report-save-state">未保存</span>
+                  <span id="report-save-state" class="report-save-state" role="status">未保存</span>
                 </div>
                 <div class="report-meta-grid">
                   <label class="report-period-field">周次
@@ -517,6 +305,10 @@
                   </label>
                   <label>日期范围<input id="report-range" type="text" placeholder="例如：7月6日 - 7月12日" /></label>
                 </div>
+                <div class="report-template-summary">
+                  <span id="report-template-status" class="report-count"></span>
+                  <button id="report-apply-template" class="btn btn-ghost btn-sm" type="button">应用新版模板</button>
+                </div>
                 <div class="report-history-block">
                   <div class="report-subsection-heading">
                     <h3>已保存周次</h3>
@@ -530,24 +322,14 @@
                 <div class="report-panel-heading">
                   <div>
                     <span class="eyebrow">SECTION 01</span>
-                    <h2>本周工作内容</h2>
+                    <h2 id="report-work-title">本周工作内容</h2>
                   </div>
                   <span id="report-row-count" class="report-count">0 项</span>
                 </div>
-                <div class="report-table-wrap">
-                  <table class="report-edit-table">
-                    <thead>
-                      <tr>
-                        <th>课程名称</th>
-                        <th>学校名称</th>
-                        <th>任务名称</th>
-                        <th>任务进度</th>
-                        <th>任务数量</th>
-                        <th>任务状态</th>
-                        <th>本周建议情况描述</th>
-                        <th class="report-col-actions">操作</th>
-                      </tr>
-                    </thead>
+                <p id="report-work-description" class="report-section-description"></p>
+                <div class="report-table-wrap" tabindex="0" role="region" aria-label="本周工作表格，可横向滚动">
+                  <table class="report-edit-table" aria-labelledby="report-work-title">
+                    <thead id="report-work-head"></thead>
                     <tbody id="report-rows-body"></tbody>
                   </table>
                 </div>
@@ -555,21 +337,38 @@
 
                 <div class="report-subsection">
                   <div class="report-subsection-heading">
-                    <h3>其他无法量化的部分</h3>
+                    <h3 id="report-nonquantified-title">其他无法量化的部分</h3>
                     <button id="report-add-nonquantified" class="icon-button" type="button" aria-label="添加无法量化事项" title="添加事项">+</button>
                   </div>
                   <div id="report-nonquantified-list" class="report-text-list"></div>
                 </div>
               </div>
 
+              <div id="report-backlog-panel" class="report-panel">
+                <div class="report-panel-heading">
+                  <h2 id="report-backlog-title">历史遗留任务</h2>
+                  <span id="report-backlog-count" class="report-count">0 项</span>
+                </div>
+                <p id="report-backlog-description" class="report-section-description"></p>
+                <p class="report-section-description">从任务中心带入所选周之前、进度不足 100% 的所有未完成任务；刷新保留手写卡点与手动行。</p>
+                <div class="report-table-wrap" tabindex="0" role="region" aria-label="历史遗留表格，可横向滚动">
+                  <table class="report-edit-table" aria-labelledby="report-backlog-title">
+                    <thead id="report-backlog-head"></thead>
+                    <tbody id="report-backlog-body"></tbody>
+                  </table>
+                </div>
+                <div class="report-backlog-actions">
+                  <button id="report-add-backlog" class="report-add-button" type="button">+ 手动添加遗留任务</button>
+                  <button id="report-copy-backlog" class="btn btn-ghost btn-sm" type="button">复制遗留表格</button>
+                </div>
+              </div>
+
               <div class="report-panel">
                 <div class="report-panel-heading">
-                  <div>
-                    <span class="eyebrow">SECTION 02</span>
-                    <h2>产品需求 / Bug / 卡点 / 疑问</h2>
-                  </div>
+                  <h2 id="report-issues-title">产品需求 / 卡点 / 疑问 / 吐槽</h2>
                   <button id="report-add-issue" class="btn btn-ghost btn-sm" type="button">+ 添加</button>
                 </div>
+                <p id="report-issues-description" class="report-section-description"></p>
                 <div id="report-issues-list" class="report-text-list"></div>
               </div>
             </div>
@@ -591,18 +390,59 @@
           </div>
         </section>
 
+        <dialog id="report-confirm-dialog" class="report-dialog report-confirm-dialog" aria-labelledby="report-confirm-title" aria-describedby="report-confirm-message">
+          <h2 id="report-confirm-title">确认周报操作</h2>
+          <p id="report-confirm-message"></p>
+          <div class="report-dialog-actions">
+            <button id="report-confirm-cancel" class="btn btn-ghost" type="button" autofocus>取消</button>
+            <button id="report-confirm-accept" class="btn btn-teal" type="button">确认</button>
+          </div>
+        </dialog>
+
+        <dialog id="report-template-dialog" class="report-dialog" aria-labelledby="report-template-title" aria-describedby="report-template-help">
+          <h2 id="report-template-title">周报模板设置</h2>
+          <p id="report-template-help">保存后仅影响新建周报。已有周报保留自己的模板；需要更新时，在周报中点击「应用新版模板」。移除列不删除已填数据。</p>
+          <div class="report-template-fields">
+            <label>框架说明<textarea data-template-field="intro" rows="2" maxlength="8000"></textarea></label>
+            <label>本周工作章节标题<textarea data-template-field="workTitle" rows="2" maxlength="8000"></textarea></label>
+            <label>本周工作说明<textarea data-template-field="workDescription" rows="3" maxlength="8000"></textarea></label>
+            <label>非量化事项标题<textarea data-template-field="nonQuantifiedTitle" rows="2" maxlength="8000"></textarea></label>
+            <label>历史遗留章节标题<textarea data-template-field="backlogTitle" rows="2" maxlength="8000"></textarea></label>
+            <label>历史遗留说明<textarea data-template-field="backlogDescription" rows="2" maxlength="8000"></textarea></label>
+            <label>反馈章节标题<textarea data-template-field="issuesTitle" rows="2" maxlength="8000"></textarea></label>
+            <label>反馈说明<textarea data-template-field="issuesDescription" rows="6" maxlength="8000"></textarea></label>
+          </div>
+          <section data-template-table="work" class="report-template-columns" aria-label="本周工作表格列">
+            <h3>本周工作表格列</h3>
+            <div data-template-columns-list></div>
+            <button class="report-add-button" data-template-add-column="work" type="button">+ 添加本周工作列</button>
+          </section>
+          <section data-template-table="backlog" class="report-template-columns" aria-label="历史遗留表格列">
+            <h3>历史遗留表格列</h3>
+            <div data-template-columns-list></div>
+            <button class="report-add-button" data-template-add-column="backlog" type="button">+ 添加历史遗留列</button>
+          </section>
+          <p id="report-template-error" role="alert"></p>
+          <div class="report-dialog-actions">
+            <button id="report-template-cancel" class="btn btn-ghost" type="button">取消</button>
+            <button id="report-template-save" class="btn btn-teal" type="button">保存默认模板</button>
+          </div>
+        </dialog>
+
         <section id="tokenbox-view" class="tokenbox-view" aria-label="Token 统计">
           <div class="tokenbox-page-head">
             <div>
               <span class="eyebrow">TOKEN USAGE</span>
               <h1>Token 统计</h1>
-              <p>读取本机 Codex 与 Claude Code 日志，按 TokenBox 的统一账本汇总。</p>
+              <p>读取本机 Codex / Claude Code / Grok 日志与 Hermes 用量库，按 TokenBox 统一账本汇总。</p>
             </div>
             <div class="tokenbox-page-actions">
               <select id="tokenbox-provider" aria-label="Token 来源">
                 <option value="all">全部来源</option>
                 <option value="codex">Codex</option>
                 <option value="claude">Claude Code</option>
+                <option value="grok">Grok</option>
+                <option value="hermes">Hermes</option>
               </select>
               <select id="tokenbox-range" aria-label="Token 日期范围">
                 <option value="1">今天</option>
@@ -613,43 +453,54 @@
               <button id="tokenbox-refresh" class="btn btn-teal" type="button">刷新统计</button>
               <button id="tokenbox-export-json" class="btn btn-ghost" type="button">导出 JSON</button>
               <button id="tokenbox-export-csv" class="btn btn-ghost" type="button">导出 CSV</button>
+              <div class="tokenbox-menu">
+                <button id="tokenbox-maintenance" class="btn btn-ghost" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="tokenbox-maintenance-menu">维护操作</button>
+                <div id="tokenbox-maintenance-menu" class="tokenbox-menu-list" role="menu" hidden>
+                  <button id="tokenbox-backup" class="tokenbox-menu-item" role="menuitem" type="button">备份账本</button>
+                  <button id="tokenbox-rebuild" class="tokenbox-menu-item" role="menuitem" type="button">重建账本</button>
+                  <button id="tokenbox-audit" class="tokenbox-menu-item" role="menuitem" type="button">运行审计</button>
+                  <button id="tokenbox-export-audit-json" class="tokenbox-menu-item" role="menuitem" type="button">导出审计 JSON</button>
+                  <button id="tokenbox-export-audit-md" class="tokenbox-menu-item" role="menuitem" type="button">导出审计 Markdown</button>
+                  <div id="tokenbox-audit-status" class="tokenbox-menu-status" role="status">尚未审计</div>
+                </div>
+              </div>
             </div>
           </div>
 
           <div id="tokenbox-status" class="tokenbox-status" role="status">尚未加载</div>
 
           <div class="tokenbox-metrics">
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card is-primary" data-accent="teal">
               <span>总 Token</span>
               <strong id="tokenbox-total-tokens">—</strong>
               <small>输入、输出与缓存 Token</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="sky">
               <span>官方估算成本</span>
               <strong id="tokenbox-official-cost">—</strong>
               <small>按 TokenBox 价格目录估算</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="amber">
               <span>中转站实际成本</span>
               <strong id="tokenbox-actual-cost">—</strong>
               <small>已导入账单的实际金额</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="violet">
               <span>请求次数</span>
               <strong id="tokenbox-requests">—</strong>
               <small>已纳入账本的请求</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="rose">
               <span>模型数量</span>
               <strong id="tokenbox-model-count">—</strong>
               <small>当前筛选范围内</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="emerald">
               <span>计费输入</span>
               <strong id="tokenbox-billable-input">—</strong>
               <small>输入 + 缓存写 + 缓存读</small>
             </article>
-            <article class="tokenbox-metric-card">
+            <article class="tokenbox-metric-card" data-accent="slate">
               <span>未定价模型</span>
               <strong id="tokenbox-unpriced-count">—</strong>
               <small>Token 保留，金额待补目录</small>
@@ -658,13 +509,33 @@
 
           <div id="tokenbox-warning-list" class="tokenbox-warning-list" aria-live="polite"></div>
 
-          <div class="tokenbox-grid">
+          <div class="tokenbox-chart-grid">
+            <section class="tokenbox-panel tokenbox-donut-panel">
+              <div class="tokenbox-panel-heading">
+                <div>
+                  <span class="eyebrow">MODEL SHARE</span>
+                  <h2>模型占比</h2>
+                </div>
+              </div>
+              <div id="tokenbox-donut-body" class="tokenbox-donut-body">
+                <div class="tokenbox-donut-figure">
+                  <svg id="tokenbox-donut" viewBox="0 0 220 220" role="img" aria-label="按模型 Token 占比环形图"></svg>
+                  <div class="tokenbox-donut-center">
+                    <strong id="tokenbox-donut-total">—</strong>
+                    <small>总 Token</small>
+                  </div>
+                </div>
+                <ul id="tokenbox-donut-legend" class="tokenbox-donut-legend"></ul>
+                <div id="tokenbox-donut-tip" class="tokenbox-donut-tip" hidden></div>
+              </div>
+            </section>
             <section class="tokenbox-panel">
               <div class="tokenbox-panel-heading">
                 <div>
                   <span class="eyebrow">BY MODEL</span>
                   <h2>模型用量</h2>
                 </div>
+                <small>点击模型查看事件级证据</small>
               </div>
               <div class="tokenbox-table-wrap">
                 <table class="tokenbox-table">
@@ -675,87 +546,69 @@
                 </table>
               </div>
             </section>
-            <section class="tokenbox-panel">
-              <div class="tokenbox-panel-heading">
-                <div>
-                  <span class="eyebrow">BY DAY</span>
-                  <h2>每日用量</h2>
-                </div>
-              </div>
-              <div class="tokenbox-table-wrap">
-                <table class="tokenbox-table">
-                  <thead>
-                    <tr><th>日期</th><th>请求</th><th>输入</th><th>输出</th><th>总 Token</th></tr>
-                  </thead>
-                  <tbody id="tokenbox-daily-body"></tbody>
-                </table>
-              </div>
-            </section>
           </div>
 
-          <div class="tokenbox-grid tokenbox-operations-grid">
-            <section class="tokenbox-panel">
-              <div class="tokenbox-panel-heading">
-                <div>
-                  <span class="eyebrow">SOURCE AUDIT</span>
-                  <h2>源日志 / SQLite 审计</h2>
-                </div>
-                <div class="tokenbox-panel-actions">
-                  <button id="tokenbox-backup" class="btn btn-ghost btn-sm" type="button">备份 SQLite</button>
-                  <button id="tokenbox-rebuild" class="btn btn-ghost btn-sm" type="button">重建账本</button>
-                  <button id="tokenbox-audit" class="btn btn-ghost btn-sm" type="button">运行审计</button>
-                  <button id="tokenbox-export-audit-json" class="btn btn-ghost btn-sm" type="button">JSON</button>
-                  <button id="tokenbox-export-audit-md" class="btn btn-ghost btn-sm" type="button">MD</button>
-                </div>
-              </div>
-              <div id="tokenbox-audit-status" class="tokenbox-inline-status">尚未审计</div>
-              <pre id="tokenbox-audit-summary" class="tokenbox-proof">等待源日志审计。</pre>
-            </section>
-            <section class="tokenbox-panel">
-              <div class="tokenbox-panel-heading">
-                <div>
-                  <span class="eyebrow">RELAY LEDGER</span>
-                  <h2>中转站导入与对账</h2>
-                </div>
-                <div class="tokenbox-panel-actions">
-                  <input id="tokenbox-relay-file" type="file" accept=".json,.csv,application/json,text/csv" hidden>
-                  <button id="tokenbox-relay-import" class="btn btn-ghost btn-sm" type="button">导入 JSON/CSV</button>
-                  <button id="tokenbox-relay-reconcile" class="btn btn-ghost btn-sm" type="button">刷新对账</button>
-                  <button id="tokenbox-export-reconciliation" class="btn btn-ghost btn-sm" type="button">导出</button>
-                </div>
-              </div>
-              <div id="tokenbox-reconciliation-status" class="tokenbox-inline-status">尚未导入中转站账单</div>
-              <div class="tokenbox-table-wrap">
-                <table class="tokenbox-table">
-                  <thead><tr><th>日期</th><th>模型</th><th>来源</th><th>本地 Token</th><th>中转站 Token</th><th>差异</th><th>状态</th></tr></thead>
-                  <tbody id="tokenbox-reconciliation-body"><tr><td class="tokenbox-empty" colspan="7">暂无对账记录</td></tr></tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-
-          <section class="tokenbox-panel tokenbox-evidence-panel">
+          <section class="tokenbox-panel tokenbox-daily-panel">
             <div class="tokenbox-panel-heading">
+              <div>
+                <span class="eyebrow">BY DAY</span>
+                <h2>每日用量</h2>
+              </div>
+            </div>
+            <div class="tokenbox-table-wrap">
+              <table class="tokenbox-table">
+                <thead>
+                  <tr><th>日期</th><th>请求</th><th>输入</th><th>输出</th><th>总 Token</th></tr>
+                </thead>
+                <tbody id="tokenbox-daily-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="tokenbox-panel tokenbox-relay-panel">
+            <div class="tokenbox-panel-heading">
+              <div>
+                <span class="eyebrow">RELAY LEDGER</span>
+                <h2>中转站导入与对账</h2>
+              </div>
+              <div class="tokenbox-panel-actions">
+                <input id="tokenbox-relay-file" type="file" accept=".json,.csv,application/json,text/csv" hidden>
+                <button id="tokenbox-relay-import" class="btn btn-ghost btn-sm" type="button">导入 JSON/CSV</button>
+                <button id="tokenbox-relay-reconcile" class="btn btn-ghost btn-sm" type="button">刷新对账</button>
+                <button id="tokenbox-export-reconciliation" class="btn btn-ghost btn-sm" type="button">导出</button>
+              </div>
+            </div>
+            <div id="tokenbox-reconciliation-status" class="tokenbox-inline-status">尚未导入中转站账单</div>
+            <div class="tokenbox-table-wrap">
+              <table class="tokenbox-table">
+                <thead><tr><th>日期</th><th>模型</th><th>来源</th><th>本地 Token</th><th>中转站 Token</th><th>差异</th><th>状态</th></tr></thead>
+                <tbody id="tokenbox-reconciliation-body"><tr><td class="tokenbox-empty" colspan="7">暂无对账记录</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+
+          <dialog id="tokenbox-evidence-dialog" class="tokenbox-dialog" aria-labelledby="tokenbox-evidence-title">
+            <div class="tokenbox-dialog-head">
               <div>
                 <span class="eyebrow">EVENT EVIDENCE</span>
                 <h2 id="tokenbox-evidence-title">事件级证据</h2>
               </div>
-              <small>点击模型行查看 event_id、source hash、offset 与价格行</small>
+              <button id="tokenbox-evidence-close" class="btn btn-ghost btn-sm" type="button">关闭</button>
             </div>
             <div class="tokenbox-table-wrap">
               <table class="tokenbox-table">
                 <thead><tr><th>时间</th><th>模型</th><th>Token</th><th>官方金额</th><th>实际金额</th><th>event_id</th><th>source / offset</th></tr></thead>
-                <tbody id="tokenbox-evidence-body"><tr><td class="tokenbox-empty" colspan="7">选择模型后显示证据</td></tr></tbody>
+                <tbody id="tokenbox-evidence-body"><tr><td class="tokenbox-empty" colspan="7">点击模型行查看证据</td></tr></tbody>
               </table>
             </div>
-          </section>
+          </dialog>
         </section>
 
-        <section id="homework-variance-view" class="homework-variance-view" aria-label="作业批阅方差">
+        <section id="homework-variance-view" class="homework-variance-view" aria-label="作业批阅">
           <div class="homework-variance-head">
             <div>
               <span class="eyebrow">HOMEWORK VARIANCE</span>
-              <h1>作业批阅方差</h1>
+              <h1>作业批阅</h1>
               <p>对同一批作业进行多次独立 AI 批阅，查看均值、总体方差并导出评分表。</p>
             </div>
             <button id="homework-variance-retry" class="btn btn-ghost" type="button" hidden>重启批阅服务</button>
@@ -769,7 +622,7 @@
           <iframe
             id="homework-variance-frame"
             class="homework-variance-frame"
-            title="作业批阅方差工具"
+            title="作业批阅工具"
             sandbox="allow-forms allow-modals allow-popups allow-downloads allow-scripts allow-same-origin"
             hidden
           ></iframe>
@@ -846,6 +699,45 @@
                 <section class="diagnostics-panel diagnostics-chat-panel" aria-label="AI 诊断对话"><div class="diagnostics-panel-heading"><h2>AI 诊断对话</h2><span class="diagnostics-muted-label">按需调用</span></div><div id="diagnostics-chat" class="diagnostics-chat" role="log" aria-live="polite">请先采集证据，再向 AI 描述问题。</div><div class="diagnostics-chat-compose"><textarea id="diagnostics-chat-input" rows="2" maxlength="12000" placeholder="补充你观察到的现象，或追问 AI…" aria-label="诊断追问"></textarea><button id="diagnostics-chat-send" class="btn btn-ghost btn-sm" type="button" aria-label="发送诊断追问">发送追问</button></div></section>
               </div>
               <article id="diagnostics-report" class="diagnostics-panel diagnostics-report" aria-label="修复建议报告"><div class="diagnostics-panel-heading"><h2>修复建议</h2><span class="diagnostics-muted-label">等待 AI 分析</span></div><div class="diagnostics-report-placeholder">报告会区分已确认事实、推断根因、复现步骤、最小修复方案和回归测试。</div><div class="diagnostics-report-actions"><button id="diagnostics-copy-json" class="btn btn-ghost btn-sm" type="button" aria-label="复制诊断证据 JSON">复制证据 JSON</button><button id="diagnostics-copy-report" class="btn btn-ghost btn-sm" type="button" aria-label="复制修复建议报告">复制修复建议</button><button id="diagnostics-export-button" class="btn btn-ghost btn-sm" type="button" aria-label="导出诊断证据包">导出诊断包</button></div></article>
+            </div>
+          </div>
+        </section>
+
+        <section id="agent-chat-view" class="agent-chat-view" aria-label="对话">
+          <div class="agent-chat-layout">
+            <aside class="agent-chat-sessions" aria-label="会话列表">
+              <div class="agent-chat-sessions-head">
+                <strong>会话</strong>
+                <button id="agent-new-session" class="icon-button" type="button" title="新建对话" aria-label="新建对话">＋</button>
+              </div>
+              <div id="agent-session-list" class="agent-session-list" role="list"></div>
+            </aside>
+            <div class="agent-chat-main">
+              <header class="agent-chat-head">
+                <div>
+                  <span class="eyebrow">WORKBENCH AGENT</span>
+                  <h1 id="agent-chat-title">对话</h1>
+                </div>
+                <div class="agent-chat-head-actions">
+                  <span id="agent-context-meter" class="agent-context-meter" title="上下文占用估算">≈ 0 / 128k</span>
+                  <button id="agent-stop" class="btn btn-ghost btn-sm" type="button" hidden>停止</button>
+                </div>
+              </header>
+              <div id="agent-messages" class="agent-messages" role="log" aria-live="polite"></div>
+              <div id="agent-chat-status" class="agent-chat-status" role="status" aria-live="polite"></div>
+              <div class="agent-compose">
+                <div class="agent-compose-tools">
+                  <div class="agent-picker">
+                    <button id="agent-model-button" class="agent-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">选择模型</button>
+                    <div id="agent-model-panel" class="agent-picker-panel" hidden></div>
+                  </div>
+                  <span id="agent-compose-hint" class="helper-text"></span>
+                </div>
+                <textarea id="agent-input" rows="3" maxlength="20000" placeholder="输入消息，Enter 发送，Ctrl+Enter 换行" aria-label="对话输入"></textarea>
+                <div class="agent-compose-actions">
+                  <button id="agent-send" class="btn btn-teal" type="button">发送</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -996,6 +888,24 @@
       </form>
     </dialog>
 
+    <dialog id="page-find-replace-confirm-dialog" class="modal confirm-modal">
+      <div class="confirm-modal-body">
+        <div class="modal-heading">
+          <div>
+            <span class="eyebrow">查找并替换</span>
+            <h2>确认全部替换</h2>
+          </div>
+          <button id="page-find-replace-confirm-x" class="icon-button" type="button" aria-label="取消">×</button>
+        </div>
+        <p id="page-find-replace-confirm-desc" class="confirm-modal-desc"></p>
+        <div class="modal-actions">
+          <span class="action-spacer"></span>
+          <button id="page-find-replace-confirm-cancel" class="secondary-button" type="button">取消</button>
+          <button id="page-find-replace-confirm-ok" class="primary-button" type="button">全部替换</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="delete-task-dialog" class="modal confirm-modal">
       <div class="confirm-modal-body">
         <div class="modal-heading">
@@ -1134,8 +1044,19 @@
         </label>
         <p class="helper-text">AI 模型（公司网关）：API key 只保存在本机主进程，界面不会回显；没有 key 时其他功能不受影响。</p>
         <label>
+          模型网关地址（Base URL）
+          <span class="pref-ai-key-row">
+            <input id="pref-ai-url" type="text" maxlength="300" placeholder="默认公司网关；仅 https 或本机回环 http" autocomplete="off" />
+            <button id="pref-ai-url-save" class="secondary-button" type="button">保存地址</button>
+          </span>
+          <small id="pref-ai-url-hint" class="helper-text">默认使用公司网关；保存非默认地址会提示风险。</small>
+        </label>
+        <label>
           默认模型
-          <select id="pref-ai-model"></select>
+          <div class="agent-picker">
+            <button id="pref-ai-model-button" class="agent-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">加载中…</button>
+            <div id="pref-ai-model-panel" class="agent-picker-panel" hidden></div>
+          </div>
           <small id="pref-ai-status" class="helper-text">未配置 API key</small>
         </label>
         <label>
@@ -1148,62 +1069,15 @@
         </label>
         <div class="pref-ai-test">
           <span class="pref-ai-test-row">
-            <select id="pref-ai-test-model" aria-label="选择要测试的模型"></select>
+            <div class="agent-picker">
+              <button id="pref-ai-test-model-button" class="agent-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">测试模型…</button>
+              <div id="pref-ai-test-model-panel" class="agent-picker-panel" hidden></div>
+            </div>
             <button id="pref-ai-test-run" class="secondary-button" type="button">测试连接</button>
-            <button id="pref-ai-refresh-models" class="secondary-button" type="button">刷新模型列表</button>
+            <button id="pref-ai-refresh-models" class="secondary-button" type="button">获取模型</button>
           </span>
           <small id="pref-ai-test-result" class="helper-text">逐模型连接测试；在列表里不代表此刻可用。</small>
         </div>
-        <p class="helper-text">能力训练自动回答：只使用上方固定模型网关；下面保存的是非敏感角色/测试人格配置，API key 不会进入工作台偏好。</p>
-        <label>
-          自动回答时扮演的角色
-          <input id="pref-training-user-role" type="text" maxlength="120" placeholder="学生" />
-        </label>
-        <label>
-          对方角色
-          <input id="pref-training-counterpart-role" type="text" maxlength="120" placeholder="训练官" />
-        </label>
-        <label>
-          系统提示模式
-          <select id="pref-training-system-mode">
-            <option value="default">默认训练守卫</option>
-            <option value="custom">自定义系统提示</option>
-          </select>
-        </label>
-        <label>
-          自定义系统提示
-          <textarea id="pref-training-system-prompt" rows="3" maxlength="12000" placeholder="选择自定义模式时生效"></textarea>
-        </label>
-        <label>
-          全局回答限制
-          <textarea id="pref-training-global-constraints" rows="3" maxlength="8000" placeholder="例如：回答不超过三段，避免空泛表述"></textarea>
-        </label>
-        <label>
-          当前测试人格 ID
-          <input id="pref-training-profile-id" type="text" maxlength="80" placeholder="balanced" />
-        </label>
-        <label>
-          测试人格列表（JSON）
-          <textarea id="pref-training-profiles" rows="7" maxlength="30000" placeholder='例如：[{"id":"balanced","label":"普通学员","description":"认真回答","style":"简洁、真诚","fallbackHint":""}]'></textarea>
-          <small class="helper-text">每项支持 id、label、description、style、fallbackHint；最多 12 项。保存前会做本地归一化。</small>
-        </label>
-        <p class="helper-text">能力训练卡片注入参数：只影响确认写入时新建节点的默认配置。</p>
-        <label>
-          卡片模型 ID
-          <input id="pref-training-card-model" type="text" maxlength="120" placeholder="Doubao-Seed-1.6" />
-        </label>
-        <label>
-          卡片训练官名称
-          <input id="pref-training-card-trainer" type="text" maxlength="120" placeholder="agent" />
-        </label>
-        <label>
-          历史记录轮数
-          <input id="pref-training-card-history" type="number" min="-1" max="100" value="-1" />
-        </label>
-        <label>
-          互动轮数（0 表示按剧本或默认值）
-          <input id="pref-training-card-rounds" type="number" min="0" max="100" value="0" />
-        </label>
         <label>
           平台字段映射 platformFieldMap（V3.4 预研）
           <textarea id="pref-platform-map" class="pref-platform-map" rows="5" placeholder='JSON：字段名 → CSS 选择器，例如&#10;{&#10;  "卡片名称": "#card-title",&#10;  "开场白": "textarea[name=opening]"&#10;}'></textarea>
@@ -1338,15 +1212,8 @@
           <label class="tab-option">
             <input id="tab-return-bookmark-enabled" type="checkbox" />
             <span>
-              <b>侧边显示页面标签</b>
-              <small>像浏览器标签一样列在网页左侧。只有新开页面才会增加，本页内跳转不会新增。</small>
-            </span>
-          </label>
-          <label class="tab-option tab-option-secondary">
-            <input id="tab-return-bookmark-visible" type="checkbox" checked />
-            <span>
-              <b>显示页面标签</b>
-              <small>在网页内隐藏后，可回到这里重新显示。</small>
+              <b>在网页左侧显示页面标签</b>
+              <small>像浏览器标签一样列在网页左侧，网页里新开页面会自动新增。点网页里的 × 隐藏，回到这里重新勾选可恢复。</small>
             </span>
           </label>
         </div>
@@ -1443,11 +1310,12 @@
     <script src="./task-import-helpers.js"></script>
     <script src="./webview-navigation-helpers.js"></script>
     <script src="./webview-find-replace-helpers.js"></script>
-    <script src="./training-step-helpers.js"></script>
-    <script src="./training-agent-helpers.js"></script>
-    <script src="./training-llm-helpers.js"></script>
-    <script src="./training-card-helpers.js"></script>
-    <script src="./training-injection-helpers.js"></script>
+    <script src="./weekly-report-template.js"></script>
+    <script src="./node_modules/marked/lib/marked.umd.js"></script>
+    <script src="./node_modules/dompurify/dist/purify.min.js"></script>
+    <script src="./node_modules/dompurify/dist/purify.min.js"></script>
+    <script src="./agent-context-helpers.js"></script>
+    <script src="./model-picker-helpers.js"></script>
     <script src="./renderer.js"></script>
   </body>
 </html>
