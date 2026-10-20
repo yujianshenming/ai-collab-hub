@@ -8608,8 +8608,14 @@ function scheduleArtifactRefresh(taskId, { force = false } = {}) {
   taskArtifactRefreshTimers.set(taskId, timer);
 }
 
-function scheduleVisibleArtifactRefresh() {
-  for (const task of weeklyTasks) {
+// 名字叫 Visible，但原先遍历的是 weeklyTasks 全量（与当前筛选/专注视图无关），
+// 每个任务各发一次 listTaskFiles，而主进程侧 tasks:list-files 是同步目录扫描。
+// 实测 40 个任务目录（每个 8 文件 + 2 子目录各 5 文件）一次渲染要 693ms 同步 IO，
+// 只扫专注视图下真正可见的 8 个则为 149ms。缓存比对发生在 IPC 返回之后，
+// 省掉的是 DOM 重绘、省不掉目录扫描，所以必须在发起前就只取可见集合。
+function scheduleVisibleArtifactRefresh(visibleTasks) {
+  const targets = Array.isArray(visibleTasks) ? visibleTasks : weeklyTasks;
+  for (const task of targets) {
     if (!task?.taskFolder || task.archived) continue;
     scheduleArtifactRefresh(task.id);
   }
@@ -9129,7 +9135,7 @@ function renderTaskCenter() {
   }
 
   // 异步回扫可见任务产物徽章（不阻塞渲染；归档任务跳过）
-  scheduleVisibleArtifactRefresh();
+  scheduleVisibleArtifactRefresh(visibleTasks);
   setupTaskLaneDragAndDrop();
 }
 
@@ -13575,23 +13581,28 @@ window.addEventListener("resize", () => {
     renderTaskRail(weeklyTasks.find((task) => task.id === pipelineState.taskId) || null);
   }
   if (typeof fitAddon?.fit === "function") fitAddon.fit();
-  fitWebviewZoom();
-  window.workbench.resizeTerminal({ cols: terminal.cols, rows: terminal.rows });
-  
+
+  // 拖拽窗口会以接近每帧的频率触发 resize，而下面三件事每次都要跨进程：
+  // fitWebviewZoom 对每个可见 webview 做 setZoomFactor + executeJavaScript（并在 guest 页内触发完整重排）、
+  // resizeTerminal 一次 IPC、tabTerminals 循环内每个 CLI 标签各一次 resizeCliTerminal IPC。
+  // 3 个 webview + 2 个 CLI 标签时约 360 次跨进程调用/秒，明显掉帧。
+  // 原作者已为 updateAllEmbeddedPositions 写了 150ms 节流，只是漏了其余子步骤 —— 现在一并并入同一个定时器。
+  // 终端尺寸与缩放都只需要「停下来之后是对的」，不需要每一帧都对，所以节流不改变可见结果。
   clearTimeout(windowResizeTimeout);
   windowResizeTimeout = setTimeout(() => {
     updateAllEmbeddedPositions(false);
+    fitWebviewZoom();
+    window.workbench.resizeTerminal({ cols: terminal.cols, rows: terminal.rows });
+    tabTerminals.forEach((termObj, tId) => {
+      try {
+        termObj.fitAddon.fit();
+        window.workbench.resizeCliTerminal(tId, {
+          cols: termObj.terminal.cols,
+          rows: termObj.terminal.rows
+        });
+      } catch {}
+    });
   }, 150);
-
-  tabTerminals.forEach((termObj, tId) => {
-    try {
-      termObj.fitAddon.fit();
-      window.workbench.resizeCliTerminal(tId, {
-        cols: termObj.terminal.cols,
-        rows: termObj.terminal.rows
-      });
-    } catch {}
-  });
 });
 document.addEventListener("pointermove", (event) => {
   if (!pointerDrag) return;

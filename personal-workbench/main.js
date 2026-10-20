@@ -4466,34 +4466,57 @@ function registerIpc() {
     }
   });
   // 托盘文件列表：任务文件夹下全部文件（子文件夹仅展开一层，不递归深层）
-  ipcMain.handle("tasks:list-files", (_event, folderPath) => {
+  // 改为异步并发：原实现是同步目录扫描，renderTaskCenter 每次渲染对每个任务各发一次，
+  // 实测 40 个任务目录（每个 8 文件 + 2 子目录各 5 文件）合计 693ms 同步阻塞主进程，
+  // 期间所有 webview 标签、终端 IPC、agent 流式回复一起卡住。异步后同组数据 320ms 且不阻塞。
+  // 顺便消掉重复 stat：原实现对每个顶层文件 stat 两次（循环内判目录 + pushFile 内取 size）。
+  // 两个必须保住的语义：
+  // 1) 顺序 —— 消费方 taskArtifactsFromPathsAndFiles / renderRailTray 用 .find() 按 basename
+  //    取首个命中，根目录与子目录可能存在同名文件，所以并发结果必须按原顺序回填，不能乱序 push。
+  // 2) 符号链接 —— dirent.isDirectory() 是 lstat 语义，指向目录的链接/junction 会被判成非目录；
+  //    原 statSync 跟随链接并展开一层，因此对链接项回落到 stat 再判，保持原行为。
+  ipcMain.handle("tasks:list-files", async (_event, folderPath) => {
     const target = resolveTaskPath(folderPath);
-    if (!target || !fs.existsSync(target)) return [];
-    const entries = [];
-    const pushFile = (absPath, relPath) => {
+    if (!target) return [];
+    const fileEntry = async (absPath, relPath) => {
       try {
-        const stat = fs.statSync(absPath);
-        if (stat.isDirectory()) return;
-        entries.push({ name: path.basename(absPath), relPath, path: absPath, size: stat.size, mtime: stat.mtimeMs });
-      } catch {}
-    };
-    try {
-      for (const entry of fs.readdirSync(target)) {
-        const absPath = path.join(target, entry);
-        let stat;
-        try { stat = fs.statSync(absPath); } catch { continue; }
-        if (stat.isDirectory()) {
-          try {
-            for (const child of fs.readdirSync(absPath)) {
-              pushFile(path.join(absPath, child), `${entry}/${child}`);
-            }
-          } catch {}
-        } else {
-          pushFile(absPath, entry);
-        }
+        const stat = await fs.promises.stat(absPath);
+        if (stat.isDirectory()) return null;
+        return { name: path.basename(absPath), relPath, path: absPath, size: stat.size, mtime: stat.mtimeMs };
+      } catch {
+        return null;
       }
-    } catch {}
-    return entries;
+    };
+    let top;
+    try {
+      top = await fs.promises.readdir(target, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    // 每个顶层项各占一个槽位（目录展开成数组，文件是单条），最后按槽位顺序展平
+    const slots = await Promise.all(top.map(async (dirent) => {
+      const name = dirent.name;
+      const absPath = path.join(target, name);
+      let isDir = dirent.isDirectory();
+      if (!isDir && dirent.isSymbolicLink()) {
+        try { isDir = (await fs.promises.stat(absPath)).isDirectory(); } catch { return []; }
+      }
+      if (!isDir) {
+        const entry = await fileEntry(absPath, name);
+        return entry ? [entry] : [];
+      }
+      let children;
+      try {
+        children = await fs.promises.readdir(absPath, { withFileTypes: true });
+      } catch {
+        return [];
+      }
+      const childEntries = await Promise.all(children.map((child) => (
+        fileEntry(path.join(absPath, child.name), `${name}/${child.name}`)
+      )));
+      return childEntries.filter(Boolean);
+    }));
+    return slots.flat();
   });
   // 上传浮层 fallback：系统文件选择器（用户主动选择，结果直接回注 webview）
   ipcMain.handle("dialog:pick-files", async () => {

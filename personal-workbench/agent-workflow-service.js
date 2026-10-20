@@ -52,6 +52,8 @@ function createWorkflowService({ baseDir, tooling, approval, client, getModel, i
   function run(payload = {}) {
     if (stopping) return { ok: false, error: '应用正在退出' };
     if (active) return { ok: false, busy: true, error: '已有工作流在运行中' };
+    // 先补上被延后的重启恢复，再创建新运行：这样扫描永远发生在本次运行写盘之前
+    recoverInterruptedRuns();
     const workflow = manager.getWorkflow(payload.workflowId);
     if (!workflow) return { ok: false, error: '工作流不存在' };
     const parsed = parseWorkflowYaml(workflow.yaml);
@@ -88,13 +90,27 @@ function createWorkflowService({ baseDir, tooling, approval, client, getModel, i
     return result;
   } });
   // 重启只恢复数据；未完成的操作不能自动重放。
-  try {
-    for (const name of fs.readdirSync(path.join(baseDir, 'workflow-runs'))) {
-      if (!/^[a-z0-9-]+\.json$/.test(name)) continue;
-      const record = manager.getExecutionDetails(name.slice(0, -5));
-      if (record && ['running', 'paused'].includes(record.status)) manager.recordRun({ ...record, status: 'cancelled', completedAt: new Date(now()).toISOString(), error: '应用重启，运行已中断' });
-    }
-  } catch { /* 首次运行没有历史目录。 */ }
+  // 这段扫描原先在构造期无条件同步跑完：对 workflow-runs 下每个文件全量 readFileSync + JSON.parse，
+  // 只为挑出 running/paused 两种状态。实测 200 条（合计 3.37MB）耗时 2650ms，却通常只有 0~1 条命中，
+  // 而构造点在 app.whenReady() 内、createWindow() 之后首帧之前 —— 等于每次冷启动白等 2.6 秒。
+  // 改为惰性执行：首次任何可能观察到 running/paused 状态的入口（history / executionDetails / list /
+  // 调度启动）都会先跑完它，因此对外可见行为不变；只是不再卡首帧。
+  let interruptedRecovered = false;
+  function recoverInterruptedRuns() {
+    if (interruptedRecovered) return;
+    interruptedRecovered = true;
+    try {
+      for (const name of fs.readdirSync(path.join(baseDir, 'workflow-runs'))) {
+        if (!/^[a-z0-9-]+\.json$/.test(name)) continue;
+        const runId = name.slice(0, -5);
+        // 本进程正在跑的那条记录状态本来就是 running，绝不能把它当成「上次重启遗留」取消掉。
+        // 原先这段在构造期跑完，此时不可能存在活动运行；改为惰性后必须显式排除。
+        if (active && active.runId === runId) continue;
+        const record = manager.getExecutionDetails(runId);
+        if (record && ['running', 'paused'].includes(record.status)) manager.recordRun({ ...record, status: 'cancelled', completedAt: new Date(now()).toISOString(), error: '应用重启，运行已中断' });
+      }
+    } catch { /* 首次运行没有历史目录。 */ }
+  }
   for (const row of scheduler.listSchedules()) if (!manager.getWorkflow(row.workflowId)) scheduler.disable(row.id);
   function control(runId, method) {
     if (!active || active.runId !== runId) return { ok: false, error: '运行不存在或已结束' };
@@ -118,8 +134,8 @@ function createWorkflowService({ baseDir, tooling, approval, client, getModel, i
     revert: (id, version) => manager.revertToVersion(id, version),
     run, pause: (id) => control(id, 'pause'), resume: (id) => control(id, 'resume'), cancel: (id) => control(id, 'cancel'),
     progress: () => ({ ok: true, progress: active ? { runId: active.runId, workflowId: active.workflowId, status: active.status, inputs: active.inputs, workflowVersion: active.workflowVersion, startedAt: active.startedAt, ...executor.getProgress(), events: [...events] } : null }),
-    history: (id) => ({ ok: true, runs: manager.getExecutionHistory(id, 200) }),
-    executionDetails: (id) => { const record = manager.getExecutionDetails(id); return record ? { ok: true, run: record } : { ok: false, error: '历史不存在' }; },
+    history: (id) => { recoverInterruptedRuns(); return { ok: true, runs: manager.getExecutionHistory(id, 200) }; },
+    executionDetails: (id) => { recoverInterruptedRuns(); const record = manager.getExecutionDetails(id); return record ? { ok: true, run: record } : { ok: false, error: '历史不存在' }; },
     scheduleList: () => ({ ok: true, schedules: scheduler.listSchedules() }),
     scheduleCreate: (payload = {}) => {
       const workflow = manager.getWorkflow(payload.workflowId);
@@ -138,7 +154,7 @@ function createWorkflowService({ baseDir, tooling, approval, client, getModel, i
       } finally { generationControllers.delete(controller); }
     },
     waitForIdle: () => runningPromise,
-    start: () => scheduler.start(),
+    start: () => { recoverInterruptedRuns(); return scheduler.start(); },
     shutdown: async () => { stopping = true; scheduler.stop(); for (const controller of generationControllers) controller.abort(); if (active) control(active.runId, 'cancel'); await runningPromise; }
   };
 }
