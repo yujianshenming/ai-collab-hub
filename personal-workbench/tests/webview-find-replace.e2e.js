@@ -116,13 +116,15 @@ async function waitForEditorState(page, tabId, predicate, timeout = 8000) {
     await page.locator("#page-find-next").click();
     await page.locator("#page-replace-value").fill("新词");
     await page.locator("#page-replace-one").click();
-    await waitForEditorState(page, tabId, (state) => state?.textarea === "新词，旧词", 5000);
-    record("replace current changes one editable match", (await readEditorState(page, tabId)).textarea === "新词，旧词");
+    await waitForEditorState(page, tabId, (state) => state?.textarea === "旧词，新词", 5000);
+    record("replace current changes the selected editable match", (await readEditorState(page, tabId)).textarea === "旧词，新词");
 
     await page.locator("#page-replace-all").click();
+    await page.locator("#page-find-replace-confirm-ok").click();
     await waitForEditorState(page, tabId, (state) => state?.textarea === "新词，新词" && state?.rich === "新词，新词" && state?.readonly === "只读旧词", 5000);
     const finalState = await readEditorState(page, tabId);
     record("replace all changes editable matches only", finalState?.textarea === "新词，新词" && finalState?.rich === "新词，新词" && finalState?.readonly === "只读旧词", JSON.stringify(finalState));
+    record("plain replace all returns focus to the find box", await page.evaluate(() => document.activeElement?.id) === "page-find-query", await page.evaluate(() => document.activeElement?.id || ""));
   } catch (error) {
     record("find and replace E2E completed", false, String(error?.stack || error));
   } finally {

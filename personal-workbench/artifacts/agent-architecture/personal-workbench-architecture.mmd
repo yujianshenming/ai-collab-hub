@@ -1,0 +1,102 @@
+flowchart TD
+    %% ─────────────────────────────────────────────
+    %% Personal Workbench — Electron 进程架构边界图
+    %% ─────────────────────────────────────────────
+
+    subgraph RENDERER_PROC["渲染进程 (BrowserWindow)"]
+        renderer["renderer.js\n渲染层 UI 状态机\n· DOM 操作 / 事件订阅\n· 调用 window.workbench.*\n· 订阅 agent:event / workflow:event"]
+    end
+
+    subgraph PRELOAD_BRIDGE["预加载桥接层 (contextBridge)"]
+        preload["preload.js\ncontextBridge 白名单\n· window.workbench 命名空间\n· agentSend / agentApproval\n· workflowRun / workflowGenerate\n· onAgentEvent / onWorkflowEvent\n· terminal / tab / prefs / ai / diagnostics"]
+    end
+
+    subgraph MAIN_PROC["主进程 (Node.js / Electron Main)"]
+        main["main.js\n主进程入口\n· 单实例锁 / 窗口管理\n· IPC 路由 (ipcMain)\n· 会话权限守卫\n· 本地 HTTP 服务器\n· Tab 会话 / Cookie 加密\n· 终端 PTY / 桌面应用嵌入\n· 组装并注入所有 Agent 服务"]
+
+        subgraph AGENT_CORE["Agent 核心层"]
+            agent-runtime["agent-runtime.js\nAgent 运行器\n· 多轮工具循环 (≤25步)\n· 系统提示组装\n· 上下文估算 / 压缩触发\n· 流式事件发射\n· 取消 / 预算检查"]
+
+            approval["agent-approval-core.js\n审批管道\n· 目录推导 / 放行判定\n· 同目录会话记忆\n· 编辑参数净化\n· 审批摘要格式化\n· 触发条件: requiresApproval"]
+
+            subagent["agent-subagent-manager.js\n子代理管理器\n· spawn / wait / cancel\n· 独立 session + runtime\n· 深度 / 并发 / 超时守卫\n· 状态持久化 (JSON)\n· 级联取消"]
+        end
+
+        subgraph TOOL_LAYER["工具层"]
+            agent-runtime-tooling["agent-tool-registry.js\n工具注册表\n· builtin / plugin / MCP 三源\n· normalizeDescriptor 校验\n· getDefinitions (profile 过滤)\n· execute (超时 + 审计)\n· setPermission / providers.json"]
+
+            tool-executor["agent-tool-executor.js\n内置工具执行器\n· read_file / write_file\n· execute_command / git_*\n· list_directory / search_files\n· delegate_task (调用 subagent)"]
+        end
+
+        subgraph WORKFLOW_LAYER["工作流层"]
+            workflow["agent-workflow-service.js\n工作流服务\n· CRUD + 版本管理\n· YAML 解析 / 校验\n· 执行器调度 (run/pause/resume)\n· AI 生成工作流\n· 定时调度 (scheduler)\n· 审批集成"]
+        end
+
+        subgraph SUPPORT_LAYER["支撑层"]
+            llm["llm-client.js\nLLM 客户端\n· streamChatCompletion\n· chatCompletion\n· 多模型路由"]
+
+            store["agent-store.js\n会话持久化\n· createSession / saveSession\n· readSession / createSubagentSession"]
+
+            memory["agent-memory-manager.js\n记忆管理\n· loadForSession\n· writeMemory / deleteMemory"]
+
+            compressor["agent-context-compressor.js\n上下文压缩器\n· compress (超阈值触发)\n· 压缩后写回会话"]
+
+            budget["agent-budget-manager.js\n预算管理\n· token 用量追踪\n· 超限熔断"]
+
+            audit["agent-audit-log.js\n审计日志\n· 工具调用留痕\n· 时间戳 / runId / outcome"]
+        end
+    end
+
+    %% ─── 进程间通信边 ───
+    renderer -->|"window.workbench.* (同步调用)"| preload
+    preload  -->|"ipcRenderer.invoke / send"| main
+    main     -->|"ipcMain 推送 agent:event\nworkflow:event / terminal:data"| preload
+    preload  -->|"onAgentEvent / onWorkflowEvent 回调"| renderer
+
+    %% ─── 主进程内部依赖边 ───
+    main         -->|"createAgentRuntime()\n注入 tooling/approval/skills/memories"| agent-runtime
+    main         -->|"createSubagentManager()\n注入 createRuntime 工厂"| subagent
+    main         -->|"createWorkflowService()\n注入 tooling/approval/client"| workflow
+    main         -->|"createToolRegistry()\n注入 builtins/guard/audit"| agent-runtime-tooling
+
+    agent-runtime -->|"tooling.needsApproval()\napproval.requestApproval()"| approval
+    agent-runtime -->|"tooling.execute(name, args)"| agent-runtime-tooling
+    agent-runtime -->|"client.streamChatCompletion()"| llm
+    agent-runtime -->|"store.saveSession()\nstore.readSession()"| store
+    agent-runtime -->|"compressor.compress()"| compressor
+    agent-runtime -->|"getBudget() / recordUsage()"| budget
+
+    agent-runtime-tooling -->|"builtin 工具分发"| tool-executor
+    tool-executor         -->|"delegate_task → spawn()"| subagent
+
+    subagent -->|"createRuntime() 工厂\n生成子 agent-runtime"| agent-runtime
+
+    workflow -->|"executor.run()\n工具调用 + 审批"| agent-runtime-tooling
+    workflow -->|"approval.requestApproval()"| approval
+    workflow -->|"client.chatCompletion()\nAI 生成工作流"| llm
+
+    agent-runtime-tooling -->|"audit.append()"| audit
+    main                  -->|"memories.loadForSession()"| memory
+
+    %% ─── 样式 ───
+    classDef procBox  fill:#1e3a5f,stroke:#4a90d9,color:#e8f4fd,rx:6
+    classDef coreBox  fill:#1a3a2a,stroke:#4caf50,color:#e8f5e9,rx:4
+    classDef toolBox  fill:#3a2a1a,stroke:#ff9800,color:#fff3e0,rx:4
+    classDef wfBox    fill:#2a1a3a,stroke:#9c27b0,color:#f3e5f5,rx:4
+    classDef suppBox  fill:#2a2a2a,stroke:#9e9e9e,color:#f5f5f5,rx:4
+
+    class renderer procBox
+    class preload procBox
+    class main procBox
+    class agent-runtime coreBox
+    class approval coreBox
+    class subagent coreBox
+    class agent-runtime-tooling toolBox
+    class tool-executor toolBox
+    class workflow wfBox
+    class llm suppBox
+    class store suppBox
+    class memory suppBox
+    class compressor suppBox
+    class budget suppBox
+    class audit suppBox

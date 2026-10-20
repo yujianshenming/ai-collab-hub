@@ -22,13 +22,40 @@ const SOURCE_DEFINITIONS = Object.freeze([
   { name: "llm-task-parser.js", role: "helper" },
   { name: "safe-paths.js", role: "security-helper" },
   { name: "task-import-helpers.js", role: "helper" },
-  { name: "training-agent-helpers.js", role: "helper" },
-  { name: "training-card-helpers.js", role: "helper" },
-  { name: "training-injection-helpers.js", role: "helper" },
-  { name: "training-llm-helpers.js", role: "helper" },
-  { name: "training-pro-helpers.js", role: "helper" },
-  { name: "training-step-helpers.js", role: "helper" },
-  { name: "webview-navigation-helpers.js", role: "helper" }
+  { name: "training-pro-autopilot-bridge.js", role: "helper" },
+  { name: "webview-navigation-helpers.js", role: "helper" },
+  { name: "llm-client.js", role: "helper" },
+  { name: "model-catalog.js", role: "helper" },
+  { name: "agent-store.js", role: "helper" },
+  { name: "agent-runtime.js", role: "helper" },
+  { name: "agent-context-helpers.js", role: "helper" },
+  { name: "model-picker-helpers.js", role: "helper" },
+  { name: "agent-approval-core.js", role: "helper" },
+  { name: "agent-skill-loader.js", role: "helper" },
+  { name: "agent-skill-library.js", role: "helper" },
+  { name: "agent-memory-manager.js", role: "helper" },
+  { name: "agent-context-manager.js", role: "helper" },
+  { name: "agent-context-compressor.js", role: "helper" },
+  { name: "agent-project-summarizer.js", role: "helper" },
+  { name: "agent-tools.js", role: "helper" },
+  { name: "agent-workspace-guard.js", role: "helper" },
+  { name: "agent-tool-executor.js", role: "helper" },
+  { name: "agent-tool-display-helpers.js", role: "helper" },
+  { name: "agent-subagent-profile.js", role: "helper" },
+  { name: "agent-subagent-manager.js", role: "helper" },
+  { name: "agent-tool-registry.js", role: "helper" },
+  { name: "agent-mcp-client.js", role: "helper" },
+  { name: "agent-budget-manager.js", role: "helper" },
+  { name: "agent-retry-policy.js", role: "helper" },
+  { name: "agent-audit-log.js", role: "helper" },
+  { name: "agent-search.js", role: "helper" },
+  { name: "agent-workflow-definition.js", role: "workflow" },
+  { name: "agent-workflow-manager.js", role: "workflow" },
+  { name: "agent-workflow-executor.js", role: "workflow" },
+  { name: "agent-workflow-generator.js", role: "workflow" },
+  { name: "agent-workflow-scheduler.js", role: "workflow" },
+  { name: "agent-workflow-service.js", role: "workflow" },
+  { name: "agent-workflow-ui-helpers.js", role: "workflow" }
 ]);
 
 const SOURCE_NAMES = new Set(SOURCE_DEFINITIONS.map((entry) => entry.name));
@@ -50,7 +77,6 @@ const CATEGORY_FILE_MAP = Object.freeze({
   tabs: ["renderer.js", "main.js", "preload.js"],
   tasks: ["renderer.js", "main.js", "task-import-helpers.js"],
   task: ["renderer.js", "main.js", "task-import-helpers.js"],
-  training: ["renderer.js", "main.js", "training-step-helpers.js", "training-agent-helpers.js"],
   llm: ["main.js", "renderer.js", "llm-model-registry.js", "llm-task-parser.js"],
   ai: ["main.js", "renderer.js", "llm-model-registry.js", "llm-task-parser.js"],
   security: ["main.js", "preload.js", "safe-paths.js", "diagnostics-source.js"],
@@ -63,7 +89,6 @@ const DOM_ID_FILE_MAP = Object.freeze({
   "back-button": ["renderer.js", "index.html", "style.css"],
   "forward-button": ["renderer.js", "index.html", "style.css"],
   "task-center": ["renderer.js", "index.html", "style.css"],
-  "training-assistant": ["renderer.js", "index.html", "style.css"],
   "weekly-report": ["renderer.js", "index.html", "style.css"],
   "tokenbox": ["renderer.js", "main.js", "index.html"],
   "homework-variance": ["renderer.js", "main.js", "index.html"],
@@ -213,7 +238,6 @@ function selectSourceFiles({ category, categories, stack, domIds } = {}) {
     const normalized = normalizeDomId(id);
     add(DOM_ID_FILE_MAP[normalized]);
     if (normalized.startsWith("task-")) add(DOM_ID_FILE_MAP["task-center"]);
-    if (normalized.startsWith("training-")) add(DOM_ID_FILE_MAP["training-assistant"]);
   }
 
   if (!selected.length) add(["renderer.js", "main.js", "preload.js", "index.html", "style.css"]);

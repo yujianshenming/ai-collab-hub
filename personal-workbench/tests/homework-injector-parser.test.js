@@ -17,8 +17,37 @@ const {
   splitRichQuestions,
   mergeQuestionsFromParsed
 } = require('../integrations/homework-injector/core');
-const { htmlToNumberedText, scanQuestionMarkers, assignOcrImageRefs } = require('../integrations/homework-injector/lib/fileParser');
+const {
+  htmlToNumberedText,
+  scanQuestionMarkers,
+  assignOcrImageRefs,
+  ensurePdfRuntime,
+  parseFile
+} = require('../integrations/homework-injector/lib/fileParser');
 const { htmlToRichBlocks, renderRichBlocks } = require('../integrations/homework-injector/lib/docxAssets');
+
+function createMinimalPdf(text) {
+  const escaped = String(text).replace(/([\\()])/g, '\\$1');
+  const stream = `BT /F1 18 Tf 72 720 Td (${escaped}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${Buffer.byteLength(stream, 'ascii')} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  ];
+  let output = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(output, 'ascii'));
+    output += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = Buffer.byteLength(output, 'ascii');
+  output += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  output += offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  output += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(output, 'ascii');
+}
 
 const mixedPaper = [
   '1\\. 说明正弦稳态电路的相量表示。',
@@ -33,6 +62,28 @@ const mixedPaper = [
   '第10题：（本题8分）计算有功功率。',
   '第11题：（本题8分）说明实验结论。'
 ].join('\n');
+
+test('PDF 解析会主动补齐 Node Canvas 运行时并提取文本', async () => {
+  const names = ['DOMMatrix', 'ImageData', 'Path2D'];
+  const descriptors = Object.fromEntries(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  names.forEach(name => { delete globalThis[name]; });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homework-injector-pdf-'));
+  const file = path.join(root, 'sample.pdf');
+  fs.writeFileSync(file, createMinimalPdf('PDF parser test'));
+  try {
+    ensurePdfRuntime();
+    names.forEach(name => assert.equal(typeof globalThis[name], 'function'));
+    const parsed = await parseFile(file);
+    assert.equal(parsed.ext, '.pdf');
+    assert.match(parsed.text, /PDF parser test/);
+  } finally {
+    names.forEach((name) => {
+      if (descriptors[name]) Object.defineProperty(globalThis, name, descriptors[name]);
+      else delete globalThis[name];
+    });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('题号混排时统一扫描，不会因正则格式选择而漏掉前半部分', () => {
   const questions = splitQuestions(mixedPaper);

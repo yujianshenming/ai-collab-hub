@@ -6,7 +6,7 @@ Polymas 作业批阅前端 API。
   cd homework_variance_tool
   set PYTHONUTF8=1
   python web_server.py
-  # 浏览器打开 http://127.0.0.1:8765
+  # 界面已迁入工作台（作业批阅视图）；本服务仅提供 API（/health 与 /api/*）
 
 表单只需: 作业 URL + JWT + Cookie（user_nid 等自动解析）。
 """
@@ -62,8 +62,7 @@ _setup_logging()
 
 try:
     from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-    from fastapi.staticfiles import StaticFiles
+    from fastapi.responses import FileResponse, JSONResponse
 except Exception:
     LOG.exception("依赖导入失败，侧车无法启动（请确认已安装 fastapi/uvicorn）")
     raise
@@ -76,6 +75,11 @@ from polymas_grade_engine import (
     resolve_llm_cfg,
     score_breakdown_from_run,
 )
+from grading_report import (
+    ensure_grading_report,
+    get_grading_report_status,
+    safe_download_filename,
+)
 from rubric_analysis import (
     MAX_TEXT,
     build_analysis_messages,
@@ -87,7 +91,6 @@ from rubric_analysis import (
 
 ROOT = Path(__file__).resolve().parent
 ENGINE = ROOT / "polymas_grade_engine.py"
-STATIC = ROOT / "web" / "static"
 DATA_ROOT = ROOT / "output"
 UPLOADS = DATA_ROOT / "uploads"
 JOBS = DATA_ROOT / "web_jobs"
@@ -114,14 +117,13 @@ def configure_runtime(data_root: str | None = None, access_token: str | None = N
     JOBS.mkdir(parents=True, exist_ok=True)
     ANALYSES.mkdir(parents=True, exist_ok=True)
 
-STATIC.mkdir(parents=True, exist_ok=True)
-
 app = FastAPI(title="Polymas 作业批阅控制台", version="1.1.0")
-app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 # job_id -> runtime
 RUNTIME: dict[str, dict] = {}
 LOCK = threading.Lock()
+REPORT_LOCKS: dict[tuple[str, int], threading.Lock] = {}
+REPORT_LOCKS_GUARD = threading.Lock()
 
 
 @app.middleware("http")
@@ -341,6 +343,30 @@ def job_dir(job_id: str) -> Path:
     return JOBS / job_id
 
 
+def resolve_job_root(job_id: str) -> Path:
+    """Resolve one web job directory and reject symlink escapes from the data root."""
+    candidate = job_dir(job_id)
+    try:
+        data_root = DATA_ROOT.resolve()
+        jobs_root = JOBS.resolve()
+        if jobs_root.parent != data_root:
+            raise HTTPException(500, "任务数据目录路径异常")
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"job not found: {job_id}") from exc
+    except OSError as exc:
+        raise HTTPException(404, f"job not found: {job_id}") from exc
+    if resolved.parent != jobs_root or not resolved.is_dir():
+        raise HTTPException(404, f"job not found: {job_id}")
+    return resolved
+
+
+def report_lock(job_id: str, file_index: int) -> threading.Lock:
+    key = (job_id, file_index)
+    with REPORT_LOCKS_GUARD:
+        return REPORT_LOCKS.setdefault(key, threading.Lock())
+
+
 def cfg_path(job_id: str) -> Path:
     return job_dir(job_id) / "job.json"
 
@@ -499,8 +525,20 @@ def resolve_job_file(job_id: str, candidate: str | Path) -> Path | None:
     return resolved
 
 
+# 内置 Python 为 embeddable 发行版（python311._pth → sys.path 不含脚本目录），
+# 直接执行引擎脚本会找不到同目录模块；用 -c 引导恢复“脚本目录语义”。
+# 与 main.js 的 HOMEWORK_VARIANCE_SCRIPT_BOOTSTRAP 保持同步（两处语义必须一致）。
+_ENGINE_BOOTSTRAP = (
+    "import os, runpy, sys;"
+    " script = sys.argv[1];"
+    " sys.argv = sys.argv[1:];"
+    " sys.path.insert(0, os.path.dirname(os.path.abspath(script)));"
+    " runpy.run_path(script, run_name='__main__')"
+)
+
+
 def engine_cmd(*args: str) -> list[str]:
-    return [sys.executable, str(ENGINE), *args]
+    return [sys.executable, "-c", _ENGINE_BOOTSTRAP, str(ENGINE), *args]
 
 
 def _engine_env() -> dict:
@@ -648,14 +686,6 @@ def worker_loop(job_id: str) -> None:
             save_job_meta(job_id, meta)
         except Exception:
             pass
-
-
-@app.get("/", response_class=HTMLResponse)
-def index():
-    html = STATIC / "index.html"
-    if not html.exists():
-        return HTMLResponse("<h1>index.html missing</h1>", status_code=500)
-    return HTMLResponse(html.read_text(encoding="utf-8"))
 
 
 @app.post("/api/parse-url")
@@ -1017,41 +1047,77 @@ def get_job(job_id: str):
     meta = load_job_meta(job_id)
     with LOCK:
         rt = RUNTIME.get(job_id, {})
-    # refresh progress from state if exists
     progress = rt.get("progress")
+    status = rt.get("status") or meta.get("status")
     sp = job_dir(job_id) / "state.json"
-    if sp.exists() and not progress:
+    if sp.exists():
         try:
             st = load_job_state(job_id)
-            done_runs = sum(1 for j in st["jobs"] for r in j["runs"] if r.get("phase") == "done")
-            total_runs = len(st["jobs"]) * int(st.get("times") or 3)
-            progress = {
-                "done": st.get("done"),
-                "progress": f"{done_runs}/{total_runs}",
-                "progress_num": done_runs,
-                "progress_den": total_runs,
-                "jobs": [
-                    {
-                        "file_index": index,
-                        "level": j["level"],
-                        "scores": [r.get("total_score") for r in j["runs"]],
-                        "score_mode": next(
-                            (r.get("score_mode") for r in j["runs"] if r.get("score_mode") and r.get("score_mode") != "total_only"),
-                            "total_only",
-                        ),
-                        "breakdown_count": max(
-                            (len(r.get("score_breakdown") or r.get("items") or {}) for r in j["runs"]),
-                            default=0,
-                        ),
-                    }
-                    for index, j in enumerate(st["jobs"])
-                ],
-            }
+            state_jobs = st.get("jobs") or []
+            if not progress:
+                done_runs = sum(1 for j in state_jobs for r in j.get("runs", []) if r.get("phase") == "done")
+                total_runs = len(state_jobs) * int(st.get("times") or 3)
+                progress = {
+                    "done": st.get("done"),
+                    "progress": f"{done_runs}/{total_runs}",
+                    "progress_num": done_runs,
+                    "progress_den": total_runs,
+                    "jobs": [],
+                }
+            if isinstance(progress, dict):
+                existing_jobs = {
+                    item.get("file_index", index): item
+                    for index, item in enumerate(progress.get("jobs") or [])
+                    if isinstance(item, dict)
+                }
+                progress_jobs = []
+                for index, assignment in enumerate(state_jobs):
+                    file_index = assignment.get("file_index", index)
+                    if not isinstance(file_index, int) or file_index < 0:
+                        file_index = index
+                    runs = assignment.get("runs") or []
+                    item = dict(existing_jobs.get(file_index) or {})
+                    item.update(
+                        {
+                            "file_index": file_index,
+                            "level": item.get("level") or assignment.get("level"),
+                            "filename": item.get("filename") or assignment.get("filename"),
+                            "scores": item.get("scores") or [run.get("total_score") for run in runs],
+                            "score_mode": item.get("score_mode") or next(
+                                (run.get("score_mode") for run in runs if run.get("score_mode") and run.get("score_mode") != "total_only"),
+                                "total_only",
+                            ),
+                            "breakdown_count": item.get("breakdown_count") or max(
+                                (len(run.get("score_breakdown") or run.get("items") or {}) for run in runs),
+                                default=0,
+                            ),
+                        }
+                    )
+                    if status == "done":
+                        report_status = get_grading_report_status(job_dir(job_id), assignment, file_index)
+                        item.update(
+                            {
+                                "report_available": report_status["report_available"],
+                                "report_status": report_status["report_status"],
+                                "report_source_run_index": report_status["report_source_run_index"],
+                                "report_reason": report_status.get("reason", ""),
+                            }
+                        )
+                    else:
+                        item.update(
+                            {
+                                "report_available": False,
+                                "report_status": "pending",
+                                "report_source_run_index": None,
+                            }
+                        )
+                    progress_jobs.append(item)
+                progress = {**progress, "jobs": progress_jobs}
         except Exception:
             pass
     return {
         "meta": meta,
-        "status": rt.get("status") or meta.get("status"),
+        "status": status,
         "message": rt.get("message") or "",
         "progress": progress,
         "excel": rt.get("excel") or meta.get("excel"),
@@ -1109,6 +1175,51 @@ def get_score_breakdown(job_id: str, file_index: int = Query(0, ge=0)):
         "warnings": aggregate["warnings"],
         "runs": run_rows,
     }
+
+
+@app.post("/api/jobs/{job_id}/grading-reports/{file_index}/download")
+def download_grading_report(job_id: str, file_index: int):
+    if file_index < 0:
+        raise HTTPException(422, "答卷编号不能为负数")
+    root = resolve_job_root(job_id)
+    meta_path = root / "meta.json"
+    state_path = root / "state.json"
+    if meta_path.is_symlink() or meta_path.resolve().parent != root:
+        raise HTTPException(404, "任务记录不存在")
+    if state_path.is_symlink() or state_path.resolve().parent != root or not state_path.is_file():
+        raise HTTPException(404, "任务尚未生成评分状态")
+    meta = load_job_meta(job_id)
+    with LOCK:
+        runtime_status = RUNTIME.get(job_id, {}).get("status")
+    if (runtime_status or meta.get("status")) != "done":
+        raise HTTPException(409, "批阅尚未完成，暂不能下载报告")
+    state = load_job_state(job_id)
+    jobs = state.get("jobs") or []
+    if file_index >= len(jobs):
+        raise HTTPException(404, "答卷编号不存在")
+    assignment = jobs[file_index]
+    if not isinstance(assignment, dict):
+        raise HTTPException(404, "答卷记录不存在")
+
+    with report_lock(job_id, file_index):
+        try:
+            result = ensure_grading_report(root, assignment, file_index)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(500, "批阅报告记录损坏或保存失败") from exc
+        if result["report_status"] == "unavailable":
+            raise HTTPException(409, result.get("reason") or "该答卷没有可下载的批阅报告")
+        if result["report_status"] != "ready" or not result.get("path"):
+            raise HTTPException(500, result.get("reason") or "批阅报告生成失败，请重试")
+        report_dir = (root / "reports").resolve()
+        report_path = Path(result["path"]).resolve()
+        if report_dir.parent != root or report_path.parent != report_dir or not report_path.is_file():
+            raise HTTPException(404, "批阅报告文件不存在")
+
+    return FileResponse(
+        report_path,
+        filename=safe_download_filename(assignment.get("filename") or assignment.get("level")),
+        media_type="application/pdf",
+    )
 
 
 @app.get("/api/jobs")
@@ -1198,8 +1309,8 @@ if __name__ == "__main__":
         configure_runtime(args.data_root or None, args.auth_token)
         LOG.info("Polymas 作业批阅控制台启动 http://%s:%s data_root=%s", args.host, args.port, DATA_ROOT)
         print("=" * 50)
-        print("  Polymas 作业批阅控制台")
-        print(f"  http://{args.host}:{args.port}", flush=True)
+        print("  Polymas 作业批阅 API 服务")
+        print(f"  界面已迁入工作台（作业批阅视图）；本服务仅提供 API: http://{args.host}:{args.port}", flush=True)
         print("=" * 50)
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     except Exception:

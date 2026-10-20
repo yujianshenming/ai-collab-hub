@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "蓝色角色替换助手",
+  "version": "0.1.0",
+  "description": "在受支持的工作台正文中，将普通文字通过用户原生粘贴替换为真实蓝色角色。",
+  "action": {
+    "default_title": "蓝色角色替换助手",
+    "default_popup": "src/popup/popup.html"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "clipboardRead"
+  ],
+  "host_permissions": [],
+  "optional_host_permissions": [
+    "https://*.polymas.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

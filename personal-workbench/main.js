@@ -12,9 +12,26 @@ const { createLlmClient } = require("./llm-client.js");
 const modelCatalog = require("./model-catalog.js");
 const { createAgentStore } = require("./agent-store.js");
 const { createAgentRuntime } = require("./agent-runtime.js");
+const { ContextCompressor } = require("./agent-context-compressor.js");
+const { SkillLoader } = require("./agent-skill-loader.js");
+const { createSkillLibrary } = require("./agent-skill-library.js");
 const { createTokenboxCore } = require("./tokenbox-core.js");
 const { defaultHermesDbPath } = require("./tokenbox-hermes.js");
 const { aiParseTodoLines } = require("./llm-task-parser.js");
+const { ProjectSummarizer } = require("./agent-project-summarizer.js");
+const AgentToolExecutor = require("./agent-tool-executor.js");
+const { getToolDefinitions, getToolByName, requiresApproval, getApprovalScope } = require("./agent-tools.js");
+const { createSubagentManager } = require("./agent-subagent-manager.js");
+const { getSubagentProfile, listSubagentProfiles, filterToolsForProfile } = require("./agent-subagent-profile.js");
+const { createBudgetManager } = require("./agent-budget-manager.js");
+const { mergePriceTable } = require("./agent-price-catalog.js");
+const { createAgentAuditLog } = require("./agent-audit-log.js");
+const { createAgentSearch } = require("./agent-search.js");
+const { createToolRegistry } = require("./agent-tool-registry.js");
+const { createRetryPolicy } = require("./agent-retry-policy.js");
+const approvalCore = require("./agent-approval-core.js");
+const { MemoryManager } = require("./agent-memory-manager.js");
+const { createWorkflowService } = require("./agent-workflow-service.js");
 const {
   buildProAutopilotCommandScript,
   normalizeProAutopilotCommand
@@ -41,6 +58,8 @@ const diagnosticsAi = require("./diagnostics-ai.js");
 const { createDiagnosticsStore, MAX_SCREENSHOT_BYTES } = require("./diagnostics-store.js");
 const { parseTrainingUrl } = require("./training-platform.js");
 const tabSessions = require("./tab-sessions.js");
+const { createHomeworkInjectorService } = require("./homework-injector-service.js");
+const { createHomeworkVarianceClient } = require("./homework-variance-client.js");
 
 if (process.env.PERSONAL_WORKBENCH_USER_DATA) {
   app.setPath("userData", path.resolve(process.env.PERSONAL_WORKBENCH_USER_DATA));
@@ -97,12 +116,54 @@ const extensionCapabilities = new Map();
 const loadedExtensionTokens = new Map();
 const extensionResultsByTabId = new Map();
 let tokenboxCore;
+const projectSummarizer = new ProjectSummarizer();
+const projectSummaryCache = new Map();
+// P3 项目摘要注入（F8 收尾）：runtime 在每次 run 开始时同步取 getProjectSummary() 字符串，
+// 而 ProjectSummarizer.generateSummary/format 是异步实现——用「后台预热 + 文本缓存」接线：
+// 命中缓存则注入系统提示【项目信息】段；冷缓存（首次/根目录刚变更）触发后台刷新并返回空串，下一次 run 生效。
+const projectSummaryTextCache = new Map();
+const projectSummaryRefreshing = new Set();
+
+function firstWorkspaceRoot() {
+  const roots = loadWorkbenchPrefs().agentWorkspaceRoots;
+  return Array.isArray(roots) ? String(roots[0] || "").trim() : "";
+}
+
+function refreshProjectSummaryText(root) {
+  const clean = String(root || "").trim();
+  if (!clean || projectSummaryRefreshing.has(clean)) return;
+  projectSummaryRefreshing.add(clean);
+  projectSummarizer.generateSummary(clean)
+    .then(async (summary) => {
+      // 错误摘要不写缓存：目录恢复后允许重试（与 summarizer 内 buildErrorSummary 语义一致）
+      if (!summary || summary.error) return;
+      const text = await projectSummarizer.format(clean); // format 命中实例缓存，成本低
+      if (text) projectSummaryTextCache.set(clean, String(text));
+    })
+    .catch(() => {})
+    .finally(() => projectSummaryRefreshing.delete(clean));
+}
+
+// runtime 注入用：同步返回缓存的格式化摘要文本（冷缓存触发后台预热，本轮返回空串）
+function getInjectedProjectSummary() {
+  try {
+    const root = firstWorkspaceRoot();
+    if (!root) return "";
+    const cached = projectSummaryTextCache.get(root);
+    if (cached) return cached;
+    refreshProjectSummaryText(root);
+    return "";
+  } catch {
+    return "";
+  }
+}
 const homeworkVarianceService = {
   child: null,
   root: "",
   dataRoot: "",
   port: 0,
   token: "",
+  externalBaseUrl: "",
   output: "",
   lastError: "",
   lastErrorDetail: null,
@@ -111,20 +172,6 @@ const homeworkVarianceService = {
 };
 const HOMEWORK_VARIANCE_READY_TIMEOUT_MS = 45000;
 const HOMEWORK_VARIANCE_LOG_BYTES = 16 * 1024;
-const homeworkInjectorService = {
-  child: null,
-  root: "",
-  dataRoot: "",
-  port: 0,
-  token: "",
-  output: "",
-  lastError: "",
-  lastErrorDetail: null,
-  starting: null,
-  generation: 0
-};
-const HOMEWORK_INJECTOR_READY_TIMEOUT_MS = 45000;
-const HOMEWORK_INJECTOR_LOG_BYTES = 16 * 1024;
 
 // SSE & state sharing structures
 const sessionToken = crypto.randomBytes(16).toString("hex");
@@ -1211,7 +1258,7 @@ function homeworkVarianceStatus() {
   const root = homeworkVarianceService.root || resolveHomeworkVarianceRoot();
   return {
     available: Boolean(root),
-    running: Boolean(homeworkVarianceService.child && !homeworkVarianceService.child.killed),
+    running: Boolean((homeworkVarianceService.child && !homeworkVarianceService.child.killed) || homeworkVarianceService.externalBaseUrl),
     root,
     dataRoot: homeworkVarianceService.dataRoot,
     port: homeworkVarianceService.port,
@@ -1393,10 +1440,18 @@ function stopHomeworkVariance() {
   homeworkVarianceService.child = null;
   homeworkVarianceService.port = 0;
   homeworkVarianceService.token = "";
+  homeworkVarianceService.externalBaseUrl = "";
   if (child) killHomeworkVarianceProcessTree(child);
 }
 
 async function startHomeworkVariance() {
+  const externalBase = String(process.env.PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_URL || "").trim();
+  if (externalBase) {
+    homeworkVarianceService.externalBaseUrl = externalBase.replace(/\/+$/, "");
+    homeworkVarianceService.token = String(process.env.PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_TOKEN || "").trim();
+    homeworkVarianceService.lastError = "";
+    return { success: true, url: homeworkVarianceService.externalBaseUrl };
+  }
   if (homeworkVarianceService.child && !homeworkVarianceService.child.killed) {
     return {
       success: true,
@@ -1447,6 +1502,7 @@ async function startHomeworkVariance() {
     homeworkVarianceService.dataRoot = dataRoot;
     homeworkVarianceService.port = port;
     homeworkVarianceService.token = token;
+    homeworkVarianceService.externalBaseUrl = "";
     homeworkVarianceService.output = "";
     homeworkVarianceService.lastError = "";
     homeworkVarianceService.lastErrorDetail = null;
@@ -1500,6 +1556,52 @@ async function startHomeworkVariance() {
   }
 }
 
+let homeworkVarianceClientInstance = null;
+let homeworkVarianceClientKey = "";
+function getHomeworkVarianceClient() {
+  const baseUrl = homeworkVarianceService.externalBaseUrl || (homeworkVarianceService.port ? `http://127.0.0.1:${homeworkVarianceService.port}` : "");
+  if (!baseUrl) throw new Error("批阅服务尚未启动");
+  const token = homeworkVarianceService.token || "";
+  const key = `${baseUrl}|${token}`;
+  if (!homeworkVarianceClientInstance || homeworkVarianceClientKey !== key) {
+    homeworkVarianceClientInstance = createHomeworkVarianceClient({ baseUrl, token });
+    homeworkVarianceClientKey = key;
+  }
+  return homeworkVarianceClientInstance;
+}
+async function runHomeworkVarianceProxy(action) {
+  try {
+    return { success: true, data: await action(getHomeworkVarianceClient()) };
+  } catch (error) {
+    return { success: false, error: error?.message || String(error) };
+  }
+}
+
+async function saveHomeWorkVarianceDownload(bytes, filename) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true };
+  const safeName = String(filename || "download.bin").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 180);
+  const picked = await dialog.showSaveDialog(mainWindow, { title: "保存文件", defaultPath: path.join(app.getPath("downloads"), safeName) });
+  if (picked.canceled || !picked.filePath) return { canceled: true };
+  fs.writeFileSync(picked.filePath, bytes);
+  return { canceled: false, path: picked.filePath, filename: safeName };
+}
+
+let homeworkInjectorServiceInstance = null;
+// 注入器选文件白名单（多次选择并集累积）：inject:start 只接受「经对话框选择过」的路径（resolve 后比对），防止伪造路径直通。
+let homeworkInjectorLastPickedPaths = new Set();
+
+function resolveHomeworkInjectorRoot() {
+  for (const candidate of homeworkInjectorRootCandidates()) {
+    try {
+      if (fs.statSync(path.join(candidate, "core.js")).isFile()
+        && fs.statSync(path.join(candidate, "lib", "fileParser.js")).isFile()) {
+        return candidate;
+      }
+    } catch {}
+  }
+  return "";
+}
+
 function homeworkInjectorRootCandidates() {
   return [...new Set([
     process.env.PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_ROOT,
@@ -1508,271 +1610,31 @@ function homeworkInjectorRootCandidates() {
   ].filter(Boolean).map((candidate) => path.resolve(candidate)))];
 }
 
-function resolveHomeworkInjectorRoot() {
-  for (const candidate of homeworkInjectorRootCandidates()) {
-    try {
-      if (fs.statSync(path.join(candidate, "webui.js")).isFile()
-        && fs.statSync(path.join(candidate, "core.js")).isFile()) {
-        return candidate;
-      }
-    } catch {}
-  }
-  return "";
-}
-
-function homeworkInjectorStatus() {
-  const root = homeworkInjectorService.root || resolveHomeworkInjectorRoot();
-  return {
-    available: Boolean(root),
-    running: Boolean(homeworkInjectorService.child && !homeworkInjectorService.child.killed),
-    root,
-    dataRoot: homeworkInjectorService.dataRoot,
-    port: homeworkInjectorService.port,
-    error: homeworkInjectorService.lastError,
-    errorDetail: homeworkInjectorService.lastErrorDetail
-  };
-}
-
-function probeHomeworkInjectorHealth(port) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const request = http.get({
-      hostname: "127.0.0.1",
-      port,
-      path: "/health",
-      timeout: 1200
-    }, (response) => {
-      response.resume();
-      finish(response.statusCode === 200);
-    });
-    request.on("error", () => finish(false));
-    request.on("timeout", () => {
-      request.destroy();
-      finish(false);
-    });
-  });
-}
-
-async function waitForHomeworkInjectorHealth(port, child, generation) {
-  const deadline = Date.now() + HOMEWORK_INJECTOR_READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (generation !== homeworkInjectorService.generation) {
-      throw new Error("作业注入服务启动已取消");
-    }
-    if (child.exitCode !== null || child.killed) {
-      throw new Error(homeworkInjectorService.lastError || "作业注入服务提前退出");
-    }
-    if (await probeHomeworkInjectorHealth(port)) return;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  throw new Error(`作业注入服务启动超时：${homeworkInjectorService.output.slice(-600)}`);
-}
-
-function homeworkInjectorNodeCandidates() {
-  const candidates = [{ command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } }];
-  const configured = String(process.env.PERSONAL_WORKBENCH_NODE || "").trim();
-  if (configured) candidates.push({ command: configured, env: {} });
-  candidates.push({ command: process.platform === "win32" ? "node.exe" : "node", env: {} });
-  if (process.platform === "win32") candidates.push({ command: "node", env: {} });
-  return candidates;
-}
-
-function spawnHomeworkInjectorNode(root, args, env) {
-  const candidates = homeworkInjectorNodeCandidates();
-  let index = 0;
-  const attempt = () => {
-    if (index >= candidates.length) {
-      throw new Error("找不到可用的 Node 运行时：内置运行时启动失败且系统未安装 Node.js，可用 PERSONAL_WORKBENCH_NODE 指定外部解释器");
-    }
-    const candidate = candidates[index++];
-    return new Promise((resolve, reject) => {
-      const child = spawn(candidate.command, args, {
-        cwd: root,
-        env: { ...env, ...candidate.env },
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true
-      });
-      let spawned = false;
-      child.once("spawn", () => {
-        spawned = true;
-        resolve(child);
-      });
-      child.once("error", (error) => {
-        if (!spawned) reject(error);
-      });
-    }).catch((error) => {
-      if (error?.code === "ENOENT") return attempt();
-      throw error;
-    });
-  };
-  return attempt();
-}
-
-function killHomeworkInjectorProcessTree(child) {
-  if (!child) return;
-  if (process.platform === "win32" && child.pid) {
-    const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore"
-    });
-    killer.on("error", () => {});
-  } else {
-    try { child.kill("SIGTERM"); } catch {}
-  }
-}
-
-function appendHomeworkInjectorOutput(chunk) {
-  homeworkInjectorService.output = `${homeworkInjectorService.output}${String(chunk)}`.slice(-HOMEWORK_INJECTOR_LOG_BYTES);
-}
-
-function homeworkInjectorLogDir() {
-  const dataRoot = homeworkInjectorService.dataRoot || path.join(app.getPath("userData"), "homework-injector");
-  return path.join(dataRoot, "logs");
-}
-
-function writeHomeworkInjectorLogLine(entry) {
-  try {
-    const dir = homeworkInjectorLogDir();
-    fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, "homework-injector-service.log"), `${JSON.stringify(entry)}\n`, "utf8");
-  } catch {}
-}
-
-function reportHomeworkInjectorError(stage, error, extra = {}) {
-  const message = (error?.message || String(error || "")).trim();
-  const detail = {
-    timestamp: new Date().toISOString(),
-    level: "error",
-    service: "homework-injector",
-    stage,
-    message,
-    code: error?.code ?? null,
-    stack: typeof error?.stack === "string" ? error.stack.slice(0, 4000) : null,
-    port: homeworkInjectorService.port || null,
-    outputTail: homeworkInjectorService.output.slice(-2000),
-    ...extra
-  };
-  homeworkInjectorService.lastError = message;
-  homeworkInjectorService.lastErrorDetail = detail;
-  writeHomeworkInjectorLogLine(detail);
-  return detail;
-}
-
-function stopHomeworkInjector() {
-  homeworkInjectorService.generation += 1;
-  const child = homeworkInjectorService.child;
-  homeworkInjectorService.child = null;
-  homeworkInjectorService.port = 0;
-  homeworkInjectorService.token = "";
-  if (child) killHomeworkInjectorProcessTree(child);
-}
-
-async function startHomeworkInjector() {
-  if (homeworkInjectorService.child && !homeworkInjectorService.child.killed) {
-    return {
-      success: true,
-      url: `http://127.0.0.1:${homeworkInjectorService.port}/?token=${encodeURIComponent(homeworkInjectorService.token)}`
-    };
-  }
-  if (homeworkInjectorService.starting) return homeworkInjectorService.starting;
-
-  const generation = homeworkInjectorService.generation + 1;
-  homeworkInjectorService.generation = generation;
-  const launch = (async () => {
-    const root = resolveHomeworkInjectorRoot();
-    if (!root) throw new Error("找不到作业注入集成文件，请确认 integrations/homework-injector 已随应用安装");
-    const mammothPath = path.join(root, "node_modules", "mammoth");
-    if (!fs.existsSync(mammothPath)) {
-      throw new Error("作业注入器依赖缺失（node_modules 不完整）：开发态请在 integrations/homework-injector 执行 npm install，正式版请重新安装工作台");
-    }
-    const port = await reserveLoopbackPort();
-    const token = crypto.randomBytes(32).toString("hex");
-    const dataRoot = path.join(app.getPath("userData"), "homework-injector");
-    fs.mkdirSync(dataRoot, { recursive: true });
-    const env = {
-      ...process.env,
-      PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_DATA: dataRoot,
-      PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_TOKEN: token
-    };
+function getHomeworkInjectorService() {
+  if (homeworkInjectorServiceInstance) return homeworkInjectorServiceInstance;
+  const root = resolveHomeworkInjectorRoot();
+  if (!root) throw new Error("找不到作业注入集成文件，请确认 integrations/homework-injector 已随应用安装");
+  const dataRoot = path.join(app.getPath("userData"), "homework-injector");
+  fs.mkdirSync(dataRoot, { recursive: true });
+  if (!process.env.PERSONAL_WORKBENCH_INJECTOR_PYTHON) {
     const builtinPython = resolveBuiltinPythonRuntime();
-    if (builtinPython) env.PERSONAL_WORKBENCH_INJECTOR_PYTHON = builtinPython;
-    delete env.PYTHONHOME;
-    delete env.PYTHONPATH;
-    const child = await spawnHomeworkInjectorNode(root, [
-      "webui.js",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--data-root",
-      dataRoot,
-      "--auth-token",
-      token
-    ], env);
-    if (generation !== homeworkInjectorService.generation) {
-      killHomeworkInjectorProcessTree(child);
-      throw new Error("作业注入服务启动已取消");
-    }
-    homeworkInjectorService.child = child;
-    homeworkInjectorService.root = root;
-    homeworkInjectorService.dataRoot = dataRoot;
-    homeworkInjectorService.port = port;
-    homeworkInjectorService.token = token;
-    homeworkInjectorService.output = "";
-    homeworkInjectorService.lastError = "";
-    homeworkInjectorService.lastErrorDetail = null;
-    writeHomeworkInjectorLogLine({
-      timestamp: new Date().toISOString(),
-      level: "info",
-      service: "homework-injector",
-      stage: "spawn",
-      message: `作业注入侧车已启动 (pid=${child.pid ?? "unknown"}, port=${port})`
-    });
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", appendHomeworkInjectorOutput);
-    child.stderr?.on("data", (chunk) => {
-      const text = String(chunk);
-      appendHomeworkInjectorOutput(text);
-      if (/(error|traceback|exception|failed|fatal)/i.test(text)) {
-        reportHomeworkInjectorError("runtime-stderr", new Error(text.trim().slice(-2000)));
-      }
-    });
-    child.on("error", (error) => {
-      reportHomeworkInjectorError("process-error", error);
-    });
-    child.on("exit", (code, signal) => {
-      if (homeworkInjectorService.child !== child) return;
-      if (code !== 0 && code !== null) {
-        reportHomeworkInjectorError("process-exit", new Error(`作业注入服务退出 (${code ?? signal ?? "unknown"})`), {
-          exitCode: code,
-          signal: signal ?? null
-        });
-      }
-      homeworkInjectorService.child = null;
-      homeworkInjectorService.port = 0;
-      homeworkInjectorService.token = "";
-    });
-    await waitForHomeworkInjectorHealth(port, child, generation);
-    return {
-      success: true,
-      url: `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`
-    };
-  })();
-  homeworkInjectorService.starting = launch;
+    if (builtinPython) process.env.PERSONAL_WORKBENCH_INJECTOR_PYTHON = builtinPython;
+  }
+  if (!process.env.PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_DATA) {
+    process.env.PERSONAL_WORKBENCH_HOMEWORK_INJECTOR_DATA = dataRoot;
+  }
+  homeworkInjectorServiceInstance = createHomeworkInjectorService({
+    integrationRoot: root,
+    dataRoot
+  });
+  return homeworkInjectorServiceInstance;
+}
+
+function getHomeworkInjectorServiceSafeMessage(error) {
   try {
-    return await launch;
-  } catch (error) {
-    const detail = reportHomeworkInjectorError("startup", error);
-    stopHomeworkInjector();
-    return { success: false, error: homeworkInjectorService.lastError, errorDetail: detail };
-  } finally {
-    if (homeworkInjectorService.starting === launch) homeworkInjectorService.starting = null;
+    return getHomeworkInjectorService().mapError(error);
+  } catch {
+    return String(error?.message || error || "作业注入失败");
   }
 }
 
@@ -1847,7 +1709,7 @@ function setAppMenu() {
       label: "工作台",
       submenu: [
         {
-          label: "扩展设置",
+          label: "设置",
           click: () => sendToRenderer("menu:open-settings")
         },
         { type: "separator" },
@@ -3107,7 +2969,14 @@ function currentLlmBaseUrl() {
   if (override) return override;
   return loadWorkbenchPrefs().llmBaseUrl || "";
 }
-const llmClient = createLlmClient({ getApiKey: readLlmApiKey, getBaseUrl: currentLlmBaseUrl });
+const llmClient = createLlmClient({
+  getApiKey: readLlmApiKey,
+  getBaseUrl: currentLlmBaseUrl,
+  retryPolicy: createRetryPolicy({ maxAttempts: 3, baseDelayMs: 250 })
+});
+// F7：上下文压缩器单例（与 llmClient 并列）。自动压缩经 runtime 注入触发；
+// 手动压缩经 agent:compact-session IPC 触发（force 语义，跳过 70% 阈值检查）。
+const contextCompressor = new ContextCompressor({ client: llmClient });
 
 // renderer 只能看到 configured 布尔、baseUrl 与目录快照，拿不到 key/密文/密钥路径
 function llmConfigForRenderer() {
@@ -3165,6 +3034,269 @@ async function refreshModelCatalog() {
 // ============ 对话会话与运行时（P1） ============
 let agentStoreInstance = null;
 let agentRuntimeInstance = null;
+let skillLoaderCache = { key: "", loader: null };
+let skillLibraryInstance = null;
+// F3：审批管道状态。pendingApprovals 记录等待用户决定的审批（resolver 由 runtime 等待）；
+// sessionApprovedDirs 记录「本会话此目录不再问」的目录；activeAgentSessionId 追踪当前 run 的会话。
+const pendingApprovals = new Map();      // approvalId -> { resolve, runId, sessionId, toolName, args }
+const sessionApprovedDirs = new Map();   // sessionId -> Set<dir>
+// 文件级授权：比目录级更紧的一档，只放行被批准过的那个文件。
+// 没有它，用户只能在"每次都问"和"整个目录都别问了"之间二选一。
+const sessionApprovedFiles = new Map();  // sessionId -> Set<absoluteFilePath>
+let activeAgentSessionId = "";
+let toolExecutorCache = { key: "", executor: null };
+
+// M1-F6：记忆管理器单例。显式传 app.getPath("userData")，与 agentStore 的 agent-sessions 同目录树，
+// 杜绝 MemoryManager 默认路径漂移到 %APPDATA%/personal-workbench。
+let memoryManagerInstance = null;
+let workflowServiceInstance = null;
+let subagentManagerInstance = null;
+let budgetManagerInstance = null;
+let agentAuditLogInstance = null;
+let agentSearchInstance = null;
+let agentToolRegistryInstance = null;
+function getAgentToolRegistry() {
+  if (!agentToolRegistryInstance) {
+    agentToolRegistryInstance = createToolRegistry({
+      baseDir: app.getPath("userData"),
+      builtins: getToolDefinitions().map((item) => ({
+        ...item.function,
+        source: "builtin",
+        requiresApproval: requiresApproval(item.function.name),
+        approvalScope: getApprovalScope(item.function.name),
+        timeoutMs: Number(item.function.parameters?.properties?.timeout_ms?.maximum) || 600000,
+        outputLimit: 256 * 1024,
+        supportsCancel: true,
+        capabilities: [requiresApproval(item.function.name) ? "write" : "read"]
+      })),
+      audit: getAgentAuditLog()
+    });
+  }
+  return agentToolRegistryInstance;
+}
+async function loadAgentProviderManifest() {
+  const manifestPath = path.join(app.getPath("userData"), "agent-tool-registry", "manifest.json");
+  let entries;
+  try {
+    entries = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    return { ok: true, providers: [] };
+  }
+  if (!Array.isArray(entries)) return { ok: false, error: "provider manifest 必须是数组" };
+  const results = [];
+  for (const entry of entries.slice(0, 16)) {
+    if (!entry || typeof entry !== "object") continue;
+    const command = String(entry.command || "").trim();
+    const args = Array.isArray(entry.args) ? entry.args.slice(0, 32).map((item) => String(item).slice(0, 256)) : [];
+    if (!command || path.isAbsolute(command) || command.includes("\\") || command.includes("/")) continue;
+    const result = await getAgentToolRegistry().registerMcpManifest({
+      id: String(entry.id || "").slice(0, 120),
+      command,
+      args,
+      descriptor: entry.descriptor && typeof entry.descriptor === "object" ? entry.descriptor : {}
+    });
+    results.push({ id: String(entry.id || ""), ok: Boolean(result.ok), error: result.error || "", tools: result.tools || [] });
+  }
+  return { ok: true, providers: results };
+}
+function getAgentAuditLog() {
+  if (!agentAuditLogInstance) agentAuditLogInstance = createAgentAuditLog({ baseDir: app.getPath("userData") });
+  return agentAuditLogInstance;
+}
+function getBudgetManager() {
+  if (!budgetManagerInstance) {
+    budgetManagerInstance = createBudgetManager({
+      baseDir: app.getPath("userData"),
+      limits: loadWorkbenchPrefs().agentRunBudget || undefined,
+      // 价目表：内置各厂商官方价（每 token 微美元，等于"每百万 token 若干美元"的数值），
+      // 用户可在 prefs 的 agentPriceTable.models 下逐模型覆盖为公司网关的实际费率。
+      // 没有官方价的模型不预置价格，budget manager 会如实标为成本未知而不是谎报为 0。
+      priceTable: mergePriceTable(loadWorkbenchPrefs().agentPriceTable)
+    });
+  }
+  return budgetManagerInstance;
+}
+function getAgentSearch() {
+  if (!agentSearchInstance) {
+    agentSearchInstance = createAgentSearch({
+      store: agentStore(),
+      skillLoader: getSkillLoader(),
+      subagentManager: getSubagentManager(),
+      providers: () => getAgentToolRegistry().list({ includeDisabled: true }).filter((item) => item.kind !== "builtin"),
+      pendingApprovals: () => [...pendingApprovals.keys()].map((id) => ({ id })),
+      budgets: () => getBudgetManager().list(),
+      activeRuns: () => agentRuntimeInstance?.isRunning?.() ? [{ runId: "active" }] : []
+    });
+  }
+  return agentSearchInstance;
+}
+function getWorkflowService() {
+  if (!workflowServiceInstance) {
+    workflowServiceInstance = createWorkflowService({
+      baseDir: app.getPath("userData"),
+      tooling: {
+        needsApproval: (name, args) => Boolean(getToolByName(name) && requiresApproval(name)),
+        getScope: (name) => getApprovalScope(name),
+        execute: async ({ name, args, signal }) => {
+          const executor = getToolExecutor();
+          if (!executor) return { ok: false, error: "工作区根目录未配置" };
+          const result = await executor.execute({ name, parameters: args || {} }, { signal });
+          return { ok: Boolean(result?.success), output: result?.data, error: result?.error };
+        }
+      },
+      approval: { requestApproval: (payload) => new Promise((resolve) => {
+        const approvalId = crypto.randomUUID();
+        pendingApprovals.set(approvalId, { resolve, runId: String(payload.runId || ""), sessionId: "", toolName: String(payload.toolName || ""), args: payload.args || {}, source: "workflow" });
+        sendToRenderer("workflow:event", { type: "approval-request", approvalId, runId: payload.runId, workflowId: payload.workflowId, stepId: payload.stepId, toolName: payload.toolName, args: payload.args, scope: payload.scope || "always", summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args) });
+      }) },
+      client: llmClient,
+      getModel: () => loadWorkbenchPrefs().llmDefaultModel,
+      isModelAllowed: (model) => llmRegistry.isKnownModelId(model),
+      clearApprovals: (runId) => resolvePendingApprovalsForRun(String(runId || ""), { allow: false, cancelled: true }),
+      emit: (event) => sendToRenderer("workflow:event", event)
+    });
+    workflowServiceInstance.start();
+  }
+  return workflowServiceInstance;
+}
+function getSubagentManager() {
+  if (!subagentManagerInstance) {
+    subagentManagerInstance = createSubagentManager({
+      baseDir: app.getPath("userData"),
+      store: agentStore(),
+      getProfile: getSubagentProfile,
+      getModel: () => loadWorkbenchPrefs().llmDefaultModel,
+      emit: (payload) => sendToRenderer("agent:event", payload),
+      createRuntime: (context = {}) => createAgentRuntime({
+        client: llmClient,
+        store: agentStore(),
+        sendEvent: context.sendEvent,
+        getBudget: () => loadWorkbenchPrefs().agentContextBudget,
+        getUsageBudget: ({ rootRunId, systemPrompt }) => {
+          const estimate = getBudgetManager().estimateUsage({ promptTokens: Math.ceil(Buffer.byteLength(String(systemPrompt || ""), "utf8") / 4), toolSteps: 1 });
+          return getBudgetManager().canSpend(rootRunId, estimate);
+        },
+        recordUsage: (payload) => getBudgetManager().recordUsage(payload),
+        getWindowSize: (session) => Number(session?.contextConfig?.windowSize) || 256000,
+        maxToolSteps: context.maxToolSteps,
+        tooling: {
+          getDefinitions: () => filterToolsForProfile(getSubagentProfile(context.profile), getToolDefinitions()),
+          getScope: (name) => getApprovalScope(name),
+          needsApproval: (name, args, runContext) => {
+            if (!getToolByName(String(name)) || !requiresApproval(name)) return false;
+            return true;
+          },
+          execute: async ({ name, args, signal }, runContext = {}) => {
+            if (name === "delegate_task") return { ok: false, error: "子代理不能继续委派子代理" };
+            const profile = getSubagentProfile(context.profile);
+            if (!profile || !profile.allowedTools.includes(String(name))) return { ok: false, error: "当前 profile 不允许该工具" };
+            const executor = getToolExecutor();
+            if (!executor) return { ok: false, error: "工作区根目录未配置，工具不可用" };
+            const startedAt = Date.now();
+            const result = await executor.execute({ name, parameters: args || {} }, { signal });
+            const ok = Boolean(result?.success);
+            // 子 run 标识优先取每次调用的 runContext，再回落到 runtime 级上下文的两个字段名：
+            // manager 以 runId 建 runtime、以 childRunId 标记事件，任一缺失都会让留痕的 run 标识为空。
+            const childRunId = String(runContext?.childRunId || context.childRunId || context.runId || "");
+            // 子代理的每次工具调用同样进审计与预算，否则子代理做过什么在运维侧完全不可追溯。
+            try {
+              getAgentAuditLog().append({
+                rootRunId: context.rootRunId || context.parentRunId || "",
+                runId: childRunId,
+                sessionId: context.sessionId || "",
+                source: "subagent",
+                profile: profile.name,
+                parentRunId: context.parentRunId || "",
+                childRunId,
+                toolName: String(name),
+                args,
+                outcome: { ok, error: ok ? "" : String(result?.error || ""), output: ok ? result?.data : "" },
+                durationMs: Date.now() - startedAt,
+                provider: "builtin"
+              });
+              getBudgetManager().recordUsage({
+                rootRunId: context.rootRunId || context.parentRunId || "",
+                runId: childRunId,
+                toolSteps: 1,
+                outputBytes: Buffer.byteLength(JSON.stringify(result?.data ?? result?.error ?? ""), "utf8")
+              });
+            } catch { /* 运维记录失败不改变工具结果。 */ }
+            return {
+              ok,
+              output: result?.data,
+              error: ok ? undefined : String(result?.error || "工具执行失败")
+            };
+          }
+        },
+        approval: {
+          requestApproval: (payload = {}) => new Promise((resolve) => {
+            const approvalId = crypto.randomUUID();
+            pendingApprovals.set(approvalId, {
+              resolve,
+              runId: String(payload.runId || context.runId || ""),
+              sessionId: String(payload.sessionId || context.sessionId || ""),
+              toolName: String(payload.toolName || ""),
+              args: payload.args && typeof payload.args === "object" ? payload.args : {},
+              source: "subagent",
+              parentRunId: String(payload.parentRunId || context.parentRunId || ""),
+              childRunId: String(payload.childRunId || context.childRunId || context.runId || ""),
+              rootRunId: String(payload.rootRunId || context.rootRunId || ""),
+              profile: String(payload.profile || context.profile || "")
+            });
+            sendToRenderer("agent:event", {
+              type: "approval-request",
+              source: "subagent",
+              approvalId,
+              runId: payload.runId || context.runId,
+              sessionId: payload.sessionId || context.sessionId,
+              parentRunId: payload.parentRunId || context.parentRunId,
+              childRunId: payload.childRunId || context.childRunId,
+              rootRunId: payload.rootRunId || context.rootRunId,
+              profile: payload.profile || context.profile,
+              toolName: payload.toolName,
+              args: payload.args,
+              scope: "always",
+              summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args)
+            });
+          })
+        },
+        onRunCancelled: ({ runId }) => subagentManagerInstance?.cancelChildren(runId)
+      })
+    });
+  }
+  return subagentManagerInstance;
+}
+function getMemoryManager() {
+  if (!memoryManagerInstance) {
+    try { memoryManagerInstance = new MemoryManager(app.getPath("userData")); }
+    catch (error) { console.warn("初始化记忆管理器失败:", error?.message || String(error)); return null; }
+  }
+  return memoryManagerInstance;
+}
+
+function getToolExecutor() {
+  const roots = loadWorkbenchPrefs().agentWorkspaceRoots;
+  const key = Array.isArray(roots) ? roots.join("|") : "";
+  if (toolExecutorCache.key !== key || !toolExecutorCache.executor) {
+    // M1-F6：write_memory 工具与 IPC/会话注入共用同一 manager（同源 userData），
+    // 工具写记忆不再落入 executor 的 fallback 路径；manager 为 null 时保持旧行为。
+    try { toolExecutorCache = { key, executor: new AgentToolExecutor(roots, getMemoryManager()) }; }
+    catch (error) { console.warn("初始化工具执行器失败:", error?.message); toolExecutorCache = { key: "", executor: null }; }
+  }
+  return toolExecutorCache.executor;
+}
+
+// 取消/退出时的兜底：把等待中的审批全部按拒绝（cancelled）解开，绝不悬挂 runtime 的 await。
+// runId 为空串时处理全部悬挂审批；否则只处理该 run。
+function resolvePendingApprovalsForRun(runId, resolution) {
+  for (const [approvalId, entry] of pendingApprovals) {
+    if (runId && entry.runId !== runId) continue;
+    pendingApprovals.delete(approvalId);
+    entry.resolve(resolution);
+    sendToRenderer(entry.source === "workflow" ? "workflow:event" : "agent:event", { type: "approval-resolved", runId: entry.runId, sessionId: entry.sessionId, approvalId, allow: false, cancelled: Boolean(resolution?.cancelled) });
+  }
+}
+
 function agentStore() {
   if (!agentStoreInstance) agentStoreInstance = createAgentStore({ baseDir: path.join(app.getPath("userData"), "agent-sessions") });
   return agentStoreInstance;
@@ -3174,11 +3306,208 @@ function agentRuntime() {
     agentRuntimeInstance = createAgentRuntime({
       client: llmClient,
       store: agentStore(),
-      sendEvent: (payload) => sendToRenderer("agent:event", payload),
-      getBudget: () => loadWorkbenchPrefs().agentContextBudget
+      sendEvent: (payload) => {
+        if (payload?.type === "run-started" && payload.sessionId) activeAgentSessionId = String(payload.sessionId);
+        sendToRenderer("agent:event", payload);
+      },
+      getBudget: () => loadWorkbenchPrefs().agentContextBudget,
+      getUsageBudget: ({ rootRunId, systemPrompt }) => getBudgetManager().canSpend(rootRunId, getBudgetManager().estimateUsage({ promptTokens: Math.ceil(Buffer.byteLength(String(systemPrompt || ""), "utf8") / 4), toolSteps: 1 })),
+      recordUsage: (payload) => getBudgetManager().recordUsage(payload),
+      // M1-F7 口径统一：会话窗口优先于全局预算——meter 的 budget、告警/压缩阈值、
+      // 压缩器 windowSize 全部来自 session.contextConfig.windowSize；未设置时单源默认 256000
+      // （与 renderer 基线 / ContextManager 预设一致），不再返回 0 回落 getBudget=131072 造成三源分裂。
+      getWindowSize: (session) => Number(session?.contextConfig?.windowSize) || 256000,
+      // M1-F7：自动压缩接线。compressor 透传 llmClient（总结走会话模型，缺省回落 sonnet）；
+      // prefs.agentAutoCompact=false 时 runtime 只发警告不压缩（在此消费该开关）
+      compressor: { compress: (messages, opts) => contextCompressor.compress(messages, opts) },
+      getAutoCompact: () => loadWorkbenchPrefs().agentAutoCompact !== false,
+      tooling: {
+        getDefinitions: (context = {}) => {
+          const profile = context.profile ? getSubagentProfile(context.profile) : null;
+          return getAgentToolRegistry().getDefinitions(profile ? { profile } : {});
+        },
+        getScope: (name) => getApprovalScope(name) || getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name))?.approvalScope || null,
+        needsApproval: (name, args, context = {}) => {
+          const registryTool = getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name));
+          if (registryTool && registryTool.source !== "builtin") return Boolean(registryTool.requiresApproval);
+          // 未注册工具与只读工具都不进入审批；子代理永远不继承聊天目录记忆。
+          if (!getToolByName(String(name)) || !requiresApproval(name)) return false;
+          if (context.source === "subagent" || context.source === "workflow") return true;
+          const scope = getApprovalScope(name);
+          const dir = approvalCore.deriveDirFromArgs(args);
+          const sessionId = String(context.sessionId || activeAgentSessionId || "");
+          const approved = sessionApprovedDirs.get(sessionId) || new Set();
+          const approvedFiles = sessionApprovedFiles.get(sessionId) || new Set();
+          const filePath = approvalCore.deriveFileFromArgs(args);
+          return approvalCore.decideApproval({ scope, dir, filePath, approvedDirs: approved, approvedFiles }).needsAsk;
+        },
+        execute: async ({ name, args, signal }, context = {}) => {
+          if (name === "delegate_task") {
+            const profile = getSubagentProfile(args?.profile);
+            if (!profile || !context.runId) return { ok: false, error: "子代理委派参数或父运行无效" };
+            const delegateStartedAt = Date.now();
+            // 委派本身也是一次需要留痕的运维动作：无论成功、失败还是子代理未完成，都写审计。
+            const auditDelegate = (outcome, childRunId) => {
+              try {
+                getAgentAuditLog().append({
+                  rootRunId: context.rootRunId || context.runId || "",
+                  runId: context.runId || "",
+                  sessionId: context.sessionId || "",
+                  source: context.source || "chat",
+                  toolName: "delegate_task",
+                  args: { profile: profile.name, task: args?.task, wait: args?.wait !== false },
+                  childRunId: childRunId || "",
+                  outcome,
+                  durationMs: Date.now() - delegateStartedAt,
+                  provider: "subagent"
+                });
+              } catch { /* 运维记录失败不改变委派结果。 */ }
+            };
+            const created = getSubagentManager().spawn({
+              parentRunId: context.runId,
+              parentSessionId: context.sessionId,
+              rootRunId: context.rootRunId || context.runId,
+              depth: Number(context.depth || 0) + 1,
+              profile: profile.name,
+              task: args.task,
+              model: context.model || ""
+            });
+            if (!created.ok) {
+              auditDelegate({ ok: false, error: String(created.error || "子代理创建失败"), output: "" }, "");
+              return created;
+            }
+            if (args.wait === false) {
+              auditDelegate({ ok: true, error: "", output: "running" }, created.childRunId);
+              return { ok: true, output: JSON.stringify({ childRunId: created.childRunId, status: "running" }) };
+            }
+            // 子代理已创建，等待期间抛错（如中断信号）必须先留痕再抛出，
+            // 否则运维侧看不到"有个子代理被创建后被放弃"。
+            let child;
+            try {
+              child = await getSubagentManager().wait(created.childRunId, { signal });
+            } catch (error) {
+              auditDelegate({ ok: false, error: String(error?.message || error), output: "abandoned" }, created.childRunId);
+              throw error;
+            }
+            const childOk = child.status === "completed";
+            auditDelegate({ ok: childOk, error: childOk ? "" : String(child.error || "子代理未完成"), output: child.status }, child.childRunId);
+            return {
+              ok: childOk,
+              output: JSON.stringify({ childRunId: child.childRunId, status: child.status, summary: child.summary || "" }),
+              error: childOk ? undefined : String(child.error || "子代理未完成")
+            };
+          }
+          const registryTool = getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name));
+          if (registryTool && registryTool.source !== "builtin") {
+            const providerResult = await getAgentToolRegistry().execute(name, args, { signal, runId: context.runId, sessionId: context.sessionId, profile: context.profile || "" });
+            return providerResult;
+          }
+          const executor = getToolExecutor();
+          if (!executor) return { ok: false, error: "工作区根目录未配置，工具不可用" };
+          const startedAt = Date.now();
+          let result;
+          try { result = await executor.execute({ name, parameters: args || {} }, { signal }); }
+          catch (error) { result = { success: false, error: error?.message || "工具执行失败" }; }
+          const ok = Boolean(result && result.success);
+          const category = name === "execute_command" || String(name).startsWith("git") ? "terminal" : name === "write_memory" ? "ai" : "filesystem";
+          try {
+            getAgentAuditLog().append({
+              rootRunId: context.rootRunId || context.runId || "",
+              runId: context.runId || "",
+              sessionId: context.sessionId || "",
+              source: context.source || "chat",
+              toolName: String(name),
+              args,
+              outcome: { ok, error: ok ? "" : String(result?.error || ""), output: ok ? result?.data : "" },
+              durationMs: Date.now() - startedAt,
+              provider: "builtin"
+            });
+            getBudgetManager().recordUsage({
+              rootRunId: context.rootRunId || context.runId || "",
+              runId: context.runId || "",
+              toolSteps: 1,
+              outputBytes: Buffer.byteLength(JSON.stringify(result?.data ?? result?.error ?? ""), "utf8")
+            });
+          } catch { /* 运维记录失败不改变工具结果。 */ }
+          recordDiagnostic({ level: ok ? "info" : "warn", category, name: "agent-tool-call", details: {
+            tool: String(name).slice(0, 64), ok, durationMs: Date.now() - startedAt,
+            path: typeof args?.path === "string" ? args.path.slice(0, 260) : "",
+            command: typeof args?.command === "string" ? args.command.slice(0, 200) : ""
+          } });
+          return {
+            ok,
+            output: ok ? JSON.stringify(result.data ?? null) : undefined,
+            error: ok ? undefined : String(result.error || "工具执行失败"),
+            truncated: Boolean(result.data && result.data.truncated)
+          };
+        }
+      },
+      approval: {
+        requestApproval: (payload = {}) => new Promise((resolve) => {
+          const approvalId = crypto.randomUUID();
+          pendingApprovals.set(approvalId, { resolve, runId: String(payload.runId || ""), sessionId: String(payload.sessionId || ""), toolName: String(payload.toolName || ""), args: payload.args && typeof payload.args === "object" ? payload.args : {} });
+          sendToRenderer("agent:event", {
+            type: "approval-request", runId: payload.runId, sessionId: payload.sessionId, approvalId,
+            toolName: payload.toolName, args: payload.args, scope: payload.scope || null,
+            summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args)
+          });
+        })
+      },
+      // M1-F5：会话启用的 Skills 每次 run 开始时加载并注入系统提示（runtime 封版，不在此处兜底）
+      skills: {
+        loadForSession: async (session) => {
+          const loader = getSkillLoader();
+          const names = Array.isArray(session?.skills) ? session.skills : [];
+          if (!loader || !names.length) return [];
+          try { return await loader.loadSkills(names); } catch { return []; }
+        }
+      },
+      // M1-F6：跨会话记忆每次 run 开始时加载并注入系统提示（【跨会话记忆】段）。
+      // prefs.agentAutoMemory=false 时跳过（在此消费该开关）；返回形状与 runtime 期望的 {name, content} 对齐。
+      memories: {
+        loadForSession: async () => {
+          if (loadWorkbenchPrefs().agentAutoMemory === false) return [];
+          const mgr = getMemoryManager();
+          if (!mgr) return [];
+          try {
+            const loaded = await mgr.loadRelevantMemories({});
+            return (Array.isArray(loaded) ? loaded : []).map((memory) => ({
+              name: String(memory?.name || ""),
+              content: String(memory?.content || "")
+            }));
+          } catch { return []; }
+        }
+      },
+      // P3 项目摘要注入：runtime 同步取字符串拼【项目信息】段（预热/冷缓存语义见 getInjectedProjectSummary）。
+      getProjectSummary: getInjectedProjectSummary
     });
   }
   return agentRuntimeInstance;
+}
+// 技能加载器按 prefs 根目录缓存（同 getToolExecutor 的 key 模式）：prefs 变化时失效重建；
+// 非法根（空数组等）时不缓存失败态，下次调用重试。
+function getSkillLibrary() {
+  if (!skillLibraryInstance) {
+    try {
+      skillLibraryInstance = createSkillLibrary({ baseDir: path.join(app.getPath("userData"), "agent-skills") });
+    } catch (error) {
+      console.warn("初始化导入 Skill 库失败:", error?.message || String(error));
+      return null;
+    }
+  }
+  return skillLibraryInstance;
+}
+
+function getSkillLoader() {
+  const roots = loadWorkbenchPrefs().agentSkillRoots;
+  const importedRoot = getSkillLibrary()?.rootDir;
+  const allRoots = importedRoot ? [importedRoot, ...(Array.isArray(roots) ? roots : [])] : roots;
+  const key = Array.isArray(allRoots) ? allRoots.join("|") : "";
+  if (skillLoaderCache.key !== key || !skillLoaderCache.loader) {
+    try { skillLoaderCache = { key, loader: new SkillLoader(allRoots) }; }
+    catch (error) { console.warn("初始化技能加载器失败:", error?.message || String(error)); skillLoaderCache = { key: "", loader: null }; }
+  }
+  return skillLoaderCache.loader;
 }
 
 function resolveConfiguredPathCandidate(candidate) {
@@ -4781,6 +5110,32 @@ function registerIpc() {
     return { ok: true, cancelled: false };
   });
 
+  // ===== 工作流（P4）：定义/执行/历史/调度均由主进程统一校验 =====
+  const workflow = () => getWorkflowService();
+  const workflowSenderOk = (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+  const workflowPayload = (payload) => payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  ipcMain.handle("workflow:list", (event, filter) => workflowSenderOk(event) ? workflow().list(workflowPayload(filter)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:get", (event, id) => workflowSenderOk(event) ? workflow().get(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:validate", (event, yaml) => workflowSenderOk(event) ? workflow().validate(typeof yaml === "string" ? yaml : "") : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:create", (event, payload) => workflowSenderOk(event) ? workflow().create(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:update", (event, payload) => workflowSenderOk(event) ? workflow().update(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:delete", (event, id) => workflowSenderOk(event) ? workflow().delete(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:versions", (event, id) => workflowSenderOk(event) ? workflow().versions(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:revert", (event, id, version) => workflowSenderOk(event) ? workflow().revert(String(id || ""), Number(version)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:run", (event, payload) => workflowSenderOk(event) ? workflow().run(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:pause", (event, id) => workflowSenderOk(event) ? workflow().pause(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:resume", (event, id) => workflowSenderOk(event) ? workflow().resume(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:cancel", (event, id) => workflowSenderOk(event) ? workflow().cancel(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:progress", (event) => workflowSenderOk(event) ? workflow().progress() : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:history", (event, id) => workflowSenderOk(event) ? workflow().history(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:execution-details", (event, id) => workflowSenderOk(event) ? workflow().executionDetails(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:generate", (event, payload) => workflowSenderOk(event) ? workflow().generate(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:schedule-list", (event) => workflowSenderOk(event) ? workflow().scheduleList() : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:schedule-create", (event, payload) => workflowSenderOk(event) ? workflow().scheduleCreate(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:schedule-delete", (event, id) => workflowSenderOk(event) ? workflow().scheduler.delete(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:schedule-enable", (event, id) => workflowSenderOk(event) ? workflow().scheduler.enable(String(id || "")) : { ok: false, error: "请求来源不可信" });
+  ipcMain.handle("workflow:schedule-disable", (event, id) => workflowSenderOk(event) ? workflow().scheduler.disable(String(id || "")) : { ok: false, error: "请求来源不可信" });
+
   // ===== 对话（P1）：会话 CRUD 与消息发送；流式事件经 "agent:event" 推送 =====
   ipcMain.handle("agent:list-sessions", () => ({ ok: true, sessions: agentStore().listSessions() }));
   ipcMain.handle("agent:get-session", (_event, sessionId) => {
@@ -4805,9 +5160,411 @@ function registerIpc() {
       model
     });
   });
-  ipcMain.handle("agent:cancel", (_event, runId) => agentRuntime().cancel(String(runId || "")));
+  // 失败/中断后的续跑：不需要新的用户输入，模型取会话落库值。
+  // renderer 不得指定模型 —— 续跑的语义是"接着原来那次跑"，换模型就不是续跑了。
+  ipcMain.handle("agent:resume", (event, sessionId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return agentRuntime().resumeChat({ sessionId: String(sessionId || "") });
+  });
+  ipcMain.handle("agent:list-subagents", (event, filter = {}) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const input = filter && typeof filter === "object" && !Array.isArray(filter) ? filter : {};
+    return { ok: true, subagents: getSubagentManager().list({
+      parentRunId: String(input.parentRunId || ""),
+      rootRunId: String(input.rootRunId || ""),
+      status: String(input.status || "")
+    }).slice(0, 100) };
+  });
+  ipcMain.handle("agent:get-subagent", (event, childRunId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const subagent = getSubagentManager().get(String(childRunId || ""));
+    return subagent ? { ok: true, subagent } : { ok: false, error: "子代理不存在" };
+  });
+  ipcMain.handle("agent:cancel-subagent", (event, childRunId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return getSubagentManager().cancel(String(childRunId || ""));
+  });
+  ipcMain.handle("agent:list-subagent-profiles", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return { ok: true, profiles: listSubagentProfiles() };
+  });
+  // 被 await 的 requestApproval 才会立刻以 cancelled 收口，run 不会带着半截工具结果继续。
+  ipcMain.handle("agent:cancel", (_event, runId) => {
+    const clean = String(runId || "");
+    const result = agentRuntime().cancel(clean);
+    getSubagentManager().cancelChildren(clean);
+    resolvePendingApprovalsForRun(clean, { allow: false, cancelled: true });
+    return result;
+  });
+  // F3：审批决定。目录由主进程从 pending args 推导，不接受 renderer 传入；
+  // editedContent 净化后按工具映射为 executor 参数名（write_file→content / edit_file→new_content）。
+  ipcMain.handle("agent:approval", (event, payload = {}) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return { ok: false, error: "请求来源不可信" };
+    const approvalId = String(payload?.approvalId || "");
+    const entry = pendingApprovals.get(approvalId);
+    if (!entry) return { ok: false, error: "审批不存在或已处理" };
+    const decision = payload?.decision === "allow" ? "allow" : payload?.decision === "deny" ? "deny" : "";
+    if (!decision) return { ok: false, error: "审批决定不合法" };
+    const edited = approvalCore.buildEditedArgs(entry.toolName, payload?.editedContent);
+    if (!edited.ok) return { ok: false, error: edited.error };
+    pendingApprovals.delete(approvalId);
+    let rememberDir = false;
+    if (decision === "allow" && payload?.rememberDir === true && entry.sessionId && entry.source !== "workflow") {
+      const dir = approvalCore.deriveDirFromArgs(entry.args);   // 目录由主进程推导，不接受 renderer 传入
+      if (dir) {
+        const set = sessionApprovedDirs.get(entry.sessionId) || new Set();
+        set.add(dir);
+        sessionApprovedDirs.set(entry.sessionId, set);
+        rememberDir = true;
+      }
+    }
+    // 文件级授权：路径同样由主进程从落库参数推导，不接受 renderer 传入，
+    // 否则 renderer 可以把授权范围指到任意文件上。
+    let rememberFile = false;
+    if (decision === "allow" && payload?.rememberFile === true && entry.sessionId && entry.source !== "workflow") {
+      const filePath = approvalCore.deriveFileFromArgs(entry.args);
+      if (filePath) {
+        const set = sessionApprovedFiles.get(entry.sessionId) || new Set();
+        set.add(filePath);
+        sessionApprovedFiles.set(entry.sessionId, set);
+        rememberFile = true;
+      }
+    }
+    entry.resolve({ allow: decision === "allow", editedArgs: edited.editedArgs || undefined, rememberDir, rememberFile });
+    sendToRenderer(entry.source === "workflow" ? "workflow:event" : "agent:event", { type: "approval-resolved", runId: entry.runId, sessionId: entry.sessionId, approvalId, allow: decision === "allow" });
+    if (decision === "deny") recordDiagnostic({ level: "warn", category: "security", name: "agent-approval-denied", details: { tool: entry.toolName, source: entry.source || "agent" } });
+    return { ok: true };
+  });
+
+  ipcMain.handle("agent:search", async (event, payload = {}) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    try {
+      const results = await getAgentSearch().query({
+        query: String(input.query || "").slice(0, 200),
+        kinds: Array.isArray(input.kinds) ? input.kinds.slice(0, 4).map((item) => String(item).slice(0, 24)) : [],
+        limit: Math.max(1, Math.min(100, Number(input.limit) || 50))
+      });
+      return { ok: true, results };
+    } catch (error) {
+      return { ok: false, error: String(error?.message || "Agent 搜索失败") };
+    }
+  });
+  ipcMain.handle("agent:get-diagnostics", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return { ok: true, diagnostics: getAgentSearch().diagnostics() };
+  });
+  ipcMain.handle("agent:get-budget", (event, rootRunId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const budget = getBudgetManager().get(String(rootRunId || ""));
+    return budget ? { ok: true, budget } : { ok: false, error: "预算记录不存在" };
+  });
+  ipcMain.handle("agent:list-budgets", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return { ok: true, budgets: getBudgetManager().list().slice(-100) };
+  });
+  // 按本地日历日归集：回答"今天/这周花了多少"。只取最近 30 天，避免面板无界增长。
+  // 文件改动撤销：Agent 写坏文件后的唯一回退手段（本仓大量文件未被 git 跟踪）。
+  ipcMain.handle("agent:list-file-changes", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const executor = getToolExecutor();
+    if (!executor) return { ok: false, error: "工具执行器不可用" };
+    return { ok: true, changes: executor.listFileChanges() };
+  });
+  ipcMain.handle("agent:revert-file-change", async (event, changeId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const executor = getToolExecutor();
+    if (!executor) return { ok: false, error: "工具执行器不可用" };
+    const result = await executor.revertFileChange(String(changeId || ""));
+    return result?.success ? { ok: true, data: result.data } : { ok: false, error: result?.error || "撤销失败" };
+  });
+  ipcMain.handle("agent:list-daily-budgets", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return { ok: true, daily: getBudgetManager().listDaily().slice(0, 30) };
+  });
+  ipcMain.handle("agent:export-timeline", async (event, rootRunId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "窗口不可用" };
+    const picked = await dialog.showOpenDialog(mainWindow, { title: "选择 Agent 时间线导出目录", properties: ["openDirectory", "createDirectory"] });
+    if (picked.canceled || !picked.filePaths.length) return { ok: true, cancelled: true };
+    return getAgentAuditLog().exportTimeline({ rootRunId: String(rootRunId || ""), targetDir: picked.filePaths[0] });
+  });
+  ipcMain.handle("agent:list-providers", (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return { ok: true, providers: getAgentToolRegistry().list({ includeDisabled: true }).filter((item) => item.kind !== "builtin") };
+  });
+  ipcMain.handle("agent:set-provider-permission", (event, providerId, patch = {}) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const id = String(providerId || "").slice(0, 120);
+    const input = patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {};
+    return getAgentToolRegistry().setPermission(id, { enabled: input.enabled === true });
+  });
+  ipcMain.handle("agent:unregister-provider", (event, providerId) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    return getAgentToolRegistry().unregisterProvider(String(providerId || "").slice(0, 120));
+  });
+
+  // ===== 记忆系统 (P3/M1-F6)：跨会话记忆，统一走 getMemoryManager()（userData 同源，与工具执行器共用） =====
+  const memoryManagerUnavailable = () => ({ ok: false, error: "记忆目录不可用" });
+  // 类型白名单：IPC 边界守卫，拒绝 `..` 等路径片段（delete/load 不接受未知 type）
+  const isMemoryType = (value) => ["user", "project", "task"].includes(value);
+
+  ipcMain.handle("agent:write-memory", async (_event, memoryData = {}) => {
+    const mgr = getMemoryManager();
+    if (!mgr) return memoryManagerUnavailable();
+    try {
+      const { type, name, content, tags = [] } = memoryData;
+      const result = await mgr.writeMemory(
+        String(type || ""),
+        String(name || ""),
+        String(content || ""),
+        Array.isArray(tags) ? tags : []
+      );
+      return { ok: result.success, ...result };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "写入记忆失败") };
+    }
+  });
+
+  ipcMain.handle("agent:load-memories", async (_event, filters = {}) => {
+    const mgr = getMemoryManager();
+    if (!mgr) return memoryManagerUnavailable();
+    try {
+      const cleanFilters = filters && typeof filters === "object" && !Array.isArray(filters) ? { ...filters } : {};
+      if (cleanFilters.type !== undefined && !isMemoryType(String(cleanFilters.type))) delete cleanFilters.type;
+      const memories = await mgr.loadMemories(cleanFilters);
+      return { ok: true, memories };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "加载记忆失败") };
+    }
+  });
+
+  ipcMain.handle("agent:get-memories-stats", async () => {
+    const mgr = getMemoryManager();
+    if (!mgr) return memoryManagerUnavailable();
+    try {
+      const stats = await mgr.getMemoriesStats();
+      return { ok: true, stats };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "获取记忆统计失败") };
+    }
+  });
+
+  // M1-F6：删除记忆。deleteMemory 返回 {success, error?}；type 走白名单；
+  // name 拒绝路径分隔符/控制字符（拼接目标固定为 <userData>/agent-memory/<type>/<name>.md，防 `../` 穿越）。
+  ipcMain.handle("agent:delete-memory", async (_event, type, name) => {
+    const mgr = getMemoryManager();
+    if (!mgr) return memoryManagerUnavailable();
+    const cleanType = String(type || "");
+    const cleanName = String(name || "").trim();
+    if (!isMemoryType(cleanType)) return { ok: false, error: "记忆类型不合法" };
+    if (!cleanName || cleanName.length > 200 || /[/\\\u0000-\u001f]/.test(cleanName)) return { ok: false, error: "记忆名称不合法" };
+    try {
+      const result = await mgr.deleteMemory(cleanType, cleanName);
+      return result && result.success ? { ok: true } : { ok: false, error: String(result?.error || "删除失败") };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "删除失败") };
+    }
+  });
+
+  // ===== Skill 系统（P3/M1-F5）：加载领域知识；根目录来自 prefs.agentSkillRoots =====
+  ipcMain.handle("agent:load-skills", async (_event, skillNames) => {
+    const loader = getSkillLoader();
+    if (!loader) return { ok: false, error: "技能目录未配置或不可用" };
+    try {
+      const skills = await loader.loadSkills(Array.isArray(skillNames) ? skillNames : []);
+      return { ok: true, skills };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "加载 Skills 失败") };
+    }
+  });
+
+  ipcMain.handle("agent:get-available-skills", async () => {
+    const loader = getSkillLoader();
+    if (!loader) return { ok: false, error: "技能目录未配置或不可用" };
+    try {
+      const skills = await loader.listAvailableSkills();
+      return { ok: true, skills };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || "列出 Skills 失败") };
+    }
+  });
+
+  ipcMain.handle("agent:pick-skill", async (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "窗口不可用" };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "选择 Skill 目录或 ZIP 文件",
+      properties: ["openFile", "openDirectory"],
+      filters: [{ name: "Skill 包", extensions: ["zip"] }]
+    });
+    if (picked.canceled || !picked.filePaths.length) return { ok: true, cancelled: true };
+    return { ok: true, path: picked.filePaths[0] };
+  });
+
+  ipcMain.handle("agent:import-skill", async (event, sourcePath) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const library = getSkillLibrary();
+    if (!library) return { ok: false, error: "Skill 存储不可用" };
+    return library.importSkill(String(sourcePath || ""));
+  });
+
+  ipcMain.handle("agent:list-imported-skills", async (event) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const library = getSkillLibrary();
+    if (!library) return { ok: false, error: "Skill 存储不可用" };
+    try { return { ok: true, skills: await library.listImportedSkills() }; }
+    catch (err) { return { ok: false, error: String(err?.message || "列出已导入 Skills 失败") }; }
+  });
+
+  ipcMain.handle("agent:remove-skill", async (event, name) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    const library = getSkillLibrary();
+    if (!library) return { ok: false, error: "Skill 存储不可用" };
+    const result = await library.removeSkill(String(name || ""));
+    if (result.ok) skillLoaderCache = { key: "", loader: null };
+    return result;
+  });
+
+  // M1-F5：设置会话启用的 Skills（以当前可用列表过滤 + 上限 16，形状与 agent-store 净化一致）
+  ipcMain.handle("agent:set-session-skills", async (_event, sessionId, skills) => {
+    const session = agentStore().readSession(String(sessionId || ""));
+    if (!session) return { ok: false, error: "会话不存在" };
+    const loader = getSkillLoader();
+    const available = new Set(loader ? (await loader.listAvailableSkills()).map((s) => s.name) : []);
+    const clean = Array.isArray(skills) ? skills.map((s) => String(s || "").trim()).filter((s) => available.has(s)).slice(0, 16) : [];
+    session.skills = clean;
+    const saved = agentStore().saveSession(session);
+    return saved ? { ok: true, skills: saved.skills } : { ok: false, error: "保存失败" };
+  });
+
+  // P3 项目摘要：生成或获取缓存的项目信息（用于 Agent 系统提示）
+  ipcMain.handle("agent:generate-project-summary", async (_event, workspaceRoot = "") => {
+    try {
+      const root = String(workspaceRoot || "").trim();
+      if (!root) return { ok: false, error: "未指定工作目录" };
+
+      const cacheKey = `summary:${root}`;
+      if (projectSummaryCache.has(cacheKey)) {
+        return { ok: true, summary: projectSummaryCache.get(cacheKey), cached: true };
+      }
+
+      const summary = await projectSummarizer.generateSummary(root);
+      // F8：错误摘要不写缓存——目录恢复后重试仍可生成（与 summarizer 内 buildErrorSummary 语义一致）
+      if (summary && !summary.error) {
+        projectSummaryCache.set(cacheKey, summary);
+        // 注入用文本缓存同步刷新（format 命中实例缓存，避免 run 时冷启动）
+        try {
+          const text = await projectSummarizer.format(root);
+          if (text) projectSummaryTextCache.set(root, String(text));
+        } catch {}
+      }
+      return { ok: true, summary, cached: false };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle("agent:get-cached-summary", (_event, workspaceRoot = "") => {
+    try {
+      const root = String(workspaceRoot || "").trim();
+      if (!root) return { ok: false, summary: null };
+
+      const cacheKey = `summary:${root}`;
+      const summary = projectSummaryCache.get(cacheKey);
+      return { ok: Boolean(summary), summary: summary || null };
+    } catch (error) {
+      return { ok: false, summary: null, error: error?.message || String(error) };
+    }
+  });
+
+  // P3：上下文窗口管理
+  ipcMain.handle("agent:set-context-window", (event, sessionId, windowSize) => {
+    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
+    try {
+      const store = agentStore();
+      const session = store.readSession(String(sessionId || ""));
+      if (!session) return { ok: false, error: "会话不存在" };
+
+      const size = Number(windowSize);
+      if (![128000, 256000, 512000, 1000000].includes(size)) {
+        return { ok: false, error: "无效的窗口大小" };
+      }
+
+      session.contextConfig = { windowSize: size };
+      store.saveSession(session);
+      return { ok: true, windowSize: size };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle("agent:get-context-stats", (_event, sessionId) => {
+    try {
+      const { ContextManager } = require("./agent-context-manager.js");
+      const { estimateMessagesTokens } = require("./agent-context-helpers.js");
+      const store = agentStore();
+      const session = store.readSession(String(sessionId || ""));
+      if (!session) return { ok: false, error: "会话不存在" };
+
+      const windowSize = session.contextConfig?.windowSize || 256000;
+      const manager = new ContextManager(windowSize);
+      const currentTokens = estimateMessagesTokens(session.messages);
+
+      return {
+        ok: true,
+        stats: {
+          windowSize,
+          totalBudget: manager.totalTokens,
+          currentUsage: currentTokens,
+          utilization: manager.getUtilization(currentTokens),
+          remaining: manager.getRemainingBudget(currentTokens),
+          warningThreshold: manager.warningThreshold,
+          compressionThreshold: manager.compressionThreshold,
+          shouldWarn: manager.shouldWarn(currentTokens),
+          shouldCompress: manager.shouldCompress(currentTokens)
+        }
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle("agent:get-context-presets", () => {
+    try {
+      const { ContextManager } = require("./agent-context-manager.js");
+      return { ok: true, presets: ContextManager.getPresets() };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  // M1-F7：手动强制压缩（force 跳过 70% 阈值检查）。成功后写回并保存会话；
+  // 失败/保存失败一律保持原历史不变，仅返回错误文案（renderer toast）。
+  ipcMain.handle("agent:compact-session", async (_event, sessionId) => {
+    const session = agentStore().readSession(String(sessionId || ""));
+    if (!session) return { ok: false, error: "会话不存在" };
+    try {
+      const result = await contextCompressor.compress(session.messages, {
+        windowSize: session.contextConfig?.windowSize || 256000,
+        model: session.model || undefined,
+        force: true
+      });
+      if (!result?.compressed) {
+        // 历史条数不足以压缩（如低于最低保留量）：视为成功但无事发生
+        return { ok: true, compressed: false, stats: null, messageCount: session.messages.length };
+      }
+      session.messages = result.messages;
+      const saved = agentStore().saveSession(session);
+      if (!saved) return { ok: false, error: "保存失败" };
+      return { ok: true, compressed: true, stats: result.stats || null, messageCount: saved.messages.length };
+    } catch (error) {
+      return { ok: false, error: "压缩失败，历史保持不变" };
+    }
+  });
 
   // 能力训练卡片生成：只允许写入当前活动任务的 cards.md；脚本由用户主动选择，
+
   // 内容先在主进程读取并送入固定模型网关，renderer 校验后再显式调用保存入口。
   function resolveActiveCardsTaskFolder(candidate) {
     const target = resolveTaskPath(candidate);
@@ -5068,11 +5825,86 @@ function registerIpc() {
     stopHomeworkVariance();
     return { success: true };
   });
-  ipcMain.handle("homework-injector:status", () => homeworkInjectorStatus());
-  ipcMain.handle("homework-injector:start", () => startHomeworkInjector());
-  ipcMain.handle("homework-injector:stop", () => {
-    stopHomeworkInjector();
-    return { success: true };
+  ipcMain.handle("homework-variance:parse-url", (_e, payload) => runHomeworkVarianceProxy((c) => c.parseUrl(payload || {})));
+  ipcMain.handle("homework-variance:jobs:list", () => runHomeworkVarianceProxy((c) => c.listJobs()));
+  ipcMain.handle("homework-variance:jobs:get", (_e, jobId) => runHomeworkVarianceProxy((c) => c.getJob(String(jobId || ""))));
+  ipcMain.handle("homework-variance:jobs:start", (_e, jobId) => runHomeworkVarianceProxy((c) => c.startJob(String(jobId || ""))));
+  ipcMain.handle("homework-variance:jobs:cancel", (_e, jobId) => runHomeworkVarianceProxy((c) => c.cancelJob(String(jobId || ""))));
+  ipcMain.handle("homework-variance:jobs:delete", (_e, jobId) => runHomeworkVarianceProxy((c) => c.deleteJob(String(jobId || ""))));
+  ipcMain.handle("homework-variance:score-breakdown", (_e, payload) => runHomeworkVarianceProxy((c) => c.scoreBreakdown(String(payload?.jobId || ""), Number(payload?.fileIndex || 0))));
+  ipcMain.handle("homework-variance:summary", (_e, jobId) => runHomeworkVarianceProxy((c) => c.summary(String(jobId || ""))));
+  ipcMain.handle("homework-variance:pick-files", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true, paths: [] };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "选择作业文件",
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "作业文件", extensions: ["doc", "docx", "pdf", "ppt", "pptx", "txt", "png", "jpg", "jpeg"] }]
+    });
+    return { canceled: picked.canceled, paths: picked.filePaths || [] };
+  });
+  ipcMain.handle("homework-variance:jobs:create", (_e, payload) => runHomeworkVarianceProxy((c) => {
+    const { files = [], ...fields } = payload || {};
+    return c.createJob(fields, files);
+  }));
+  ipcMain.handle("homework-variance:report:download", (_e, payload) => runHomeworkVarianceProxy(async (c) => {
+    const { bytes, filename } = await c.downloadReport(String(payload?.jobId || ""), Number(payload?.fileIndex || 0));
+    return saveHomeWorkVarianceDownload(bytes, filename);
+  }));
+  ipcMain.handle("homework-variance:excel:download", (_e, jobId) => runHomeworkVarianceProxy(async (c) => {
+    const { bytes, filename } = await c.exportExcel(String(jobId || ""));
+    return saveHomeWorkVarianceDownload(bytes, filename);
+  }));
+  ipcMain.handle("homework-variance:analyses:create", (_e, payload) => runHomeworkVarianceProxy((c) => c.createAnalysis(String(payload?.filePath || ""), payload?.url)));
+  ipcMain.handle("homework-variance:analyses:get", (_e, analysisId) => runHomeworkVarianceProxy((c) => c.getAnalysis(String(analysisId || ""))));
+  ipcMain.handle("homework-variance:analyses:update", (_e, payload) => runHomeworkVarianceProxy((c) => c.updateAnalysis(String(payload?.analysisId || ""), payload?.rubric)));
+  ipcMain.handle("homework-variance:analyses:approve", (_e, analysisId) => runHomeworkVarianceProxy((c) => c.approveAnalysis(String(analysisId || ""))));
+  ipcMain.handle("homework-variance:analyses:sync-preview", (_e, analysisId) => runHomeworkVarianceProxy((c) => c.syncPreview(String(analysisId || ""))));
+  ipcMain.handle("homework-injector:status", () => ({ available: Boolean(resolveHomeworkInjectorRoot()) }));
+  ipcMain.handle("homework-injector:pick-files", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true, paths: [] };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "选择作业文档",
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        { name: "作业文档", extensions: ["docx", "pdf", "doc", "txt", "md"] },
+        { name: "全部文件", extensions: ["*"] }
+      ]
+    });
+    const pickedPaths = picked.filePaths || [];
+    if (!homeworkInjectorLastPickedPaths) homeworkInjectorLastPickedPaths = new Set();
+    for (const pickedPath of pickedPaths) homeworkInjectorLastPickedPaths.add(path.resolve(pickedPath));
+    return { canceled: picked.canceled, paths: pickedPaths };
+  });
+  ipcMain.handle("homework-injector:models", () => {
+    try { return { success: true, ...getHomeworkInjectorService().getModels() }; }
+    catch (error) { return { success: false, error: getHomeworkInjectorServiceSafeMessage(error) }; }
+  });
+  ipcMain.handle("homework-injector:llm-settings:get", () => {
+    try { return { success: true, ...getHomeworkInjectorService().getLlmSettingsStatus() }; }
+    catch (error) { return { success: false, error: getHomeworkInjectorServiceSafeMessage(error) }; }
+  });
+  ipcMain.handle("homework-injector:llm-settings:save", (_event, payload) => {
+    try { return { success: true, ...getHomeworkInjectorService().saveLlmSettings(payload || {}) }; }
+    catch (error) { return { success: false, error: getHomeworkInjectorServiceSafeMessage(error) }; }
+  });
+  ipcMain.handle("homework-injector:llm:test", async (_event, payload) => {
+    try { return { success: true, ...(await getHomeworkInjectorService().testLlm(payload || {})) }; }
+    catch (error) { return { success: false, error: getHomeworkInjectorServiceSafeMessage(error) }; }
+  });
+  ipcMain.handle("homework-injector:inject:start", async (_event, payload) => {
+    const requestedPaths = Array.isArray(payload?.filePaths) ? payload.filePaths : [];
+    if (!requestedPaths.length || !requestedPaths.every((filePath) => homeworkInjectorLastPickedPaths.has(path.resolve(filePath)))) {
+      return { success: false, error: "文件未经过本次选择，请重新选择文件" };
+    }
+    try {
+      const service = getHomeworkInjectorService();
+      const result = await service.runInject(payload || {}, {
+        onEvent: (event) => sendToRenderer("homework-injector:event", event)
+      });
+      return { success: true, result };
+    } catch (error) {
+      return { success: false, error: getHomeworkInjectorServiceSafeMessage(error) };
+    }
   });
 
   ipcMain.handle("reports:read-weekly", () => readWeeklyReports());
@@ -5427,6 +6259,10 @@ app.whenReady().then(async () => {
   setAppMenu();
   registerIpc();
 
+  // P3：预热项目摘要文本缓存——agent run 开始时 runtime 同步取用（见 getInjectedProjectSummary），
+  // 在窗口加载/用户发首条消息前完成，避免首个 run 注入缺失。
+  refreshProjectSummaryText(firstWorkspaceRoot());
+
   app.on("second-instance", (event, commandLine) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -5467,6 +6303,8 @@ app.whenReady().then(async () => {
 
   startLocalServer();
   createWindow();
+  getWorkflowService();
+  await loadAgentProviderManifest();
 
   // Check if dragged onto icon on cold startup
   setTimeout(() => {
@@ -5479,6 +6317,7 @@ app.whenReady().then(async () => {
 });
 
 let tabSessionQuitFlushed = false;
+let workflowQuitFlushed = false;
 app.on("before-quit", (event) => {
   if (!tabSessionQuitFlushed) {
     event.preventDefault();
@@ -5491,16 +6330,26 @@ app.on("before-quit", (event) => {
     }
     return;
   }
+  if (!workflowQuitFlushed) {
+    event.preventDefault();
+    workflowQuitFlushed = true;
+    Promise.resolve(workflowServiceInstance?.shutdown?.()).catch(() => {}).finally(() => {
+      app.quit();
+    });
+    Promise.resolve(subagentManagerInstance?.shutdown?.()).catch(() => {});
+    return;
+  }
   diagnosticsStore?.revokeShareSync?.();
+  getAgentToolRegistry()?.close?.();
   stopHomeworkVariance();
-  stopHomeworkInjector();
   agentRuntimeInstance?.shutdown?.();
+  // F3：退出兜底——把仍悬挂的审批全部按 cancelled 解开，避免 runtime 的 await 悬挂泄漏
+  resolvePendingApprovalsForRun("", { allow: false, cancelled: true });
 });
 
 app.on("window-all-closed", () => {
   stopTerminal();
   stopHomeworkVariance();
-  stopHomeworkInjector();
   stopLocalServer();
   for (const appInfo of runningDesktopApps.values()) {
     try {

@@ -131,7 +131,13 @@ if (onNoSender.length) {
 }
 
 // 2d. 回归清单点名的 popup 专用通道不得删除
-const popupRequired = ["workbench:get-active-tab-info", "workbench:get-cookies", "workbench:get-session-token"];
+// 注意：`workbench:get-session-token` 是被安全修复**主动删除**的通道——把会话令牌
+// 发给渲染端本身就是漏洞，由 tests/adversarial-fix-regression.test.js 锁定其不得复活。
+// 这里不得把它列为「必需」，否则本脚本会反过来要求重新引入漏洞。
+const popupRequired = ["workbench:get-active-tab-info", "workbench:get-cookies"];
+const popupForbidden = ["workbench:get-session-token"];
+const popupRevived = popupForbidden.filter((channel) => mainChannels.has(channel));
+if (popupRevived.length) problems.push(`[IPC][安全] 已删除的令牌通道被重新引入: ${popupRevived.join(", ")}`);
 const popupMissing = popupRequired.filter((ch) => !mainChannels.has(ch));
 if (popupMissing.length) {
   problems.push(`[IPC] popup 必需通道在 main 缺失: ${popupMissing.join(", ")}`);

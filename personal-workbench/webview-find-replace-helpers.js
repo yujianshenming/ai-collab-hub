@@ -6,7 +6,18 @@
     root.workbenchFindReplace = api;
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, () => {
-  const ACTIONS = new Set(["inspect", "next", "previous", "replace", "replaceAll", "clear"]);
+  const ACTIONS = new Set([
+    "inspect",
+    "next",
+    "previous",
+    "replace",
+    "replaceAll",
+    "prepareRolePaste",
+    "recheckRolePaste",
+    "verifyRolePaste",
+    "abortRolePaste",
+    "clear"
+  ]);
   const MAX_QUERY_LENGTH = 1000;
   const MAX_REPLACEMENT_LENGTH = 10000;
 
@@ -41,9 +52,39 @@
     return `<${ROLE_TAG} data-type="${ROLE_DATA_TYPE}" data-id="${escapeHtmlAttribute(id)}" data-label="${escapeHtmlAttribute(label)}">${escapeHtmlText(text)}</${ROLE_TAG}>`;
   }
 
+  function decodeHtmlEntities(value) {
+    return String(value ?? "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, "&");
+  }
+
+  function parseRoleAttributes(source) {
+    const attrs = {};
+    const seen = new Set();
+    const raw = String(source ?? "");
+    let offset = 0;
+    while (offset < raw.length) {
+      const whitespace = /^\s*/.exec(raw.slice(offset))?.[0] || "";
+      offset += whitespace.length;
+      if (offset >= raw.length) break;
+      const match = /^([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*"([^"]*)"/.exec(raw.slice(offset));
+      if (!match) return null;
+      const name = match[1].toLowerCase();
+      if (seen.has(name) || !["data-type", "data-id", "data-label"].includes(name)) return null;
+      seen.add(name);
+      attrs[name] = decodeHtmlEntities(match[2]);
+      offset += match[0].length;
+    }
+    return seen.size === 3 ? attrs : null;
+  }
+
   /**
    * Read a role mention out of a serialised tag pair. Returns null when the
-   * value is ordinary text, so callers fall back to plain-text replacement.
+   * value is ordinary text. Role-looking malformed strings are rejected by the
+   * write path instead of being emitted as visible tag text.
    *
    * Parsed with a strict full-string match rather than DOMParser: the host
    * format is exact, and a strict match keeps malformed or partial paste
@@ -54,15 +95,11 @@
     if (!raw || raw.length > MAX_REPLACEMENT_LENGTH) return null;
     const match = new RegExp(
       `^<${ROLE_TAG}\\s+([^>]*)>([\\s\\S]*)</${ROLE_TAG}>$`,
-      "i"
+      ""
     ).exec(raw);
     if (!match) return null;
-    const attrs = {};
-    const attrPattern = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*"([^"]*)"/g;
-    let attr;
-    while ((attr = attrPattern.exec(match[1])) !== null) {
-      attrs[attr[1].toLowerCase()] = attr[2];
-    }
+    const attrs = parseRoleAttributes(match[1]);
+    if (!attrs) return null;
     if (String(attrs["data-type"] || "") !== ROLE_DATA_TYPE) return null;
     const id = String(attrs["data-id"] || "").trim();
     const label = String(attrs["data-label"] || "").trim();
@@ -70,14 +107,51 @@
     // Nested tags inside the pair mean this is not a single clean node.
     const rawText = String(match[2] ?? "");
     if (rawText.includes("<")) return null;
-    const decoded = rawText
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, "&")
-      .trim();
+    const decoded = decodeHtmlEntities(rawText).trim();
     return { id, label, text: decoded || label };
+  }
+
+  /**
+   * Extract one role mention from clipboard data without treating arbitrary HTML
+   * as a trusted replacement. The host normally exposes the custom <blue> node
+   * in text/html; text/plain is retained only as a paste format and is never
+   * trusted on its own or used as the success signal by the caller.
+   */
+  function parseRoleClipboard(input = {}) {
+    const source = input && typeof input === "object" ? input : {};
+    const html = String(source.html ?? "").slice(0, MAX_REPLACEMENT_LENGTH * 8);
+    const plainText = String(source.text ?? "").slice(0, MAX_REPLACEMENT_LENGTH);
+    const candidates = [];
+    const tagPattern = /<blue\b[^>]*>[\s\S]*?<\/blue>/g;
+    let match;
+    while ((match = tagPattern.exec(html)) !== null) candidates.push(match[0]);
+    const parsedHtml = candidates.length === 1 ? parseRoleMention(candidates[0]) : null;
+    if (parsedHtml) {
+      // HTML clipboard payloads may wrap the node in a paragraph/span, but
+      // they must not carry a second visible text fragment alongside it.
+      const visibleHtmlText = decodeHtmlEntities(
+        html.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]*>/g, " ")
+      ).replace(/\s+/g, " ").trim();
+      if (visibleHtmlText !== String(parsedHtml.text || "").replace(/\s+/g, " ").trim()) return null;
+      return {
+        role: parsedHtml,
+        html: candidates[0],
+        text: plainText || candidates[0],
+        source: "html"
+      };
+    }
+    // A text-only serialization is deliberately rejected. It is indistinguish-
+    // able from a tag copied out of the replacement field and would bypass the
+    // platform's rich-text parser, which is the only trusted node source.
+    return null;
+  }
+
+  function normalizeRoleTarget(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const id = String(value.id ?? "").trim();
+    const label = String(value.label ?? "").trim();
+    if (!ROLE_ID_PATTERN.test(id) || !label || label.length > MAX_REPLACEMENT_LENGTH) return null;
+    return { id, label };
   }
 
   function normalizeFindReplaceRequest(input = {}) {
@@ -86,12 +160,13 @@
     const replacement = String(request.replacement ?? "").slice(0, MAX_REPLACEMENT_LENGTH);
     // A replacement that is itself a role tag means "re-point this reference at
     // that role", which must go through the editor's parser, not the text layer.
-    const roleTarget = parseRoleMention(replacement);
+    const roleTarget = normalizeRoleTarget(request.roleTarget) || parseRoleMention(replacement);
     return {
       action,
       query: String(request.query ?? "").slice(0, MAX_QUERY_LENGTH),
       replacement,
-      roleTarget: roleTarget ? { id: roleTarget.id, label: roleTarget.label } : null
+      roleTarget: roleTarget ? { id: roleTarget.id, label: roleTarget.label } : null,
+      roleMode: request.roleMode === true
     };
   }
 
@@ -102,12 +177,28 @@
     const action = String(request.action || "inspect");
     const query = String(request.query || "");
     const replacement = String(request.replacement || "");
+    const roleMode = request.roleMode === true;
+    const looksLikeRoleTag = /<blue\b/i.test(replacement);
     const roleTarget = request && typeof request.roleTarget === "object" && request.roleTarget
       && /^[A-Za-z0-9_-]{1,64}$/.test(String(request.roleTarget.id || ""))
       && String(request.roleTarget.label || "").trim()
       ? { id: String(request.roleTarget.id), label: String(request.roleTarget.label).trim() }
       : null;
-    const state = window[stateKey] || { query: "", currentIndex: -1 };
+    const state = window[stateKey] || {
+      query: "",
+      currentIndex: -1,
+      rolePastePlan: null,
+      rolePasteObserved: 0,
+      rolePasteTrusted: 0,
+      rolePasteObserver: null
+    };
+    if (!state.rolePasteObserver && document?.addEventListener) {
+      state.rolePasteObserver = (event) => {
+        state.rolePasteObserved = Math.min(10000, Number(state.rolePasteObserved || 0) + 1);
+        if (event?.isTrusted === true) state.rolePasteTrusted = Math.min(10000, Number(state.rolePasteTrusted || 0) + 1);
+      };
+      try { document.addEventListener("paste", state.rolePasteObserver, true); } catch { state.rolePasteObserver = null; }
+    }
     if (state.query !== query) {
       state.query = query;
       state.currentIndex = -1;
@@ -122,6 +213,131 @@
       const style = window.getComputedStyle(element);
       if (style.display === "none" || style.visibility === "hidden") return false;
       return element.getClientRects().length > 0;
+    }
+
+    // Diagnostics intentionally use bounded structural identifiers and hashes.
+    // They never include page text, clipboard payloads, cookies, or tokens.
+    function shortHash(value) {
+      let hash = 2166136261;
+      const input = String(value ?? "").slice(0, 2000);
+      for (let index = 0; index < input.length; index += 1) {
+        hash ^= input.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+      }
+      return (hash >>> 0).toString(16).padStart(8, "0");
+    }
+
+    function elementPath(root, element) {
+      if (!root || !element || !root.contains(element)) return "";
+      const parts = [];
+      let current = element;
+      for (let depth = 0; current && current !== root && depth < 8; depth += 1) {
+        let index = 0;
+        let sibling = current;
+        while ((sibling = sibling.previousElementSibling)) index += 1;
+        parts.unshift(`${String(current.tagName || "").toLowerCase()}:${index}`);
+        current = current.parentElement;
+      }
+      return parts.join("/").slice(0, 180);
+    }
+
+    function editorKey(editor) {
+      if (!editor) return "";
+      try {
+        const explicit = editor.id
+          || editor.getAttribute("data-editor-id")
+          || editor.getAttribute("data-node-view-wrapper");
+        const root = document.body || document.documentElement;
+        return String(explicit || elementPath(root, editor) || editor.tagName || "editor").slice(0, 180);
+      } catch {
+        return "editor";
+      }
+    }
+
+    function selectionSnapshot(expectedEditor = null) {
+      const active = document.activeElement;
+      const snapshot = {
+        activeTag: String(active?.tagName || "").toLowerCase().slice(0, 24),
+        activeEditable: Boolean(active?.isContentEditable),
+        editorKey: editorKey(expectedEditor),
+        rangeCount: 0,
+        collapsed: true,
+        textLength: 0,
+        textHash: "",
+        inEditor: false,
+        sameNode: false,
+        startOffset: -1,
+        endOffset: -1
+      };
+      try {
+        const selection = window.getSelection?.();
+        snapshot.rangeCount = Number(selection?.rangeCount || 0);
+        if (!selection || !selection.rangeCount) return snapshot;
+        const range = selection.getRangeAt(0);
+        const anchorNode = selection.anchorNode;
+        const focusNode = selection.focusNode;
+        const owner = (node) => node?.nodeType === Node.ELEMENT_NODE
+          ? node.closest?.("[contenteditable]")
+          : node?.parentElement?.closest?.("[contenteditable]");
+        const anchorEditor = owner(anchorNode);
+        const focusEditor = owner(focusNode);
+        snapshot.collapsed = Boolean(selection.isCollapsed || range.collapsed);
+        snapshot.textLength = String(range.toString?.() || "").length;
+        snapshot.textHash = shortHash(range.toString?.() || "");
+        snapshot.inEditor = Boolean(expectedEditor && anchorEditor === expectedEditor && focusEditor === expectedEditor);
+        snapshot.sameNode = Boolean(anchorNode && focusNode && anchorNode === focusNode);
+        snapshot.startOffset = Number(range.startOffset ?? -1);
+        snapshot.endOffset = Number(range.endOffset ?? -1);
+      } catch {}
+      return snapshot;
+    }
+
+    function selectionMatchesPlan(plan) {
+      if (!plan?.editor || !plan.editor.isConnected || !plan.targetNode?.isConnected) {
+        return { ok: false, code: "target-editor-disconnected", snapshot: selectionSnapshot(plan?.editor) };
+      }
+      const snapshot = selectionSnapshot(plan.editor);
+      if (!snapshot.inEditor || snapshot.collapsed || !snapshot.sameNode) {
+        return { ok: false, code: "selection-changed", snapshot };
+      }
+      try {
+        const selection = window.getSelection?.();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const current = String(plan.targetNode.nodeValue || "");
+        const fingerprint = [plan.query, current, plan.start, plan.end].join("\u0000");
+        if (!range || range.startContainer !== plan.targetNode || range.endContainer !== plan.targetNode
+          || range.startOffset !== plan.start || range.endOffset !== plan.end
+          || current.slice(plan.start, plan.end) !== plan.query
+          || fingerprint !== plan.matchFingerprint) {
+          return { ok: false, code: "selection-changed", snapshot };
+        }
+      } catch {
+        return { ok: false, code: "selection-changed", snapshot };
+      }
+      return { ok: true, code: "ok", snapshot };
+    }
+
+    function rolePasteDiagnostics(plan, extra = {}) {
+      const selection = selectionSnapshot(plan?.editor);
+      return {
+        editorKey: editorKey(plan?.editor),
+        editorConnected: Boolean(plan?.editor?.isConnected),
+        selection: {
+          activeTag: selection.activeTag,
+          activeEditable: selection.activeEditable,
+          rangeCount: selection.rangeCount,
+          collapsed: selection.collapsed,
+          inEditor: selection.inEditor,
+          sameNode: selection.sameNode,
+          textLength: selection.textLength,
+          textHash: selection.textHash,
+          startOffset: selection.startOffset,
+          endOffset: selection.endOffset
+        },
+        pasteObserved: Number(state.rolePasteObserved || 0),
+        pasteTrusted: Number(state.rolePasteTrusted || 0),
+        ...extra
+      };
     }
 
     /**
@@ -451,6 +667,15 @@
       return Boolean(editor && editor.getAttribute("contenteditable") !== "false");
     }
 
+    function richTextEditor(element) {
+      if (!element) return false;
+      const mode = String(element.getAttribute?.("contenteditable") || "").trim().toLowerCase();
+      // Chromium's plaintext-only mode accepts a selection but cannot consume
+      // the platform role markup as a schema node. Keep it out of the native
+      // role-paste path while leaving ordinary text replacement compatible.
+      return mode !== "false" && mode !== "plaintext-only";
+    }
+
     function visibleTextNode(node) {
       const parent = node.parentElement;
       const editor = parent?.closest?.("[contenteditable]");
@@ -584,6 +809,93 @@
       }
     }
 
+    function plainEditableMatches(matches) {
+      return matches.filter((match) => match.kind === "text"
+        && match.editable
+        && richTextEditor(editorFor(match.node)));
+    }
+
+    function roleDocumentContains(editor, target) {
+      if (!editor || !target) return false;
+      const view = editorViewFor(editor);
+      if (view) {
+        try {
+          const nodeType = roleNodeTypeOf(view);
+          const idKey = roleAttrName(nodeType, "id");
+          const labelKey = roleAttrName(nodeType, "label");
+          let found = false;
+          view.state.doc.descendants((node) => {
+            if (found || node.type?.name !== nodeType?.name) return !found;
+            const id = String(node.attrs?.[idKey] || "").trim();
+            const label = String(node.attrs?.[labelKey] || "").trim();
+            if (id === target.id && label === target.label) found = true;
+            return !found;
+          });
+          if (found) return true;
+        } catch {}
+      }
+      try {
+        return [...editor.querySelectorAll('[data-type="role"], .blue-block')].some((element) => {
+          const identity = roleIdentityOf(element);
+          return identity?.id === target.id && identity?.label === target.label;
+        });
+      } catch {
+        return false;
+      }
+    }
+
+    // Confirm that the role produced by the paste is adjacent to the caret the
+    // editor left at the replacement site.  A count delta alone cannot detect a
+    // paste that inserted a valid role elsewhere in the same editor.
+    function roleAtPasteSelection(editor, target) {
+      if (!editor || !target) return null;
+      const view = editorViewFor(editor);
+      if (view) {
+        try {
+          const nodeType = roleNodeTypeOf(view);
+          const idKey = roleAttrName(nodeType, "id");
+          const labelKey = roleAttrName(nodeType, "label");
+          const selection = view.state.selection;
+          const before = selection?.$from?.nodeBefore;
+          const after = selection?.$from?.nodeAfter;
+          const matches = (node) => Boolean(node
+            && node.type?.name === nodeType?.name
+            && String(node.attrs?.[idKey] || "").trim() === target.id
+            && String(node.attrs?.[labelKey] || "").trim() === target.label);
+          if (matches(before) || matches(after)) return true;
+          return false;
+        } catch {
+          return null;
+        }
+      }
+      try {
+        const selection = window.getSelection?.();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range || !selection?.isCollapsed) return null;
+        let candidate = null;
+        let node = range.startContainer;
+        if (node?.nodeType === Node.TEXT_NODE) {
+          candidate = node.previousSibling;
+          node = node.parentElement;
+        } else if (node?.nodeType === Node.ELEMENT_NODE) {
+          candidate = node.childNodes?.[Math.max(0, range.startOffset - 1)] || null;
+        }
+        while (!candidate && node && node !== editor) {
+          candidate = node.previousElementSibling;
+          node = node.parentElement;
+        }
+        const candidateElement = candidate?.nodeType === Node.ELEMENT_NODE
+          ? candidate
+          : candidate?.parentElement;
+        const wrapper = roleWrapper(candidateElement);
+        if (!wrapper || !editor.contains(wrapper)) return false;
+        const identity = roleIdentityOf(wrapper);
+        return identity?.id === target.id && identity?.label === target.label;
+      } catch {
+        return null;
+      }
+    }
+
     function setControlValue(element, value) {
       const prototype = Object.getPrototypeOf(element);
       const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
@@ -673,20 +985,96 @@
     }
 
     /**
+     * Roll back a definite failed native paste only while the same editor still
+     * owns focus.  A pending verification never calls this function.  The
+     * before/after counts are returned so the host can report an unconfirmed
+     * rollback instead of claiming the user's document was restored.
+     */
+    function rollbackRolePaste(plan, failureCode) {
+      const result = {
+        attempted: false,
+        commandAccepted: false,
+        restored: false,
+        failureCode: String(failureCode || "failed").slice(0, 48)
+      };
+      if (!plan?.editor?.isConnected) {
+        result.reason = "target-editor-disconnected";
+        return result;
+      }
+      const selection = selectionSnapshot(plan.editor);
+      if (!selection.inEditor) {
+        result.reason = "focus-moved";
+        return result;
+      }
+      try {
+        plan.editor.focus?.({ preventScroll: true });
+        result.commandAccepted = document.execCommand("undo", false, null) !== false;
+        result.attempted = true;
+      } catch {
+        result.attempted = true;
+        result.reason = "undo-threw";
+      }
+      try {
+        const afterRoles = roleSnapshot(plan.editor);
+        const beforeTarget = countOf(plan.beforeRoles.identityKeys, JSON.stringify([plan.roleTarget.id, plan.roleTarget.label]));
+        const afterTarget = countOf(afterRoles.identityKeys, JSON.stringify([plan.roleTarget.id, plan.roleTarget.label]));
+        const afterTextMatches = collectMatches().filter((match) => match.kind === "text" && editorFor(match.node) === plan.editor).length;
+        const literalPresent = hasVisibleTagLiteral();
+        result.restored = afterTarget === beforeTarget
+          && afterTextMatches === plan.beforeTextMatches
+          && (plan.beforeLiteral || !literalPresent);
+        if (!result.restored && !result.reason) result.reason = "rollback-unconfirmed";
+      } catch {
+        if (!result.reason) result.reason = "rollback-unconfirmed";
+      }
+      return result;
+    }
+
+    /**
      * Role elements currently in the document, keyed for the verification below.
      */
-    function roleSnapshot() {
+    function roleSnapshot(scopeEditor = null) {
       const ids = [];
       const labels = [];
+      const identityKeys = [];
+      const modelEditors = new Set();
+      const modelViews = new Set();
+      const addIdentity = (id, label) => {
+        const normalizedId = String(id || "").trim();
+        const normalizedLabel = String(label || "").trim();
+        if (normalizedId) ids.push(normalizedId);
+        if (normalizedLabel) labels.push(normalizedLabel);
+        if (normalizedId && normalizedLabel) identityKeys.push(JSON.stringify([normalizedId, normalizedLabel]));
+      };
       try {
+        // Prefer the editor model when the host exposes it: live NodeView
+        // wrappers may intentionally omit data-id/data-label from the DOM.
+        document.querySelectorAll('[contenteditable="true"]').forEach((editor) => {
+          if (scopeEditor && editor !== scopeEditor) return;
+          const view = editorViewFor(editor);
+          const nodeType = roleNodeTypeOf(view);
+          if (!view || !nodeType) return;
+          modelEditors.add(editor);
+          if (modelViews.has(view)) return;
+          modelViews.add(view);
+          const idKey = roleAttrName(nodeType, "id");
+          const labelKey = roleAttrName(nodeType, "label");
+          view.state.doc.descendants((node) => {
+            if (node.type?.name !== nodeType.name) return true;
+            addIdentity(node.attrs?.[idKey], node.attrs?.[labelKey]);
+            return true;
+          });
+        });
         for (const el of roleElements()) {
+          const editor = editorFor(el);
+          if (scopeEditor && editor !== scopeEditor) continue;
+          if (editor && modelEditors.has(editor)) continue;
           const id = String(el.getAttribute?.("data-id") || "").trim();
-          if (id) ids.push(id);
           const label = roleLabelOf(el);
-          if (label) labels.push(label);
+          addIdentity(id, label);
         }
       } catch {}
-      return { ids, labels };
+      return { ids, labels, identityKeys };
     }
 
     function countOf(list, value) {
@@ -819,6 +1207,11 @@
       try {
         if (!match?.editable) return false;
         if (match.kind === "role" || match.isRole) return replaceRoleMatch(match);
+        // A validated role target must never fall through to the text writer.
+        // The trusted renderer orchestrates a native paste for plain-text
+        // matches; this guard prevents direct script callers from leaving a
+        // visible <blue> tag literal behind.
+        if (roleTarget || looksLikeRoleTag) return false;
         if (match.kind === "control") {
           const current = String(match.element.value || "");
           if (current.slice(match.start, match.end) !== query) return false;
@@ -870,7 +1263,28 @@
           `请先在文档里引用一次该角色（或用平台的角色选单插入一次），再替换。`;
       }
       if (kind === "literal") {
-        return `编辑器未把 ${target} 识别为角色节点：标签被当成普通文字写入了，已撤销。`;
+        return `编辑器未把 ${target} 识别为角色节点：标签被当成普通文字写入了。`;
+      }
+      if (kind === "duplicate-role") {
+        return `一次粘贴生成了多个 ${target} 角色节点，已停止后续替换。`;
+      }
+      if (kind === "identity-mismatch") {
+        return `粘贴产生的角色身份与 ${target} 不一致，已停止后续替换。`;
+      }
+      if (kind === "original-not-reduced") {
+        return `角色节点已出现但原文字没有减少，已停止后续替换。`;
+      }
+      if (kind === "multiple-text-changed") {
+        return `一次操作改变了多处原文字，已停止后续替换。`;
+      }
+      if (kind === "target-location-mismatch") {
+        return `角色身份正确但位置无法确认，已停止后续替换。`;
+      }
+      if (kind === "timeout") {
+        return `等待编辑器确认 ${target} 角色超时，结果未确认。`;
+      }
+      if (kind === "target-editor-disconnected") {
+        return "目标编辑器已失效，已停止替换。";
       }
       if (kind === "ignored") {
         return `编辑器忽略了这次角色写入，原文未改动。`;
@@ -893,12 +1307,16 @@
         editableMatches: matches.filter((match) => match.editable).length,
         roleMatches: matches.filter((match) => match.kind === "role" || match.isRole).length,
         roleTarget: roleTarget ? { id: roleTarget.id, label: roleTarget.label } : null,
+        roleMode,
         currentIndex,
         ...extra
       };
     }
 
     if (action === "clear") {
+      try {
+        if (state.rolePasteObserver) document.removeEventListener("paste", state.rolePasteObserver, true);
+      } catch {}
       delete window[stateKey];
       clearHighlights();
       return { ok: true, action, query: "", totalMatches: 0, editableMatches: 0, currentIndex: -1 };
@@ -917,9 +1335,253 @@
         ? state.currentIndex
         : 0;
     };
-    if (!matches.length) {
+    if (!matches.length && !["verifyRolePaste", "recheckRolePaste", "abortRolePaste"].includes(action)) {
       paintMatches(matches, -1);
       return summary(matches, { error: "当前页面没有找到匹配文字" });
+    }
+    if (action === "prepareRolePaste") {
+      if (!roleMode || !roleTarget) {
+        return summary(matches, { rolePasteReady: false, error: "请先读取一个真实的蓝色角色" });
+      }
+      const candidates = plainEditableMatches(matches);
+      if (!candidates.length) {
+        const hasControl = matches.some((match) => match.kind === "control" && match.editable);
+        const hasPlaintextOnly = matches.some((match) => match.kind === "text"
+          && match.editable
+          && String(editorFor(match.node)?.getAttribute?.("contenteditable") || "").trim().toLowerCase() === "plaintext-only");
+        return summary(matches, {
+          rolePasteReady: false,
+          error: hasControl || hasPlaintextOnly
+            ? "角色粘贴只支持可编辑的富文本正文"
+            : "没有可粘贴角色的普通文字匹配"
+        });
+      }
+      const current = state.currentIndex >= 0 && state.currentIndex < matches.length
+        ? state.currentIndex
+        : -1;
+      const target = candidates.find((match) => matches.indexOf(match) >= current) || candidates[0];
+      const targetIndex = matches.indexOf(target);
+      const editor = editorFor(target.node);
+      const matchFingerprint = target.kind === "text"
+        ? [query, String(target.node?.nodeValue || ""), target.start, target.end].join("\u0000")
+        : "";
+      if (!editor || !selectMatch(target)) {
+        return summary(matches, {
+          rolePasteReady: false,
+          rolePasteStatus: "failed",
+          failureCode: "selection-changed",
+          diagnostics: rolePasteDiagnostics({ editor }, { failureCode: "selection-changed" }),
+          error: "无法选中目标文字"
+        });
+      }
+      const plan = {
+        query,
+        roleTarget,
+        editor,
+        targetNode: target.node,
+        start: target.start,
+        end: target.end,
+        matchFingerprint,
+        editorKey: editorKey(editor),
+        beforeRoles: roleSnapshot(editor),
+        beforeTextMatches: matches.filter((match) => match.kind === "text" && editorFor(match.node) === editor).length,
+        beforeLiteral: hasVisibleTagLiteral(),
+        preparedAt: Date.now()
+      };
+      const selected = selectionMatchesPlan(plan);
+      if (!selected.ok) {
+        return summary(matches, {
+          rolePasteReady: false,
+          rolePasteStatus: "failed",
+          failureCode: selected.code,
+          diagnostics: rolePasteDiagnostics(plan, { failureCode: selected.code }),
+          error: "目标文字选区已变化，请重新定位后再试"
+        });
+      }
+      state.currentIndex = targetIndex;
+      state.rolePastePlan = plan;
+      paintMatches(matches, targetIndex);
+      return summary(matches, {
+        currentIndex: targetIndex,
+        rolePasteReady: true,
+        rolePasteStatus: "prepared",
+        rolePasteIndex: targetIndex,
+        rolePasteFingerprint: shortHash(matchFingerprint),
+        diagnostics: rolePasteDiagnostics(plan, { phase: "prepared" })
+      });
+    }
+    if (action === "recheckRolePaste") {
+      const plan = state.rolePastePlan;
+      if (!plan || plan.query !== query || !roleTarget
+        || plan.roleTarget.id !== roleTarget.id || plan.roleTarget.label !== roleTarget.label) {
+        return summary(matches, {
+          rolePasteReady: false,
+          rolePasteStatus: "failed",
+          failureCode: "no-plan",
+          error: "没有待粘贴的角色选区"
+        });
+      }
+      const selected = selectionMatchesPlan(plan);
+      if (!selected.ok) {
+        return summary(matches, {
+          rolePasteReady: false,
+          rolePasteRechecked: false,
+          rolePasteStatus: "failed",
+          failureCode: selected.code,
+          diagnostics: rolePasteDiagnostics(plan, { phase: "recheck", failureCode: selected.code }),
+          error: "目标文字选区已变化，未执行粘贴"
+        });
+      }
+      return summary(matches, {
+        rolePasteReady: true,
+        rolePasteRechecked: true,
+        rolePasteStatus: "rechecked",
+        rolePasteFingerprint: shortHash(plan.matchFingerprint),
+        diagnostics: rolePasteDiagnostics(plan, { phase: "rechecked" })
+      });
+    }
+    if (action === "verifyRolePaste") {
+      const plan = state.rolePastePlan;
+      if (!plan || plan.query !== query || !roleTarget
+        || plan.roleTarget.id !== roleTarget.id || plan.roleTarget.label !== roleTarget.label) {
+        return summary(matches, {
+          rolePasteVerified: false,
+          rolePastePending: false,
+          rolePasteStatus: "failed",
+          failureCode: "no-plan",
+          error: "没有待确认的角色粘贴操作"
+        });
+      }
+      const editor = plan.editor?.isConnected ? plan.editor : null;
+      if (!editor) {
+        state.rolePastePlan = null;
+        state.currentIndex = -1;
+        return summary(matches, {
+          rolePasteVerified: false,
+          rolePastePending: false,
+          rolePasteStatus: "failed",
+          failureCode: "target-editor-disconnected",
+          diagnostics: rolePasteDiagnostics(plan, { phase: "verify", failureCode: "target-editor-disconnected" }),
+          error: "目标编辑器已失效，已停止替换"
+        });
+      }
+      const afterRoles = roleSnapshot(editor);
+      const targetCountBefore = countOf(plan.beforeRoles.labels, roleTarget.label);
+      const targetCountAfter = countOf(afterRoles.labels, roleTarget.label);
+      const targetIdentityKey = JSON.stringify([roleTarget.id, roleTarget.label]);
+      const targetIdentityBefore = countOf(plan.beforeRoles.identityKeys, targetIdentityKey);
+      const targetIdentityAfter = countOf(afterRoles.identityKeys, targetIdentityKey);
+      const roleCountBefore = plan.beforeRoles.labels.length;
+      const roleCountAfter = afterRoles.labels.length;
+      const afterTextMatches = matches.filter((match) => match.kind === "text" && editorFor(match.node) === editor).length;
+      const markerInEditor = editor
+        ? roleElements().some((element) => element !== editor && editor.contains(element))
+        : false;
+      const literalPresent = hasVisibleTagLiteral();
+      const roleInDocument = roleDocumentContains(editor, roleTarget);
+      const locationEvidence = roleAtPasteSelection(editor, roleTarget);
+      const locationConfirmed = locationEvidence === true;
+      const verified = targetCountAfter === targetCountBefore + 1
+        && targetIdentityAfter === targetIdentityBefore + 1
+        && afterTextMatches === plan.beforeTextMatches - 1
+        && markerInEditor
+        && roleInDocument
+        && locationConfirmed
+        && !literalPresent;
+      if (verified) {
+        state.rolePastePlan = null;
+        state.currentIndex = -1;
+        paintMatches([], -1);
+        const remaining = collectMatches();
+        return summary(remaining, {
+          rolePasteVerified: true,
+          rolePastePending: false,
+          rolePasteStatus: "verified",
+          replacedCount: 1,
+          diagnostics: rolePasteDiagnostics(plan, {
+            phase: "verified",
+            targetCountBefore,
+            targetCountAfter,
+            targetIdentityBefore,
+            targetIdentityAfter,
+            beforeTextMatches: plan.beforeTextMatches,
+            afterTextMatches
+          }),
+          error: ""
+        });
+      }
+      const targetDelta = targetCountAfter - targetCountBefore;
+      const identityDelta = targetIdentityAfter - targetIdentityBefore;
+      const textDelta = afterTextMatches - plan.beforeTextMatches;
+      const failureCode = literalPresent && !plan.beforeLiteral
+        ? "literal"
+          : targetDelta > 1 || identityDelta > 1
+            ? "duplicate-role"
+          : roleCountAfter > roleCountBefore && !(targetDelta === 1 && identityDelta === 1)
+            ? "identity-mismatch"
+          : targetDelta === 1 && identityDelta === 1 && textDelta === -1 && !locationConfirmed
+            ? "target-location-mismatch"
+          : (targetDelta === 1 || identityDelta === 1) && textDelta === 0
+            ? "original-not-reduced"
+            : textDelta < -1
+              ? "multiple-text-changed"
+              : null;
+      const diagnosticCounts = {
+        phase: "verify",
+        targetCountBefore,
+        targetCountAfter,
+        targetIdentityBefore,
+        targetIdentityAfter,
+        roleCountBefore,
+        roleCountAfter,
+        locationEvidence: locationConfirmed,
+        beforeTextMatches: plan.beforeTextMatches,
+        afterTextMatches,
+        textDelta,
+        failureCode: failureCode || "pending"
+      };
+      if (!failureCode) {
+        return summary(matches, {
+          rolePasteVerified: false,
+          rolePastePending: true,
+          rolePasteStatus: "pending",
+          failureCode: "pending",
+          diagnostics: rolePasteDiagnostics(plan, diagnosticCounts),
+          error: ""
+        });
+      }
+      const rollback = rollbackRolePaste(plan, failureCode);
+      state.rolePastePlan = null;
+      state.currentIndex = -1;
+      const remaining = collectMatches();
+      paintMatches(remaining, -1);
+      return summary(remaining, {
+        rolePasteVerified: false,
+        rolePastePending: false,
+        rolePasteStatus: "failed",
+        replacedCount: 0,
+        failureCode,
+        rollback,
+        diagnostics: rolePasteDiagnostics(plan, { ...diagnosticCounts, rollback }),
+        error: `${roleFailureMessage(failureCode, roleTarget.label)}${rollback.restored ? " 已撤销本次写入。" : " 撤销状态未确认，请检查本处。"}`
+      });
+    }
+    if (action === "abortRolePaste") {
+      const plan = state.rolePastePlan;
+      if (!plan) {
+        return summary(matches, { rolePasteStatus: "cancelled", rolePastePending: false, error: "" });
+      }
+      state.rolePastePlan = null;
+      state.currentIndex = -1;
+      const remaining = collectMatches();
+      paintMatches(remaining, -1);
+      return summary(remaining, {
+        rolePasteStatus: "cancelled",
+        rolePastePending: false,
+        failureCode: "cancelled",
+        diagnostics: rolePasteDiagnostics(plan, { phase: "cancelled", failureCode: "cancelled" }),
+        error: "角色粘贴已取消，结果未确认"
+      });
     }
     if (action === "inspect") {
       state.currentIndex = activeIndex();
@@ -1021,6 +1683,7 @@
           editableMatches: 0,
           roleMatches: 0,
           roleTarget: ${JSON.stringify(request.roleTarget)},
+          roleMode: ${JSON.stringify(request.roleMode)},
           currentIndex: -1,
           error: String(error?.message || error || "页面查找执行失败").slice(0, 240)
         };
@@ -1032,6 +1695,7 @@
     buildFindReplaceScript,
     normalizeFindReplaceRequest,
     serializeRoleMention,
-    parseRoleMention
+    parseRoleMention,
+    parseRoleClipboard
   };
 });

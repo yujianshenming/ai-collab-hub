@@ -165,3 +165,59 @@ test("V3.4修复③ 托盘操作区无几何抖动且键盘可达", () => {
   assert.doesNotMatch(styleSrc, /\.rail-artifact:hover \.ra-actions \{ display: inline-flex; \}/);
   assert.doesNotMatch(styleSrc, /\.rail-artifact:hover \.ra-badge \{ display: none; \}/);
 });
+
+// ============ 安全⑤：会话权限策略（远程页面无设备/位置/通知/剪贴板读取） ============
+// 复刻 main.js sessionPermissionAllowed 的判定，拒绝集合直接从源码提取，避免测试与实现漂移。
+function extractDeniedSessionPermissions() {
+  const match = mainSrc.match(/const DENIED_SESSION_PERMISSIONS = new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(match, "main.js 缺少 DENIED_SESSION_PERMISSIONS 定义");
+  return [...match[1].matchAll(/"([^"]+)"/g)].map((item) => item[1]);
+}
+
+function makeSessionPermissionAllowed() {
+  const denied = new Set(extractDeniedSessionPermissions());
+  const trusted = (rawUrl) => {
+    try {
+      const protocol = new URL(String(rawUrl || "")).protocol;
+      return protocol === "file:" || protocol === "chrome-extension:";
+    } catch {
+      return false;
+    }
+  };
+  return (permission, requestingUrl) => {
+    const type = String(permission || "");
+    if (type === "clipboard-read" || type === "deprecated-sync-clipboard-read") return trusted(requestingUrl);
+    return !denied.has(type);
+  };
+}
+
+test("安全⑤ 每个会话安装权限策略，request 与 check 共用同一判定", () => {
+  assert.match(mainSrc, /function configureSessionPermissions\(targetSession\)/);
+  assert.match(mainSrc, /setPermissionRequestHandler\(\(contents, permission, callback, details\) => \{/);
+  assert.match(mainSrc, /setPermissionCheckHandler\(\(_contents, permission, requestingOrigin, details\) => \{/);
+  // 统一入口：所有 webContents（宿主窗口 / 各标签分区 / 扩展面板）创建时挂策略
+  assert.match(mainSrc, /app\.on\("web-contents-created", \(_event, contents\) => \{\s*configureSessionPermissions\(contents\.session\);/);
+  // WeakSet 幂等，同一会话不重复安装
+  assert.match(mainSrc, /if \(!targetSession \|\| permissionConfiguredSessions\.has\(targetSession\)\) return;/);
+  // 拒绝仍要 callback(false) 并记一条去重诊断（只有权限类型与 origin，不带 URL 路径）
+  assert.match(mainSrc, /if \(!allowed\) recordPermissionDenial\(permission, requestingUrl\);/);
+  assert.match(mainSrc, /name: "permission-denied"/);
+  assert.doesNotMatch(mainSrc, /details: \{ permission: String\(permission \|\| ""\), origin, url/);
+});
+
+test("安全⑤ 拒绝集合覆盖设备/位置/消息/注入面，且不误伤浏览器式能力", () => {
+  const denied = extractDeniedSessionPermissions();
+  for (const type of ["media", "geolocation", "notifications", "midi", "midiSysex", "hid", "serial", "usb", "display-capture", "openExternal", "unknown"]) {
+    assert.ok(denied.includes(type), `拒绝集合缺少 ${type}`);
+  }
+  const allowed = makeSessionPermissionAllowed();
+  for (const type of ["media", "geolocation", "notifications", "usb", "serial", "hid", "idle-detection", "keyboardLock", "fileSystem"]) {
+    assert.equal(allowed(type, "https://example.com/page"), false, `${type} 对远程页面必须拒绝`);
+  }
+  assert.equal(allowed("clipboard-read", "https://example.com/page"), false, "远程页面剪贴板读取必须拒绝");
+  assert.equal(allowed("clipboard-read", "file:///C:/wb/index.html"), true, "宿主 file:// 页面保留剪贴板读取");
+  assert.equal(allowed("clipboard-read", "chrome-extension://abcdef/popup.html"), true, "扩展面板保留剪贴板读取");
+  for (const type of ["fullscreen", "pointerLock", "clipboard-sanitized-write", "mediaKeySystem", "storage-access"]) {
+    assert.equal(allowed(type, "https://example.com/page"), true, `${type} 浏览器式能力保持放行`);
+  }
+});

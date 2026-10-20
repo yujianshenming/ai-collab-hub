@@ -5,6 +5,9 @@ const test = require("node:test");
 const catalog = require("../model-catalog.js");
 const {
   JUNK_BLOCKLIST,
+  TOOL_SUPPORT_VERIFIED,
+  TOOL_SUPPORT_SUPPORTED,
+  TOOL_SUPPORT_UNSUPPORTED,
   normalizeCatalogIds,
   mergeDisplayAliases,
   classifyFamily,
@@ -73,4 +76,58 @@ test("buildCatalog：分族、每族排序、总数统计；buildFallbackCatalog
   assert.equal(fallback.fetchedAt, null);
   assert.ok(fallback.total >= 9, "回退目录至少含内置 9 模型");
   assert.ok(fallback.families.every((f) => f.models.length > 0));
+});
+
+// ============ W0：工具调用实测标注（toolSupport） ============
+
+function toolSupportById(catalogObj) {
+  return Object.fromEntries(
+    catalogObj.families.flatMap((f) => f.models).map((m) => [m.id, m.toolSupport])
+  );
+}
+
+test("toolSupport：常量导出内容与规格一致", () => {
+  assert.deepEqual(TOOL_SUPPORT_VERIFIED, ["claude-sonnet-4-6", "claude-opus-4-8", "gpt-5.4", "gpt-4o"]);
+  assert.deepEqual(TOOL_SUPPORT_SUPPORTED, ["gemini-2.5-pro", "deepseek-v4-pro", "qwen3.7-max", "qwen3.5-plus", "Doubao-pro-128k", "kimi-k2.6", "glm-5"]);
+  assert.deepEqual(TOOL_SUPPORT_UNSUPPORTED, ["gpt-6-sol", "gpt-6.1-sol", "gemini-2.0-flash"]);
+});
+
+test("toolSupport：目录按实测结论标注 verified/supported/unsupported，未知为空串", () => {
+  const built = buildCatalog(["claude-sonnet-4-6", "gpt-5.4", "kimi-k2.6", "gpt-6.1-sol", "m3"]);
+  const byId = toolSupportById(built);
+  assert.equal(byId["claude-sonnet-4-6"], "verified");
+  assert.equal(byId["gpt-5.4"], "verified");
+  assert.equal(byId["kimi-k2.6"], "supported");
+  assert.equal(byId["gpt-6.1-sol"], "unsupported");
+  assert.equal(byId["m3"], "", "未知模型不给标注");
+});
+
+test("toolSupport：大小写不敏感；显示名归并为 kebab id 后命中，空格 id 不命中", () => {
+  const built = buildCatalog(["GPT-5.4", "Claude Opus 4.8", "claude-opus-4-8", "DOUBAO-PRO-128K", "Claude Sonnet 4.6"]);
+  const models = built.families.flatMap((f) => f.models);
+  const byId = toolSupportById(built);
+  assert.equal(byId["GPT-5.4"], "verified", "大写输入仍命中");
+  assert.equal(byId["DOUBAO-PRO-128K"], "supported", "常量含混合大小写仍命中");
+  const opus = models.find((m) => m.id === "claude-opus-4-8");
+  assert.ok(opus, "显示名与 kebab id 归并为 kebab 条目");
+  assert.equal(opus.displayName, "Claude Opus 4.8");
+  assert.equal(opus.toolSupport, "verified", "归并后 kebab id 命中表内条目");
+  const spaced = models.find((m) => m.displayName === undefined && m.id === "Claude Sonnet 4.6");
+  assert.ok(spaced, "仅显示名条目 id 保持含空格原样");
+  assert.equal(spaced.toolSupport, "", "空格显示名不参与匹配（只有 kebab id 命中）");
+});
+
+test("toolSupport：回退目录（buildFallbackCatalog）同样带标注", () => {
+  const fallback = buildFallbackCatalog();
+  const byId = toolSupportById(fallback);
+  assert.equal(byId["claude-opus-4-8"], "verified");
+  assert.equal(byId["claude-sonnet-4-6"], "verified");
+  assert.equal(byId["gpt-5.4"], "verified");
+  assert.equal(byId["deepseek-v4-pro"], "supported");
+  assert.equal(byId["qwen3.7-max"], "supported");
+  assert.equal(byId["kimi-k2.6"], "supported");
+  assert.equal(byId["glm-5"], "supported");
+  assert.equal(byId["gpt-5.5"], "");
+  assert.equal(byId["gemini-3.1-pro-preview"], "");
+  assert.ok(fallback.families.flatMap((f) => f.models).every((m) => typeof m.toolSupport === "string"));
 });

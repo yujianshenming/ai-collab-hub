@@ -1,15 +1,12 @@
 {
   "name": "homework-injector",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
-  "description": "Personal workbench sidecar for Polymas homework injection",
-  "main": "webui.js",
-  "scripts": {
-    "start": "node webui.js"
-  },
+  "description": "Homework injection engine (built into the workbench main process) and dependency manifest",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@napi-rs/canvas": "0.1.80",
     "@xmldom/xmldom": "^0.8.15",
     "jszip": "^3.10.1",
     "mammoth": "^1.12.1",

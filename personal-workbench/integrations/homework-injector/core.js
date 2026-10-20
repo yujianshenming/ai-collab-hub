@@ -14,6 +14,7 @@ const {
 } = require('./lib/pageFormat');
 const {
   validateAndFormatScoreItem,
+  restoreLegacyMathDelimiters,
   summarizeRubricQuality
 } = require('./lib/rubricQuality');
 const { fillForm } = require('./lib/browserFill');
@@ -26,6 +27,7 @@ const {
   parseRubricDocument,
   formatRubricDescription
 } = require('./lib/rubricDocumentParser');
+const { renderRubricMarkdown, markdownFileName } = require('./lib/rubricMarkdown');
 
 /** 从 URL 推断类型 */
 function inferType(url) {
@@ -72,7 +74,7 @@ function normalizeQuestionNamePolicy(value) {
 function stripDisplayExtension(value) {
   const raw = String(value || '').trim();
   const base = path.basename(raw).replace(/[\u0000]/gu, '').trim();
-  // webui 为避免同名覆盖会把上传文件落成“时间戳_序号_原名”；这个前缀只属于侧车临时路径，不能进入平台名称。
+  // 为避免同名覆盖，上传文件会落成“时间戳_序号_原名”；这个前缀只属于临时上传路径，不能进入平台名称。
   const withoutTempPrefix = base.replace(/^\d{10,14}_\d+_/u, '');
   return withoutTempPrefix.replace(/\.[^.]+$/u, '').trim() || '作业批阅';
 }
@@ -406,7 +408,9 @@ function normalizeGeneratedScoreItem(item, sourceQuestion, options = {}) {
     : (options.useSource && sourceMark != null && !sourceQuestion?.markConflict ? 'document' : (options.useSource ? 'default' : 'manual'));
   const stem = sourceQuestion?.richStemText || sourceQuestion?.text || target.questionStem || '';
   target.questionType = classifyQuestionType(stem).key;
-  target.questionStem = stripTrailingInstructions(String(target.questionStem || stem).trim());
+  target.questionStem = restoreLegacyMathDelimiters(
+    stripTrailingInstructions(String(target.questionStem || stem).trim())
+  );
   const quality = validateAndFormatScoreItem(target, {
     fullMark,
     type: target.questionType,
@@ -1144,6 +1148,13 @@ async function runInject(p) {
 
   const model = p.model || cfg.llm.model;
   const chatForRun = typeof p.chatJson === 'function' ? p.chatJson : chatJson;
+  // Web UI 会传入已验证的端点和本次会话密钥；未传入时仍沿用环境变量/配置文件兼容路径。
+  const llmOptions = {
+    model,
+    ...(String(p.llmEndpoint || '').trim() ? { endpoint: String(p.llmEndpoint).trim() } : {}),
+    ...(String(p.llmApiKey || '').trim() ? { apiKey: String(p.llmApiKey).trim() } : {})
+  };
+  const callLlmJson = (messages, options = {}) => chatForRun(messages, { ...llmOptions, ...options });
 
   if (type === 'paper' && questionsOnly) {
     // ===== 仅题目模式（不调用大模型） =====
@@ -1254,7 +1265,7 @@ async function runInject(p) {
     let out = null;
     for (let attempt = 1; attempt <= 2 && !out; attempt++) {
       try {
-        out = await chatForRun([{ role: 'system', content: sys }, { role: 'user', content: user }], { model });
+        out = await callLlmJson([{ role: 'system', content: sys }, { role: 'user', content: user }]);
       } catch (e) {
         say(`  生成失败（第 ${attempt} 次）: ${explainLlmError(e)}`);
         if (/额度不足/.test(explainLlmError(e))) throw new Error(explainLlmError(e));
@@ -1283,7 +1294,7 @@ async function runInject(p) {
     let out = null;
     for (let attempt = 1; attempt <= 2 && !out; attempt++) {
       try {
-        out = await chatForRun([{ role: 'system', content: sys }, { role: 'user', content: user }], { model });
+        out = await callLlmJson([{ role: 'system', content: sys }, { role: 'user', content: user }]);
       } catch (e) {
         say(`  生成失败（第 ${attempt} 次）: ${explainLlmError(e)}`);
         if (/额度不足/.test(explainLlmError(e))) throw new Error(explainLlmError(e));
@@ -1318,7 +1329,7 @@ async function runInject(p) {
 
     if (useTotal && questions.length) {
       say(`▶ 按题目难度分配分值（合计 ${targetTotal}）...`);
-      scoreMap = await allocateQuestionScores(questions, targetTotal, model, say, chatForRun);
+      scoreMap = await allocateQuestionScores(questions, targetTotal, model, say, callLlmJson);
       say(`▶ 已分配: ${questions.map(q => `${q.no}=${scoreMap[q.no]}`).join(', ')}`);
       say(`  分配合计: ${Object.values(scoreMap).reduce((a, b) => a + b, 0)} / ${targetTotal}`);
     }
@@ -1356,7 +1367,7 @@ async function runInject(p) {
       : (fastGeneration ? 45000 : (Number(cfg.llm.timeoutMs) || 300000));
     const sys = buildScoreSystemPrompt(defaultScore, hasMap ? scoreMap : null, useTotal ? { totalScore: targetTotal } : {});
     const rubricTemperature = Number.isFinite(Number(p.rubricTemperature)) ? Number(p.rubricTemperature) : 0.2;
-    const jsonHint = 'JSON 字符串内禁止英文双引号，公式和强调一律用「」。不要 markdown 围栏。';
+    const jsonHint = 'JSON 字符串值内如需英文双引号请按 JSON 规则转义；公式保留 LaTeX 的 $...$ 或 $$...$$，禁止使用「」或反引号包裹公式。不要 markdown 围栏。';
     const queue = questions.length
       ? buildScoreQuestionQueue(questions, requestedBatch, { fast: fastGeneration })
       : [{ questions: [], label: '全部', text, splits: 0, typeHints: [] }];
@@ -1381,10 +1392,10 @@ async function runInject(p) {
       const batchText = buildScoreBatchText(b, fastGeneration);
       say(`  批次 ${batchNo}（${b.label}）...`);
       try {
-        const out = await chatForRun([
+        const out = await callLlmJson([
           { role: 'system', content: sys },
           { role: 'user', content: buildScoreUserPrompt(name, batchText, b.label, scoreRule, promptExtraText, { questionTypes: b.typeHints }) + '\n' + jsonHint }
-        ], { model, temperature: rubricTemperature, timeoutMs: rubricTimeoutMs });
+        ], { temperature: rubricTemperature, timeoutMs: rubricTimeoutMs });
         const normalized = normalizeGeneratedScoreItems(
           Array.isArray(out && out.scoreItems) ? out.scoreItems : [],
           b.questions,
@@ -1471,10 +1482,10 @@ async function runInject(p) {
               const userPrompt = lastErrors.length
                 ? buildScoreRepairUserPrompt(name, compactPromptText(q.text, fastGeneration ? 5000 : Infinity), q.no, scoreRule, promptExtraText, lastErrors, { questionType: classifyQuestionType(q.text || '').label })
                 : buildScoreUserPrompt(name, compactPromptText(q.text, fastGeneration ? 5000 : Infinity), q.no, scoreRule, promptExtraText, { questionTypes: [`${q.no}：${classifyQuestionType(q.text || '').label}`] });
-              const out = await chatForRun([
+              const out = await callLlmJson([
                 { role: 'system', content: sys },
                 { role: 'user', content: userPrompt + '\n' + jsonHint }
-              ], { model, temperature: rubricTemperature, timeoutMs: rubricTimeoutMs });
+              ], { temperature: rubricTemperature, timeoutMs: rubricTimeoutMs });
               const normalized = normalizeGeneratedScoreItems(
                 Array.isArray(out.scoreItems) ? out.scoreItems : [],
                 [q],
@@ -1603,6 +1614,26 @@ async function runInject(p) {
   const descriptionForWrite = editMode && !requestedDescription ? '' : fillDescription;
   if (descriptionForWrite) say(`▶ 批阅描述: ${descriptionForWrite.substring(0, 120)}${descriptionForWrite.length > 120 ? '...' : ''}`);
 
+  // 完整模式/文档直注模式同时生成一份可下载的 Markdown 评分细则。
+  // 评分项写入平台前会移除 rubricData 审计字段，避免内部结构进入正式配置。
+  let rubricMarkdown = '';
+  let rubricMarkdownFileName = '';
+  if (type === 'paper' && !questionsOnly && scoreItems.length) {
+    const rubricTitle = generatedNameCandidate || fillName || extractDocumentTitle(parsedFiles[0] && parsedFiles[0].text) || '课后习题评分细则';
+    const globalRules = (mergedQ.rubricDocuments || [])
+      .map(doc => doc.globalRules)
+      .filter(Boolean)
+      .join('\n');
+    rubricMarkdown = renderRubricMarkdown(scoreItems, mergedQ.questions, {
+      title: rubricTitle,
+      documentTitle,
+      globalRules
+    });
+    rubricMarkdownFileName = markdownFileName(rubricTitle);
+    if (rubricMarkdown) say(`▶ 已生成 Markdown 评分细则：${rubricMarkdownFileName}`);
+  }
+  scoreItems.forEach(item => { if (item && item.rubricData) delete item.rubricData; });
+
   // 内部审计字段不写入平台；题干中的 img src 已在上面替换为 HTTPS 资源地址。
   const platformScoreItems = scoreItems.map(({
     sourceMark,
@@ -1621,6 +1652,10 @@ async function runInject(p) {
     : { name: fillName, scoreItems, totalScore, sourceFile: name, description: descriptionForWrite };
   payload.scorePolicy = scorePolicy;
   payload.contentMode = contentMode;
+  if (rubricMarkdown) {
+    payload.rubricMarkdown = rubricMarkdown;
+    payload.rubricMarkdownFileName = rubricMarkdownFileName;
+  }
   payload.parseSummary = {
     contentMode,
     questionCount: mergedQ.questions.length,

@@ -44,13 +44,16 @@ test("renderer layout evidence has no text, HTML, input, or arbitrary file injec
   assert.doesNotMatch(snapshot, /filePath|imageUrl|readFile|fetch\(/);
 });
 
-test("diagnostics AI and gateway request contain no tools or write capability", () => {
+test("diagnostics AI has no tool or write capability; gateway tools stay explicit opt-in", () => {
   const ai = read("diagnostics-ai.js");
   const client = read("llm-client.js");
   assert.match(ai, /MUST NOT modify/);
   assert.match(ai, /call tools/);
-  assert.doesNotMatch(client, /tools\s*:/);
+  // F1 工具支持（2026-10-10）契约变更：llm-client 允许调用方显式传入 tools 并仅在非空数组时附加到请求体
+  //（agent 工具循环需要）；安全意图保留——仍禁止 legacy functions: 形态，诊断分析链路不得携带 tools。
+  assert.match(client, /Array\.isArray\(tools\) && tools\.length/);
   assert.doesNotMatch(client, /functions\s*:/);
+  assert.doesNotMatch(ai, /tools\s*:/);
   assert.match(client, /messages: normalized\.messages/);
 });
 

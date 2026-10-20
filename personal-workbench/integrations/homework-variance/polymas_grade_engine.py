@@ -41,6 +41,7 @@ import requests
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from grading_report import ensure_grading_report
 
 LOG = logging.getLogger("polymas_grade_engine")
 
@@ -1581,9 +1582,18 @@ def cmd_report(cfg_path: Path) -> None:
     wb.save(excel)
 
     summary = []
-    for job in st["jobs"]:
+    for file_index, job in enumerate(st["jobs"]):
         totals = [r.get("total_score") for r in job["runs"] if isinstance(r.get("total_score"), (int, float))]
         aggregate = aggregate_score_breakdown(job["runs"], times)
+        try:
+            report_meta = ensure_grading_report(Path(cfg["out_dir"]), job, int(job.get("file_index", file_index)))
+        except Exception:
+            # 报告生成失败不能影响已完成的 Excel 评分表。
+            report_meta = {
+                "report_available": True,
+                "report_status": "error",
+                "source_run_index": None,
+            }
         summary.append(
             {
                 "file_index": job.get("file_index"),
@@ -1597,6 +1607,9 @@ def cmd_report(cfg_path: Path) -> None:
                 "breakdown_count": len(aggregate["parts"]),
                 "breakdown": aggregate["parts"],
                 "score_warnings": aggregate["warnings"],
+                "report_available": bool(report_meta.get("report_available")),
+                "report_status": report_meta.get("report_status") or "unavailable",
+                "report_source_run_index": report_meta.get("source_run_index"),
             }
         )
     summary_path = Path(cfg["out_dir"]) / "summary.json"

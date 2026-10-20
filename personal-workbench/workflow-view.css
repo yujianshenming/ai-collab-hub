@@ -1,0 +1,41 @@
+
+/* P4 原生工作流视图 */
+.workflow-view { display: none; height: 100%; overflow: auto; padding: 32px; background: var(--bg-app, #f6f8fc); }
+.workspace.workflow-active .workflow-view { display: block; }
+.workflow-page-head, .workflow-editor-meta, .workflow-editor-actions, .workflow-run-actions, .workflow-schedule-form { display: flex; align-items: center; gap: 10px; }
+.workflow-page-head { justify-content: space-between; margin-bottom: 22px; }
+.workflow-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 18px; max-width: 1320px; margin: 0 auto; }
+.workflow-list-panel, .workflow-editor-panel, .workflow-run-panel, .workflow-history-panel, .workflow-schedule-panel, .workflow-generate-panel { background: var(--bg-surface, #fff); border: 1px solid var(--border, #dce3ef); border-radius: 14px; padding: 16px; }
+.workflow-list-panel { align-self: start; }
+.workflow-search { display: grid; gap: 6px; font-size: 12px; color: var(--text-muted, #667085); }
+.workflow-search input, .workflow-editor-meta input, .workflow-schedule-form input, .workflow-generate-panel textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--border, #dce3ef); border-radius: 8px; padding: 9px 10px; background: transparent; color: inherit; }
+.workflow-list { display: grid; gap: 6px; margin-top: 12px; }
+.workflow-list-item { display: grid; gap: 3px; text-align: left; border: 1px solid transparent; border-radius: 9px; padding: 10px; background: transparent; color: inherit; cursor: pointer; }
+.workflow-list-item:hover, .workflow-list-item.active { border-color: #8ccfc6; background: rgba(35, 151, 139, .08); }
+.workflow-list-item small, .workflow-muted, .workflow-empty { color: var(--text-muted, #667085); font-size: 12px; }
+.workflow-editor-panel { display: grid; gap: 12px; }
+.workflow-editor-meta input { flex: 1; font-size: 18px; font-weight: 700; }
+#workflow-yaml { min-height: 260px; width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--border, #dce3ef); border-radius: 10px; padding: 14px; background: #111827; color: #d1fae5; font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.workflow-validation { white-space: pre-wrap; border-radius: 8px; padding: 9px 10px; color: #a33a3a; background: #fff2f2; min-height: 18px; }
+.workflow-validation.valid { color: #176b5e; background: #edf9f5; }
+.workflow-run-panel, .workflow-history-panel, .workflow-schedule-panel, .workflow-generate-panel { margin-top: 2px; }
+.workflow-run-panel h2, .workflow-history-panel h2, .workflow-schedule-panel h2, .workflow-generate-panel h2 { margin: 0 0 10px; font-size: 15px; }
+.workflow-run-status { white-space: pre-wrap; min-height: 32px; color: #176b5e; }
+.workflow-inputs { display: grid; gap: 8px; }
+/* 运行详情：逐步骤展示实际产出；输出可能很长，单步限高可滚 */
+.workflow-run-detail { display: grid; gap: 10px; margin-top: 10px; }
+.workflow-run-detail:empty { display: none; }
+.workflow-detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-muted, #667085); }
+.workflow-detail-step { border: 1px solid var(--border, #dce3ef); border-radius: 9px; overflow: hidden; }
+.workflow-detail-step-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 10px; background: rgba(35, 151, 139, .06); font-size: 12px; }
+.workflow-detail-step-head span { color: var(--text-muted, #667085); }
+.workflow-detail-output { margin: 0; padding: 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.workflow-detail-output.error { color: #a33a3a; background: #fff2f2; }
+.workflow-input-field { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted, #667085); }
+.workflow-input-field input, .workflow-input-field textarea { border: 1px solid var(--border, #dce3ef); border-radius: 8px; padding: 8px; background: transparent; color: inherit; }
+.workflow-history-row { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; padding: 8px 10px; border: 1px solid var(--border, #dce3ef); border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.workflow-history-row span { color: var(--text-muted, #667085); font-size: 12px; }
+.workflow-schedule-row { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--border, #dce3ef); font-size: 12px; }
+.workflow-schedule-row span { flex: 1; color: var(--text-muted, #667085); }
+.workflow-schedule-row button { border: 0; background: transparent; color: #197c72; cursor: pointer; }
+@media (max-width: 900px) { .workflow-view { padding: 16px; } .workflow-layout { grid-template-columns: 1fr; } .workflow-page-head { align-items: flex-start; flex-direction: column; } }

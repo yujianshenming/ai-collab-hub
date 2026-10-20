@@ -6,6 +6,24 @@ const { sanitizeModelId, LLM_MODEL_REGISTRY } = require("./llm-model-registry.js
 
 const JUNK_BLOCKLIST = ["completions", "jmJkd995Dc", "bAaKoaWcvE3"];
 
+// ============ 工具调用实测标注（W0，规格 C.1）============
+// 公司网关实测结论：verified ⭐（完美支持且一级推荐）/ supported ✓ / unsupported ⚠（不支持/不稳定，不建议工具调用）。
+// 匹配规则：与归并后的模型 id（kebab 形式）做大小写不敏感精确比较；空格显示名不参与匹配。
+const TOOL_SUPPORT_VERIFIED = ["claude-sonnet-4-6", "claude-opus-4-8", "gpt-5.4", "gpt-4o"];
+const TOOL_SUPPORT_SUPPORTED = ["gemini-2.5-pro", "deepseek-v4-pro", "qwen3.7-max", "qwen3.5-plus", "Doubao-pro-128k", "kimi-k2.6", "glm-5"];
+const TOOL_SUPPORT_UNSUPPORTED = ["gpt-6-sol", "gpt-6.1-sol", "gemini-2.0-flash"];
+
+const TOOL_SUPPORT_BY_ID = new Map([
+  ...TOOL_SUPPORT_VERIFIED.map((id) => [id.toLowerCase(), "verified"]),
+  ...TOOL_SUPPORT_SUPPORTED.map((id) => [id.toLowerCase(), "supported"]),
+  ...TOOL_SUPPORT_UNSUPPORTED.map((id) => [id.toLowerCase(), "unsupported"])
+]);
+
+// 未在表内（含 undefined/空串）返回 ""，renderer 据此不渲染标记
+function resolveToolSupport(id) {
+  return TOOL_SUPPORT_BY_ID.get(String(id || "").toLowerCase()) || "";
+}
+
 // 有序规则表：先判非对话类，再判对话家族；test 用名称小写匹配
 const FAMILY_RULES = [
   { key: "embedding", label: "向量检索 / 重排", kind: "non-chat", test: (s) => /embedding|rerank|^baichuan-text/.test(s) },
@@ -113,14 +131,16 @@ function compareModels(a, b) {
   return String(a.id || a).localeCompare(String(b.id || b));
 }
 
-// 目录对象：{ fetchedAt, total, families:[{key,label,kind,models:[{id,displayName?}]}] }
+// 目录对象：{ fetchedAt, total, families:[{key,label,kind,models:[{id,displayName?,toolSupport}]}] }
+// toolSupport："verified" | "supported" | "unsupported" | ""（未知，不渲染标记）
 function buildCatalog(rawIds, { fetchedAt = null } = {}) {
   const merged = mergeDisplayAliases(normalizeCatalogIds(rawIds));
   const byFamily = new Map();
   for (const model of merged) {
-    const family = classifyFamily(model.id);
+    const entry = { ...model, toolSupport: resolveToolSupport(model.id) };
+    const family = classifyFamily(entry.id);
     if (!byFamily.has(family.key)) byFamily.set(family.key, { ...family, models: [] });
-    byFamily.get(family.key).models.push(model);
+    byFamily.get(family.key).models.push(entry);
   }
   const families = [...byFamily.values()];
   for (const family of families) family.models.sort(compareModels);
@@ -135,6 +155,9 @@ function buildFallbackCatalog() {
 
 module.exports = {
   JUNK_BLOCKLIST,
+  TOOL_SUPPORT_VERIFIED,
+  TOOL_SUPPORT_SUPPORTED,
+  TOOL_SUPPORT_UNSUPPORTED,
   FAMILY_RULES,
   aliasKey,
   normalizeCatalogIds,

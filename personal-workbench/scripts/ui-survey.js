@@ -91,7 +91,7 @@ async function shot(page, name) {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 
-    // 工作台偏好 dialog（菜单 -> 偏好）
+    // 设置 dialog（菜单 -> 设置）
     await page.locator("#menu-more-button").click().catch((e) => console.log("menu fail:", e.message));
     await page.waitForTimeout(300);
     await page.locator("#menu-prefs-button").click().catch((e) => console.log("prefs fail:", e.message));
@@ -110,7 +110,7 @@ async function shot(page, name) {
     await page.waitForTimeout(900);
     await shot(page, "05-tokenbox-1440x900.png");
 
-    // 作业批阅方差
+    // 作业批阅
     await page.locator("#nav-homework-variance").click().catch((e) => console.log("homework fail:", e.message));
     await page.waitForTimeout(900);
     await shot(page, "06-homework-variance-1440x900.png");

@@ -4,10 +4,10 @@ electron.stdout.log
 electron.stderr.log
 temp/
 build-output/
+runtime/
 sidecars/*.exe
 reproduce.ps1
 integrations/homework-variance/output/
-integrations/homework-variance/web/uploads/
 integrations/homework-variance/secrets.json
 integrations/homework-variance/**/__pycache__/
 integrations/homework-injector/tmp/

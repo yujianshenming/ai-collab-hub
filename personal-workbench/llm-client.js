@@ -14,6 +14,12 @@ const TEST_TIMEOUT_MS = 15000;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 const STREAM_IDLE_TIMEOUT_MS = 60000;
 const STREAM_TOTAL_TIMEOUT_MS = 15 * 60 * 1000;
+// F1：工具调用与工具消息的安全上限（防非法 id/名、超长参数注入）
+const TOOL_CALL_ID_PATTERN = /^[A-Za-z0-9_\-.:]{1,120}$/;
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_\-.]{1,64}$/;
+const MAX_TOOL_CALLS = 32;
+const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
+const MAX_TOOL_CONTENT_BYTES = 128 * 1024;
 
 // 网关错误 → 用户可理解的安全文案；不透传原始响应体（可能包含回显的请求头）
 function safeErrorForStatus(status) {
@@ -104,6 +110,25 @@ function normalizeMessageContent(content) {
   return { ok: true, content: normalized };
 }
 
+// F1：工具调用数组净化——非法条目丢弃（不整体拒绝），最多保留 32 条有效项；
+// arguments 必须为字符串且 ≤64KB；id/name 经白名单模式校验后重新组装固定形状
+function normalizeToolCalls(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (out.length >= MAX_TOOL_CALLS) break;
+    if (!item || typeof item !== "object") continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const fn = item.function;
+    const name = fn && typeof fn.name === "string" ? fn.name.trim() : "";
+    const args = fn ? fn.arguments : undefined;
+    if (!TOOL_CALL_ID_PATTERN.test(id) || !TOOL_NAME_PATTERN.test(name) || typeof args !== "string") continue;
+    if (Buffer.byteLength(args, "utf8") > MAX_TOOL_ARGUMENT_BYTES) continue;
+    out.push({ id, type: "function", function: { name, arguments: args } });
+  }
+  return out;
+}
+
 function normalizeMessages(messages, { maxMessages = 32 } = {}) {
   if (!Array.isArray(messages)) return { ok: false, error: "消息格式不合法" };
   if (!messages.length) return { ok: true, messages: [] };
@@ -111,10 +136,23 @@ function normalizeMessages(messages, { maxMessages = 32 } = {}) {
   for (const message of messages.slice(0, maxMessages)) {
     if (!message || typeof message !== "object") return { ok: false, error: "消息格式不合法" };
     const role = String(message.role || "").trim();
-    if (!["system", "user", "assistant"].includes(role)) return { ok: false, error: "消息角色不合法" };
+    if (!["system", "user", "assistant", "tool"].includes(role)) return { ok: false, error: "消息角色不合法" };
+    if (role === "tool") {
+      // F1：工具回传消息必须携带合法 tool_call_id（与 assistant.tool_calls[].id 对应）
+      const toolCallId = typeof message.tool_call_id === "string" ? message.tool_call_id.trim() : "";
+      if (!TOOL_CALL_ID_PATTERN.test(toolCallId)) return { ok: false, error: "工具消息缺少合法的 tool_call_id" };
+      if (typeof message.content !== "string") return { ok: false, error: "工具消息内容必须是字符串" };
+      normalized.push({ role, tool_call_id: toolCallId, content: message.content.slice(0, MAX_TOOL_CONTENT_BYTES) });
+      continue;
+    }
     const content = normalizeMessageContent(message.content);
     if (!content.ok) return content;
-    normalized.push({ role, content: content.content });
+    const entry = { role, content: content.content };
+    if (role === "assistant") {
+      const toolCalls = normalizeToolCalls(message.tool_calls);
+      if (toolCalls.length) entry.tool_calls = toolCalls;
+    }
+    normalized.push(entry);
   }
   return { ok: true, messages: normalized };
 }
@@ -125,6 +163,33 @@ function createLlmClient(options = {}) {
   const getBaseUrlOption = typeof options.getBaseUrl === "function" ? options.getBaseUrl : null;
   const getApiKey = typeof options.getApiKey === "function" ? options.getApiKey : () => "";
   const fetchImpl = options.fetchImpl || fetch;
+  const retryPolicy = options.retryPolicy && typeof options.retryPolicy.run === "function"
+    ? options.retryPolicy
+    : null;
+
+  async function runWithRetry(operation, { signal } = {}) {
+    if (!retryPolicy) return operation(signal);
+    let lastResult = null;
+    try {
+      return await retryPolicy.run(async ({ signal: retrySignal }) => {
+        const result = await operation(retrySignal || signal);
+        lastResult = result;
+        if (!result?.ok && typeof retryPolicy.isRetryable === "function" && retryPolicy.isRetryable(result)) {
+          const retryError = new Error(String(result.error || "模型网关请求失败"));
+          retryError.status = Number(result.status) || undefined;
+          retryError.code = result.code || undefined;
+          retryError.result = result;
+          throw retryError;
+        }
+        return result;
+      }, { signal, onRetry: options.onRetry });
+    } catch (error) {
+      if (error?.result) return error.result;
+      if (lastResult && !lastResult.ok) return lastResult;
+      if (signal?.aborted) return { ok: false, error: "请求已取消", cancelled: true };
+      return { ok: false, error: `无法连接模型网关：${sanitizeErrorText(error?.message)}` };
+    }
+  }
 
   function resolveBaseUrl() {
     if (getBaseUrlOption) {
@@ -199,34 +264,74 @@ function createLlmClient(options = {}) {
     return { ok: true, ids };
   }
 
-  // POST /chat/completions：返回 { ok, content }；空内容视为失败
-  async function chatCompletion({ model, messages, temperature = 0, maxTokens, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  // POST /chat/completions：返回 { ok, content }（无 tool_calls 时）/ { ok, content, toolCalls, finishReason? }；
+  // 空内容且无工具调用视为失败
+  async function chatCompletion({ model, messages, tools, temperature = 0, maxTokens, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const normalized = normalizeMessages(messages);
     if (!normalized.ok) return normalized;
     const body = { model, messages: normalized.messages, temperature };
+    if (Array.isArray(tools) && tools.length) body.tools = tools;
     if (Number.isInteger(maxTokens) && maxTokens > 0) body.max_tokens = maxTokens;
-    const result = await request("/chat/completions", { method: "POST", body, timeoutMs, signal });
+    const result = await runWithRetry(
+      (requestSignal) => request("/chat/completions", { method: "POST", body, timeoutMs, signal: requestSignal }),
+      { signal }
+    );
     if (!result.ok) return result;
     const content = extractMessageContent(result.payload);
-    if (!String(content).trim()) return { ok: false, error: "模型返回了空内容" };
+    const toolCalls = normalizeToolCalls(result.payload?.choices?.[0]?.message?.tool_calls);
+    const finishReason = String(result.payload?.choices?.[0]?.finish_reason || "");
+    if (!String(content).trim() && !toolCalls.length) return { ok: false, error: "模型返回了空内容" };
+    if (toolCalls.length) {
+      return { ok: true, content: String(content || ""), toolCalls, ...(finishReason ? { finishReason } : {}) };
+    }
     return { ok: true, content };
   }
 
-  // POST /chat/completions（stream:true）：容错解析非标准 SSE。
-  // 形状契约：data: 后无空格、增量在 choices[0].message.content、
-  // tool_calls 分片按 index 累积、无 [DONE]（以流关闭为结束）、usage 为字符串数字。
-  async function streamChatCompletion({ model, messages, signal, timeoutMs = STREAM_IDLE_TIMEOUT_MS, maxMessages = 200, onEvent } = {}) {
+  // POST /chat/completions（stream:true）：兼容标准 delta 与部分网关的 message 增量。
+  // 形状契约：data: 后无空格、增量在 choices[0].delta/message.content、tool_calls 分片按 index 累积、
+  // 无 [DONE]（以流关闭为结束）、usage 为字符串数字。
+  // deadlineAt：逻辑上一次请求的绝对截止时间，由重试包装算好后传给每次尝试。
+  // 不传则由单次尝试自己从现在起算 —— 但那样 STREAM_TOTAL_TIMEOUT_MS 只能约束单次尝试，
+  // 重试会让一次逻辑请求最坏变成 maxAttempts × 15min。
+  async function streamChatCompletion({ model, messages, tools, signal, timeoutMs = STREAM_IDLE_TIMEOUT_MS, maxMessages = 200, onEvent, onRetry, deadlineAt = 0, _disableRetry = false } = {}) {
+    if (!_disableRetry && retryPolicy && typeof retryPolicy.run === "function") {
+      const sharedDeadlineAt = Number(deadlineAt) || (Date.now() + STREAM_TOTAL_TIMEOUT_MS);
+      try {
+        return await retryPolicy.run(async ({ signal: retrySignal }) => {
+          const result = await streamChatCompletion({ model, messages, tools, signal: retrySignal || signal, timeoutMs, maxMessages, onEvent, deadlineAt: sharedDeadlineAt, _disableRetry: true });
+          // 已经通过 onEvent 吐出过正文的超时不能重试：重试会复用同一个 onEvent 从头再发一遍，
+          // 界面上表现为正文重复/交错。此时原样返回部分结果，由上层决定如何收口。
+          const emittedContent = Boolean(String(result?.content || ""));
+          const retryableTimeout = result?.timedOut === true && !emittedContent;
+          if (!result?.ok && result?.timedOut === true && !retryableTimeout) return result;
+          if (!result?.ok && typeof retryPolicy.isRetryable === "function" && retryPolicy.isRetryable(result)) {
+            const retryError = new Error(String(result.error || "模型网关请求失败"));
+            retryError.status = Number(result.status) || undefined;
+            retryError.code = result.code || undefined;
+            retryError.result = result;
+            throw retryError;
+          }
+          return result;
+        }, { signal, onRetry });
+      } catch (error) {
+        if (error?.result) return error.result;
+        if (signal?.aborted) return { ok: false, error: "请求已取消", cancelled: true };
+        return { ok: false, error: `无法连接模型网关：${sanitizeErrorText(error?.message)}` };
+      }
+    }
+
     const normalized = normalizeMessages(messages, { maxMessages });
     if (!normalized.ok) return normalized;
     const apiKey = String((await getApiKey()) || "");
     if (!apiKey) return { ok: false, error: "尚未配置 API key" };
 
     const controller = new AbortController();
-    const startedAt = Date.now();
+    // 截止时间由调用方（重试包装）给出，使多次尝试共享同一个总预算。
+    const totalDeadlineAt = Number(deadlineAt) || (Date.now() + STREAM_TOTAL_TIMEOUT_MS);
     let idleTimer = null;
     const armIdleTimer = () => {
       clearTimeout(idleTimer);
-      const remainingTotal = STREAM_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
+      const remainingTotal = totalDeadlineAt - Date.now();
       idleTimer = setTimeout(() => controller.abort(new Error("timeout")), Math.max(1, Math.min(timeoutMs, remainingTotal)));
     };
     const onOuterAbort = () => controller.abort(signal?.reason || new Error("cancelled"));
@@ -245,13 +350,16 @@ function createLlmClient(options = {}) {
 
     const absorbChunk = (payload) => {
       const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
-      const message = choice?.message;
-      if (typeof message?.content === "string" && message.content) {
-        content += message.content;
-        emit({ type: "content-delta", text: message.content });
+      const message = choice?.message || {};
+      const delta = choice?.delta || {};
+      const contentPart = typeof delta.content === "string" ? delta.content : message.content;
+      if (typeof contentPart === "string" && contentPart) {
+        content += contentPart;
+        emit({ type: "content-delta", text: contentPart });
       }
-      if (Array.isArray(message?.tool_calls)) {
-        for (const fragment of message.tool_calls) {
+      const toolCallFragments = Array.isArray(delta.tool_calls) ? delta.tool_calls : message.tool_calls;
+      if (Array.isArray(toolCallFragments)) {
+        for (const fragment of toolCallFragments) {
           const index = Number.isInteger(fragment?.index) ? fragment.index : 0;
           const target = toolCalls[index] || (toolCalls[index] = { id: "", type: "function", function: { name: "", arguments: "" } });
           if (fragment?.id) target.id = target.id || fragment.id;
@@ -268,27 +376,39 @@ function createLlmClient(options = {}) {
           completionTokens: toNumber(payload.usage.completion_tokens),
           totalTokens: toNumber(payload.usage.total_tokens)
         };
+        // 缓存命中指标：兼容两种形态（OpenAI 兼容层的 prompt_tokens_details.cached_tokens
+        // 与 Anthropic 直通的 cache_*_input_tokens）。只在网关确实返回时才带上字段 ——
+        // 补零会让"网关不支持缓存"和"支持但本轮未命中"无法区分。
+        const cachedRaw = payload.usage.prompt_tokens_details?.cached_tokens
+          ?? payload.usage.cached_tokens
+          ?? payload.usage.cache_read_input_tokens;
+        if (cachedRaw !== undefined && cachedRaw !== null) usage.cachedPromptTokens = toNumber(cachedRaw);
+        const cacheWriteRaw = payload.usage.cache_creation_input_tokens ?? payload.usage.cache_write_input_tokens;
+        if (cacheWriteRaw !== undefined && cacheWriteRaw !== null) usage.cacheWriteTokens = toNumber(cacheWriteRaw);
         emit({ type: "usage", usage });
       }
     };
 
     try {
+      const body = { model, messages: normalized.messages, temperature: 0, stream: true };
+      if (Array.isArray(tools) && tools.length) body.tools = tools;
       const response = await fetchImpl(`${resolveBaseUrl()}/chat/completions`, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model, messages: normalized.messages, temperature: 0, stream: true }),
+        body: JSON.stringify(body),
         signal: controller.signal
       });
       if (!response.ok) {
         const text = await readBodyCapped(response).catch(() => "");
         const provider = extractProviderErrorHints(text, apiKey);
-        return {
+        const result = {
           ok: false,
           status: response.status,
           error: safeErrorForStatus(response.status),
           ...(provider.code ? { code: provider.code } : {}),
           ...(provider.message ? { message: provider.message } : {})
         };
+        return result;
       }
       if (!response.body || typeof response.body.getReader !== "function") {
         return { ok: false, error: "网关不支持流式响应" };
@@ -336,10 +456,7 @@ function createLlmClient(options = {}) {
       buffer += crCarry.replace(/\r/g, "\n");
       crCarry = "";
       drainEvents();
-      const finalToolCalls = toolCalls.filter(Boolean).map((call) => ({
-        id: call.id, type: call.type,
-        function: { name: call.function.name, arguments: call.function.arguments }
-      }));
+      const finalToolCalls = normalizeToolCalls(toolCalls.filter(Boolean));
       if (!String(content).trim() && !finalToolCalls.length) return { ok: false, error: "模型返回了空内容" };
       emit({ type: "finish", reason: finishReason });
       return { ok: true, content, toolCalls: finalToolCalls, usage, finishReason };
@@ -349,7 +466,10 @@ function createLlmClient(options = {}) {
         if (reason.includes("timeout")) return { ok: false, error: "请求超时", timedOut: true, content };
         return { ok: false, error: "请求已取消", cancelled: true, content };
       }
-      return { ok: false, error: `无法连接模型网关：${sanitizeErrorText(error?.message, apiKey)}`, content };
+      // 传输层错误码挂在 undici 的 error.cause.code（如 UND_ERR_SOCKET / ECONNRESET），
+      // 必须透出，否则重试策略看不到错误码，一次瞬时断流就会打死整个 run。
+      const transportCode = String(error?.code || error?.cause?.code || "");
+      return { ok: false, error: `无法连接模型网关：${sanitizeErrorText(error?.message, apiKey)}`, content, ...(transportCode ? { code: transportCode } : {}) };
     } finally {
       clearTimeout(idleTimer);
       if (signal) signal.removeEventListener("abort", onOuterAbort);
@@ -379,6 +499,7 @@ module.exports = {
   extractMessageContent,
   normalizeMessageContent,
   normalizeMessages,
+  normalizeToolCalls,
   safeErrorForStatus,
   MAX_RESPONSE_BYTES,
   MAX_INLINE_IMAGE_BYTES,

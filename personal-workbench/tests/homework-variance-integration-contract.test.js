@@ -7,14 +7,14 @@ const ROOT = path.resolve(__dirname, "..");
 const integration = path.join(ROOT, "integrations", "homework-variance");
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), "utf8");
 
-test("homework variance integration keeps the sidecar boundary explicit", () => {
+test("homework variance integration keeps the engine boundary explicit (API-only service + main-process proxy)", () => {
   const main = read("main.js");
   const preload = read("preload.js");
   const renderer = read("renderer.js");
   const index = read("index.html");
+  const style = read("style.css");
   const server = fs.readFileSync(path.join(integration, "web_server.py"), "utf8");
   const engine = fs.readFileSync(path.join(integration, "polymas_grade_engine.py"), "utf8");
-  const homeworkUi = fs.readFileSync(path.join(integration, "web", "static", "index.html"), "utf8");
   const packageJson = JSON.parse(read("package.json"));
 
   assert.match(main, /homework-variance:start/);
@@ -24,8 +24,6 @@ test("homework variance integration keeps the sidecar boundary explicit", () => 
   assert.match(preload, /startHomeworkVariance/);
   assert.match(renderer, /HOMEWORK_VARIANCE_ID/);
   assert.match(renderer, /renderHomeworkVarianceCenter/);
-  assert.match(index, /id="homework-variance-frame"/);
-  assert.match(index, /allow-downloads/);
   assert.match(server, /local_access_guard/);
   assert.match(server, /hmac\.compare_digest/);
   assert.match(server, /@app\.get\("\/health"\)/);
@@ -37,14 +35,69 @@ test("homework variance integration keeps the sidecar boundary explicit", () => 
   assert.match(engine, /PERSONAL_WORKBENCH_HOMEWORK_VARIANCE_SECRETS/);
   assert.match(engine, /dimensionScores/);
   assert.match(engine, /score-breakdown\.v1/);
-  assert.match(homeworkUi, /id="scoreTable"/);
-  assert.match(homeworkUi, /data-score-detail/);
-  assert.match(homeworkUi, /score-table-scroll/);
-  assert.match(homeworkUi, /max-height: min\(45vh, 520px\)/);
-  assert.match(homeworkUi, /id="historyCount"/);
+  assert.match(renderer, /renderHomeworkVarianceCenter/);
+  assert.match(renderer, /renderHomeworkVarianceResult|renderVarianceScoreTable/);
+  assert.doesNotMatch(renderer, /homework-variance-frame/);
+  assert.match(index, /id="scoreTable"/);
+  assert.match(index, /id="historyCount"/);
+  assert.match(index, /id="rubricSection"[^>]*hidden/);
+  assert.doesNotMatch(index, /homework-variance-frame/);
+  const varianceSection = index.slice(index.indexOf('id="homework-variance-view"'), index.indexOf('id="homework-injector-view"'));
+  assert.ok(varianceSection.length > 0, "必须能定位批阅 section");
+  assert.doesNotMatch(varianceSection, /iframe|allow-downloads|sandbox=/);
+  assert.match(style, /max-height:\s*min\(45vh,\s*520px\)/);
+  assert.doesNotMatch(server, /StaticFiles/);
+  assert.doesNotMatch(server, /web\/static/);
+  assert.match(main, /homework-variance:parse-url|homework-variance:jobs:create/);
+  assert.match(main, /homework-variance-client\.js|createHomeworkVarianceClient/);
+  assert.doesNotMatch(renderer, /X-Workbench-Token/);
 
   const extraResources = packageJson.build?.extraResources || [];
   assert.ok(extraResources.some((entry) => entry.to === "integrations/homework-variance"));
   assert.equal(fs.existsSync(path.join(integration, "secrets.json")), false);
   assert.equal(fs.existsSync(path.join(integration, "output")), false);
+});
+
+test("homework variance prefers the bundled Python runtime with explicit fallbacks", () => {
+  const main = read("main.js");
+  const packageJson = JSON.parse(read("package.json"));
+  const gitignore = read(".gitignore");
+  const candidatesStart = main.indexOf("function homeworkVariancePythonCandidates()");
+  const spawnStart = main.indexOf("function spawnHomeworkVariancePython");
+  assert.ok(candidatesStart > -1 && spawnStart > candidatesStart, "必须能找到方差 Python 候选与 spawn 函数");
+  const candidates = main.slice(candidatesStart, spawnStart);
+  const builtin = candidates.indexOf("resolveBuiltinPythonRuntime");
+  const override = candidates.indexOf("PERSONAL_WORKBENCH_PYTHON");
+  const system = candidates.indexOf("python.exe");
+  assert.ok(builtin > -1, "内置运行时解析（resolveBuiltinPythonRuntime）必须是候选");
+  assert.ok(override > -1 && system > -1, "PERSONAL_WORKBENCH_PYTHON 覆写与系统兜底必须保留");
+  assert.ok(builtin < override && override < system, "候选顺序必须是 内置 → PERSONAL_WORKBENCH_PYTHON → 系统");
+  assert.match(main, /function resolveBuiltinPythonRuntime\(/);
+  assert.match(main, /"runtime", "python", "python\.exe"/);
+  assert.match(main, /delete env\.PYTHONHOME/);
+  assert.match(main, /delete env\.PYTHONPATH/);
+  assert.match(main, /PERSONAL_WORKBENCH_INJECTOR_PYTHON/);
+  const extraResources = packageJson.build?.extraResources || [];
+  assert.ok(extraResources.some((entry) => entry.to === "runtime"), "extraResources 必须带入 runtime/");
+  assert.ok((packageJson.build?.files || []).includes("!runtime/**"), "files 必须排除 runtime/** 防进 asar");
+  assert.match(gitignore, /^runtime\/$/m);
+  assert.match(main, /HOMEWORK_VARIANCE_SCRIPT_BOOTSTRAP/);
+  const bootstrapCallAt = main.indexOf("spawnHomeworkVariancePython(root, [");
+  assert.ok(bootstrapCallAt > -1, "必须能找到批阅 spawn 调用");
+  const bootstrapCall = main.slice(bootstrapCallAt, bootstrapCallAt + 300);
+  assert.match(bootstrapCall, /"-c",/);
+  assert.match(bootstrapCall, /HOMEWORK_VARIANCE_SCRIPT_BOOTSTRAP/);
+  assert.match(bootstrapCall, /"web_server.py"/);
+});
+
+test("homework variance engine subprocess survives the embedded runtime path isolation", () => {
+  const server = fs.readFileSync(path.join(integration, "web_server.py"), "utf8");
+  assert.match(server, /_ENGINE_BOOTSTRAP/);
+  assert.match(server, /runpy\.run_path/);
+  const engineCmdAt = server.indexOf("def engine_cmd(");
+  assert.ok(engineCmdAt > -1, "必须能找到 engine_cmd");
+  const engineCmd = server.slice(engineCmdAt, engineCmdAt + 400);
+  assert.match(engineCmd, /"-c"/);
+  assert.match(engineCmd, /str\(ENGINE\)/);
+  assert.doesNotMatch(engineCmd, /return \[sys\.executable, str\(ENGINE\)/, "旧的无引导直跑写法必须退役");
 });

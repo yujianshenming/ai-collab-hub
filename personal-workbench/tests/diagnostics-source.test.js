@@ -26,7 +26,12 @@ test("exposes a fixed allowlist and never includes project data files", () => {
   assert.ok(names.includes("renderer.js"));
   assert.ok(names.includes("index.html"));
   assert.ok(names.includes("style.css"));
-  assert.ok(names.includes("training-step-helpers.js"));
+  assert.ok(names.includes("training-pro-autopilot-bridge.js"));
+  assert.ok(names.includes("agent-tool-display-helpers.js"));
+  assert.ok(names.includes("agent-skill-library.js"));
+  assert.ok(names.includes("agent-subagent-manager.js"));
+  assert.ok(names.includes("agent-tool-registry.js"));
+  assert.ok(names.includes("agent-audit-log.js"));
   assert.ok(!names.includes("package.json"));
   assert.ok(!names.includes("tasks/weekly_tasks.json"));
   assert.ok(!names.includes("extensions/example/background.js"));

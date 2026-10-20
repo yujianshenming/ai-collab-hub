@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>蓝色角色替换</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel">
+    <h1>蓝色角色替换</h1>
+    <p class="description">先在平台正文复制一个真实蓝色角色，再读取它。</p>
+    <button id="read-role" class="primary">读取已复制角色</button>
+    <section id="role-preview" class="role-preview" hidden>
+      <strong id="role-label"></strong>
+      <span id="role-id"></span>
+    </section>
+    <label for="query">查找普通文字</label>
+    <input id="query" maxlength="1000" placeholder="例如：@陈教授">
+    <div class="actions">
+      <button id="start-single">替换当前</button>
+      <button id="start-batch">引导式全部替换</button>
+      <button id="stop" hidden>停止</button>
+    </div>
+    <p id="status" class="status" role="status"></p>
+    <p class="hint">每一处都需要你在正文中真实按一次 Ctrl+V/⌘V。插件不会把标签字符串当成成功。</p>
+  </main>
+  <script src="../core/role-clipboard.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

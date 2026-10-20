@@ -455,9 +455,17 @@ async function countDocxMedia(filePath) {
 function ocrDocxWithPython(filePath) {
   return new Promise((resolve, reject) => {
     const script = path.join(__dirname, 'ocrDocx.py');
-    const py = spawn('python', ['-u', script, filePath, '--segments'], {
+    const pyCommand = String(
+      process.env.PERSONAL_WORKBENCH_INJECTOR_PYTHON
+      || process.env.PERSONAL_WORKBENCH_PYTHON
+      || 'python'
+    ).trim() || 'python';
+    const pyEnv = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+    delete pyEnv.PYTHONHOME;
+    delete pyEnv.PYTHONPATH;
+    const py = spawn(pyCommand, ['-u', script, filePath, '--segments'], {
       windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+      env: pyEnv
     });
     let out = '';
     let err = '';
@@ -495,7 +503,41 @@ function ocrDocxWithPython(filePath) {
   });
 }
 
+/**
+ * pdfjs 在 Node 中也会初始化 DOMMatrix/ImageData/Path2D。pdf-parse 会尝试从
+ * @napi-rs/canvas 补齐这些对象，但可选的 Windows 原生包若未安装完整，它只
+ * 打印 warning 后继续加载，最终留下难以理解的 “DOMMatrix is not defined”。
+ * 在加载 pdf-parse 前主动验证并补齐运行时，使残缺安装得到可操作的错误提示。
+ */
+function ensurePdfRuntime() {
+  let canvas;
+  try {
+    canvas = require('@napi-rs/canvas');
+  } catch (error) {
+    const wrapped = new Error(
+      'PDF 解析组件安装不完整（缺少 Windows Canvas 运行库）。请在项目根目录执行 npm install --prefix integrations/homework-injector 补齐依赖。'
+    );
+    wrapped.code = 'PDF_RUNTIME_MISSING';
+    wrapped.cause = error;
+    throw wrapped;
+  }
+
+  const requiredGlobals = ['DOMMatrix', 'ImageData', 'Path2D'];
+  requiredGlobals.forEach((name) => {
+    if (typeof globalThis[name] === 'undefined' && typeof canvas[name] !== 'undefined') {
+      globalThis[name] = canvas[name];
+    }
+  });
+  const missing = requiredGlobals.filter(name => typeof globalThis[name] === 'undefined');
+  if (missing.length) {
+    const error = new Error(`PDF 解析组件不兼容，缺少运行时对象：${missing.join(', ')}`);
+    error.code = 'PDF_RUNTIME_INCOMPATIBLE';
+    throw error;
+  }
+}
+
 async function parsePdf(filePath) {
+  ensurePdfRuntime();
   const pdfParse = require('pdf-parse');
   const buf = fs.readFileSync(filePath);
   // pdf-parse v2（类 API）或 v1（函数 API）兼容
@@ -505,8 +547,12 @@ async function parsePdf(filePath) {
   }
   if (pdfParse.PDFParse) {
     const parser = new pdfParse.PDFParse({ data: new Uint8Array(buf) });
-    const result = await parser.getText();
-    return (result.text || '').trim();
+    try {
+      const result = await parser.getText();
+      return (result.text || '').trim();
+    } finally {
+      await parser.destroy();
+    }
   }
   throw new Error('pdf-parse 版本不受支持');
 }
@@ -573,5 +619,5 @@ async function parseFiles(filePaths, options = {}) {
 module.exports = {
   parseFile, parseFiles, htmlToNumberedText,
   scanQuestionMarkers, selectQuestionMarkers, normalizeQuestionMarkers,
-  assignOcrImageRefs
+  assignOcrImageRefs, ensurePdfRuntime
 };

@@ -1,10 +1,4 @@
-// E2E: restart starts at configured home and retains the previous deep page as
-// a manual page-return entry.
-//
-// Reproduces the user-reported "stuck on a deep page after restart" bug at the
-// navigation layer: a tab is closed while viewing a deep page, then the app is
-// relaunched (same user data dir). The saved URL must remain a manual entry;
-// startup uses only the configured URL.
+// Restart must load the configured home without replaying a saved deep route.
 const http = require("node:http");
 const path = require("node:path");
 const { _electron: electron } = require("playwright-core");
@@ -94,7 +88,7 @@ async function webviewUrlOf(page, id) {
     await waitForPageCondition(page, ({ id, expected }) => {
       const saved = JSON.parse(localStorage.getItem("personal_workbench_tabs") || "[]");
       const tab = saved.find((candidate) => candidate.id === id);
-      return tab?.lastSessionUrl === expected && tab?.lastVisitedUrl === expected;
+      return tab?.lastSessionUrl === expected;
     }, { id: tabId, expected: detailUrl });
     record("deep page recorded as last session url", true);
 
@@ -124,7 +118,7 @@ async function webviewUrlOf(page, id) {
       const saved = JSON.parse(localStorage.getItem("personal_workbench_tabs") || "[]");
       return saved.find((candidate) => candidate.id === id)?.lastSessionUrl || "";
     }, tabId);
-    record("previous deep page remains available as a manual entry", savedPageAfterRestart === detailUrl, savedPageAfterRestart);
+    record("previous deep URL remains stored without startup replay", savedPageAfterRestart === detailUrl, savedPageAfterRestart);
 
     const canGoBack = await page2.evaluate((id) => {
       const webview = document.querySelector(`.tab-viewport[data-id="${id}"] .tab-webview`);

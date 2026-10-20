@@ -8,7 +8,8 @@ const {
   repairStructuredRubric,
   validateStructuredRubric,
   validateAndFormatScoreItem,
-  formatStructuredRubric
+  formatStructuredRubric,
+  restoreLegacyMathDelimiters
 } = require('../integrations/homework-injector/lib/rubricQuality');
 const {
   buildScoreQuestionQueue,
@@ -40,13 +41,20 @@ test('结构化计算题采分点合计必须等于满分并能格式化为平�
     ],
     rules: ['等价单位表达均可。', '沿用前一步错误数值但方法正确，不重复扣方法分。'],
     resultOnlyCap: 4,
-    zeroConditions: ['空白或完全跑题。']
+    zeroConditions: ['空白或完全跑题。'],
+    deductionPoints: ['单位缺失扣1分。'],
+    reviewNotes: '同一错误不重复扣分。'
   };
   const result = validateStructuredRubric(rubric, 15, 'calc');
   assert.equal(result.ok, true);
   const text = formatStructuredRubric(rubric, 15, 'calc');
   assert.match(text, /【标准答案】/);
   assert.match(text, /【评分细则】/);
+  assert.match(text, /【参考答案】/);
+  assert.match(text, /【得分点】/);
+  assert.match(text, /【扣分点】/);
+  assert.match(text, /【批阅说明】/);
+  assert.match(text, /单位缺失/);
   assert.match(text, /只写最终结果且没有有效过程，最多得4分/);
   assert.ok(text.length < 5000);
 });
@@ -105,6 +113,41 @@ test('旧版自由文本仍可兼容，并统一参考答案标题', () => {
   assert.equal(result.ok, true);
   assert.equal(result.status, 'legacy');
   assert.match(item.evaluationDescription, /^【标准答案】/);
+});
+
+test('恢复历史模型用角引号包裹的数学公式，但保留普通中文引号', () => {
+  const source = '设「{a_n}」「n∈N」且「a_n≤b_n」，另有「x-y」。普通说明「注意单位统一」。';
+  const restored = restoreLegacyMathDelimiters(source);
+  assert.match(restored, /\$\{a_n\}\$/);
+  assert.match(restored, /\$n∈N\$/);
+  assert.match(restored, /\$a_n≤b_n\$/);
+  assert.match(restored, /\$x-y\$/);
+  assert.equal(restoreLegacyMathDelimiters('已定界「$z^2$」'), '已定界$z^2$');
+  assert.match(restored, /「注意单位统一」/);
+
+  const item = {
+    scoreItemName: '1',
+    questionStem: '证明「{a_n}」有界。',
+    rubric: {
+      scoringMode: 'partial',
+      answer: '由「a_n≤b_n」可得结论。',
+      steps: [
+        { label: '列出关系', points: 2, criterion: '写出「a_n≤b_n」。' },
+        { label: '得出结论', points: 2, criterion: '说明数列有界。' }
+      ],
+      reviewNotes: '普通说明「注意单位统一」。'
+    }
+  };
+  const normalized = normalizeGeneratedScoreItem(item, {
+    no: '1',
+    text: '证明数列有界。',
+    sourceMark: 4,
+    markConflict: false
+  }, { scoreMap: { '1': 4 }, useSource: true, defaultScore: 10 });
+  assert.equal(normalized.quality.ok, true);
+  assert.match(normalized.item.questionStem, /\$\{a_n\}\$/);
+  assert.match(normalized.item.evaluationDescription, /\$a_n≤b_n\$/);
+  assert.match(normalized.item.evaluationDescription, /「注意单位统一」/);
 });
 
 test('默认批次按题型控制复杂度，主观/计算题不与客观题混批', () => {
@@ -286,9 +329,15 @@ test('新版提示词要求按题型返回 rubric，并支持单题修复提示'
   assert.match(system, /rubric/);
   assert.match(system, /choice\/fill/);
   assert.match(system, /参考答案是证据而非绝对真理/);
+  assert.match(system, /deductionPoints/);
+  assert.match(system, /reviewNotes/);
+  assert.match(system, /LaTeX/);
+  assert.match(system, /禁止用「」/);
+  assert.doesNotMatch(system, /公式和强调一律用「」/);
   const user = buildScoreUserPrompt('测试题卷', '1. 选择题', '1', '1=15分', '', { questionTypes: ['1：选择题（choice）'] });
   assert.match(user, /题型提示/);
   assert.match(user, /结构化 rubric/);
+  assert.match(user, /扣分点/);
   const repair = buildScoreRepairUserPrompt('测试题卷', '第1题内容', '1', '1=15分', '', ['采分点合计不等于满分'], { questionType: '选择题' });
   assert.match(repair, /需要修复/);
   assert.match(repair, /采分点合计不等于满分/);

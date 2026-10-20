@@ -80,6 +80,35 @@ function record(name, ok, detail = "") {
       restored.active === "lazy-2" && restored.rightOpen && restored.rightTab === "lazy-3",
       JSON.stringify(restored)
     );
+
+    // 底部分栏也必须跨重启恢复（前科：saveWorkspaceState 查的是不存在的 #workspace，
+    // bottomSidebarOpen 永远存成 false，底部分栏重启后静默消失）
+    await page.evaluate(() => {
+      activateTab("lazy-1");
+      toggleBottomSidebar(true, "lazy-2");
+    });
+    await page.waitForTimeout(400);
+    const beforeReload = await page.evaluate(() => {
+      const raw = localStorage.getItem("personal_workbench_workspace_state");
+      const parsed = raw ? JSON.parse(raw) : {};
+      return { open: parsed.bottomSidebarOpen, tab: parsed.bottomSplitTabId };
+    });
+    record(
+      "bottom split is written to workspace state",
+      beforeReload.open === true && beforeReload.tab === "lazy-2",
+      JSON.stringify(beforeReload)
+    );
+    await page.reload();
+    await page.waitForTimeout(900);
+    const bottomRestored = await page.evaluate(() => ({
+      open: document.querySelector(".workspace")?.classList.contains("bottom-sidebar-open") === true,
+      tab: document.querySelector("#bottom-sidebar-body .tab-viewport.active")?.dataset.id || ""
+    }));
+    record(
+      "workspace restores bottom split",
+      bottomRestored.open && bottomRestored.tab === "lazy-2",
+      JSON.stringify(bottomRestored)
+    );
   } catch (error) {
     record("theme and lifecycle e2e completed", false, String(error?.stack || error));
   } finally {

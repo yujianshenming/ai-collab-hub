@@ -103,17 +103,19 @@ async function scan(page, label) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(700);
 
-    // 1. 扩展设置弹窗（空态 + 添加两行）
+    // 1. 设置弹窗 - 扩展分类（空态 + 添加两行）
     await page.locator("#menu-more-button").click();
     await page.waitForTimeout(200);
-    await page.locator("#menu-settings-button").click();
+    await page.locator("#menu-prefs-button").click();
     await page.waitForTimeout(500);
+    await page.locator('[data-settings-category="extension"]').click();
+    await page.waitForTimeout(300);
     await page.locator("#add-extension-button").click().catch(() => {});
     await page.waitForTimeout(200);
     await page.locator("#add-extension-button").click().catch(() => {});
     await page.waitForTimeout(300);
     await shot(page, "a01-ext-settings-dialog.png");
-    all["ext-settings-1440"] = await scan(page, "扩展设置弹窗 1440");
+    all["ext-settings-1440"] = await scan(page, "设置弹窗-扩展分类 1440");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 

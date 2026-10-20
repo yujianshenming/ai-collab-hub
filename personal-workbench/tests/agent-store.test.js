@@ -63,3 +63,81 @@ test("标题与消息字段净化：标题截断 60、非法角色剔除", () =>
   assert.equal(saved.title.length, 60);
   assert.equal(saved.messages.length, 1);
 });
+
+test("工具消息落盘读回：assistant.toolCalls 与 role tool 的 toolCallId/name 保留", () => {
+  const { store } = makeStore();
+  const session = store.createSession({ model: "gpt-5.4" });
+  const saved = store.saveSession({
+    ...session,
+    messages: [
+      { id: "m1", role: "assistant", content: "", createdAt: "2026-10-10T00:00:00.000Z",
+        toolCalls: [{ id: "call_1", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+      { id: "m2", role: "tool", toolCallId: "call_1", name: "read_file", content: "{\"ok\":true}", createdAt: "2026-10-10T00:00:00.000Z" }
+    ]
+  });
+  assert.equal(saved.messages.length, 2);
+  const back = store.readSession(session.id).messages;
+  assert.equal(back[0].toolCalls[0].function.name, "read_file");
+  assert.equal(back[1].role, "tool");
+  assert.equal(back[1].toolCallId, "call_1");
+  assert.equal(back[1].name, "read_file");
+});
+
+test("工具字段净化：非法 toolCallId 丢弃；toolCalls 非法条目剔除且截断 32；skills 净化保留", () => {
+  const { store } = makeStore();
+  const session = store.createSession({ model: "gpt-5.4" });
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: `call_${i}`, type: "function", function: { name: "read_file", arguments: "{}" } }));
+  const saved = store.saveSession({
+    ...session,
+    skills: ["training-card-builder", "UPPER", "bad skill", ...Array.from({ length: 20 }, (_, i) => `skill-${i}`)],
+    messages: [
+      { id: "m1", role: "tool", toolCallId: "bad id\u0000", content: "x", createdAt: "2026-10-10T00:00:00.000Z" },
+      { id: "m2", role: "assistant", content: "x", createdAt: "2026-10-10T00:00:00.000Z", toolCalls: [null, { id: "bad id", function: {} }, ...many] }
+    ]
+  });
+  assert.equal(saved.messages[0].toolCallId, undefined);
+  assert.equal(saved.messages[1].toolCalls.length, 32);
+  assert.equal(saved.skills.length, 16);
+  assert.equal(saved.skills[0], "training-card-builder");
+  assert.ok(saved.skills.includes("skill-14"));
+  assert.ok(!saved.skills.includes("UPPER"));
+});
+
+test("子代理会话保留父子元数据，普通会话列表不混入，重建 store 后仍可查询", () => {
+  const { store, dir } = makeStore();
+  const parent = store.createSession({ model: "gpt-5.4" });
+  const child = store.createSubagentSession({
+    model: "gpt-5.4",
+    parentSessionId: parent.id,
+    parentRunId: "parentrun123456",
+    rootRunId: "rootrun123456",
+    profile: "researcher",
+    depth: 1
+  });
+  assert.ok(child);
+  assert.equal(child.kind, "subagent");
+  assert.equal(child.parentSessionId, parent.id);
+  assert.equal(child.parentRunId, "parentrun123456");
+  assert.equal(child.rootRunId, "rootrun123456");
+  assert.equal(child.profile, "researcher");
+  assert.equal(child.depth, 1);
+  assert.deepEqual(store.listSessions().map((item) => item.id), [parent.id]);
+
+  const restarted = createAgentStore({ baseDir: dir });
+  const listed = restarted.listSubagentSessions({ parentRunId: "parentrun123456", rootRunId: "rootrun123456" });
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, child.id);
+  assert.equal(listed[0].profile, "researcher");
+});
+
+test("子代理会话拒绝非法父会话 ID", () => {
+  const { store } = makeStore();
+  assert.equal(store.createSubagentSession({
+    model: "m",
+    parentSessionId: "../escape",
+    parentRunId: "parentrun123456",
+    rootRunId: "rootrun123456",
+    profile: "researcher",
+    depth: 1
+  }), null);
+});

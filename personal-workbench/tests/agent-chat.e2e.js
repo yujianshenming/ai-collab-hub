@@ -42,6 +42,9 @@ function sse(res, payload) {
 }
 
 (async () => {
+  // F8：捕获网关收到的 /chat/completions 请求体，用于断言系统提示注入（项目摘要【项目信息】段）
+  const gatewayBodies = [];
+
   const gateway = http.createServer((req, res) => {
     if (req.method === "GET" && req.url.startsWith("/models")) {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -52,11 +55,12 @@ function sse(res, payload) {
       let raw = "";
       req.on("data", (chunk) => { raw += chunk; });
       req.on("end", () => {
+        let body = null;
+        try { body = JSON.parse(raw); } catch {}
+        gatewayBodies.push(body);
         res.writeHead(200, { "Content-Type": "text/event-stream;charset=UTF-8" });
-        sse(res, { choices: [{ index: 0, message: { role: "assistant", content: "" } }] });
-        sse(res, { choices: [{ index: 0, message: { content: "你好，" } }] });
-        sse(res, { choices: [{ index: 0, message: { content: "我是假网关模型。" } }] });
-        sse(res, { choices: [{ index: 0, message: { content: null }, finish_reason: "stop" }] });
+        sse(res, { choices: [{ index: 0, delta: { role: "assistant", content: "你好，" } }] });
+        sse(res, { choices: [{ index: 0, delta: { content: "我是假网关模型。" }, finish_reason: "stop" }] });
         sse(res, { usage: { prompt_tokens: "10", completion_tokens: "8", total_tokens: "18" }, choices: [] });
         res.end();
       });
@@ -79,6 +83,7 @@ function sse(res, payload) {
     // 1) 设置保存回环 URL（走 prefs 生效路径；回环地址不弹风险确认）
     await page.locator("#menu-more-button").click();
     await page.locator("#menu-prefs-button").click();
+    await page.locator('[data-settings-category="ai"]').click();
     await page.locator("#pref-ai-url").fill(baseUrl);
     await page.locator("#pref-ai-url-save").click();
     await page.waitForTimeout(400);
@@ -109,6 +114,15 @@ function sse(res, payload) {
     await page.locator("#agent-send").click();
     await waitFor(() => page.evaluate(() => document.querySelector("#agent-messages")?.textContent.includes("我是假网关模型")), 20000, "first streamed reply");
     record("streamed reply rendered", true);
+    // 项目摘要注入系统提示（默认根目录 = <home>/Documents/ai-collab-hub 仓库，含 README）：
+    // 主进程启动时预热摘要文本，run 开始时 runtime 同步取用并拼【项目信息】段（agent-runtime.js buildSystemPrompt）。
+    const projectSummaryInjected = gatewayBodies.some((body) => {
+      const messages = Array.isArray(body?.messages) ? body.messages : [];
+      const system = messages.find((message) => message && message.role === "system");
+      const content = typeof system?.content === "string" ? system.content : "";
+      return content.includes("【项目信息】") && content.includes("# 项目摘要");
+    });
+    record("project summary injected into system prompt", projectSummaryInjected, `captured=${gatewayBodies.length} requests`);
     const meter = await page.locator("#agent-context-meter").textContent();
     record("context meter updated", /≈/.test(meter || ""), meter);
 

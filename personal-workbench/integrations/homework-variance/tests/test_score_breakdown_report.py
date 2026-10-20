@@ -84,6 +84,10 @@ def test_report_includes_dimension_scores_and_coverage(tmp_path, capsys):
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["files"][0]["score_mode"] == "dimension"
     assert summary["files"][0]["breakdown"][0]["scores"] == [30.0, 34.0]
+    assert summary["files"][0]["report_available"] is True
+    assert summary["files"][0]["report_status"] == "ready"
+    assert summary["files"][0]["report_source_run_index"] == 1
+    assert (tmp_path / "reports" / "report_0.pdf").is_file()
 
 
 def test_report_upgrades_legacy_dimension_archive(tmp_path, capsys):
@@ -143,3 +147,47 @@ def test_report_upgrades_legacy_dimension_archive(tmp_path, capsys):
     rows = list(workbook["评分表"].iter_rows(min_row=2, values_only=True))
     structure = next(row for row in rows if row[1] == "结构")
     assert structure[2:4] == (40.0, 32.0)
+
+
+def test_pdf_generation_error_does_not_block_excel(tmp_path, capsys, monkeypatch):
+    cfg = {"out_dir": str(tmp_path), "excel_name": "report-error.xlsx", "times": 1}
+    cfg_path = tmp_path / "job.json"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    save_state(
+        cfg,
+        {
+            "times": 1,
+            "done": True,
+            "jobs": [
+                {
+                    "file_index": 0,
+                    "level": "论文答案",
+                    "filename": "论文答案.docx",
+                    "runs": [
+                        {
+                            "run_index": 1,
+                            "phase": "done",
+                            "state": "completed",
+                            "total_score": 80,
+                            "score_mode": "dimension",
+                            "score_breakdown": [
+                                {"id": "dimension:0", "name": "结构", "score": 32, "max_score": 40}
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    def fail_pdf(*_args, **_kwargs):
+        raise RuntimeError("synthetic font failure")
+
+    monkeypatch.setattr("polymas_grade_engine.ensure_grading_report", fail_pdf)
+    cmd_report(cfg_path)
+    capsys.readouterr()
+
+    assert (tmp_path / "report-error.xlsx").is_file()
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["files"][0]["report_status"] == "error"
+    assert summary["files"][0]["report_available"] is True

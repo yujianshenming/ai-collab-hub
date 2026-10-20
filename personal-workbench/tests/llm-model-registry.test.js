@@ -9,7 +9,6 @@ const {
   DEFAULT_MODEL_ID,
   sanitizeModelId,
   isKnownModelId,
-  isAllowedDefaultModel,
   normalizeDefaultModel,
   normalizeModelsResponse,
   buildModelList
@@ -26,9 +25,11 @@ test("注册表：9 个模型且默认模型存在并 stableDefault", () => {
   assert.equal(entry.stableDefault, true);
 });
 
-test("sanitizeModelId：放行合法 ID，拒绝注入杂质", () => {
+test("sanitizeModelId：放行合法 ID（允许空格显示名），拒绝注入杂质", () => {
   assert.equal(sanitizeModelId("claude-sonnet-4-6"), "claude-sonnet-4-6");
   assert.equal(sanitizeModelId(" gpt-5.4 "), "gpt-5.4");
+  assert.equal(sanitizeModelId("Claude Opus 4.6"), "Claude Opus 4.6");
+  assert.equal(sanitizeModelId("MaaS 4.1"), "MaaS 4.1");
   assert.equal(sanitizeModelId("vendor/model:tag"), "vendor/model:tag");
   assert.equal(sanitizeModelId(""), "");
   assert.equal(sanitizeModelId("../etc/passwd"), "");
@@ -37,18 +38,20 @@ test("sanitizeModelId：放行合法 ID，拒绝注入杂质", () => {
   assert.equal(sanitizeModelId(null), "");
 });
 
-test("不稳定模型不可设为默认，未知模型回退默认", () => {
-  // gpt-5.5 / deepseek-v4-pro / gemini-3.1-pro-preview 初始不得为默认
-  for (const id of ["gpt-5.5", "deepseek-v4-pro", "gemini-3.1-pro-preview"]) {
-    assert.equal(isKnownModelId(id), true);
-    assert.equal(isAllowedDefaultModel(id), false);
-    assert.equal(normalizeDefaultModel(id), DEFAULT_MODEL_ID);
-  }
-  assert.equal(normalizeDefaultModel("no-such-model"), DEFAULT_MODEL_ID);
-  assert.equal(normalizeDefaultModel(undefined), DEFAULT_MODEL_ID);
-  // 稳定模型可设默认
-  assert.equal(normalizeDefaultModel("gpt-5.4"), "gpt-5.4");
+test("normalizeDefaultModel：可净化即保留（任意目录模型），不可净化回退默认；已知集可动态扩充", () => {
+  assert.equal(normalizeDefaultModel("gpt-5.5"), "gpt-5.5");
   assert.equal(normalizeDefaultModel("glm-5"), "glm-5");
+  assert.equal(normalizeDefaultModel("no-such-model"), "no-such-model");
+  assert.equal(normalizeDefaultModel(undefined), DEFAULT_MODEL_ID);
+  assert.equal(normalizeDefaultModel("  "), DEFAULT_MODEL_ID);
+  assert.equal(normalizeDefaultModel("../etc/passwd"), DEFAULT_MODEL_ID);
+  // 动态已知集：setKnownModelIds 后远端目录模型可被识别（回退注册表恒可用）
+  assert.equal(isKnownModelId("brand-new-model-x"), false);
+  registry.setKnownModelIds(["brand-new-model-x"]);
+  assert.equal(isKnownModelId("brand-new-model-x"), true);
+  assert.equal(isKnownModelId("claude-sonnet-4-6"), true);
+  registry.setKnownModelIds([]);
+  assert.equal(isKnownModelId("brand-new-model-x"), false);
 });
 
 test("normalizeModelsResponse：兼容字符串数组与 OpenAI data 形状", () => {

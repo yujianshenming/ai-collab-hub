@@ -36,7 +36,7 @@ function resolveApiKey(opts, cfg) {
   if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY;
   const cred = readCredentialsYaml();
   if (cred.POLYMAS_API_KEY || cred.DEEPSEEK_API_KEY) {
-    const endpoint = process.env.LLM_ENDPOINT || cfg.endpoint;
+    const endpoint = opts.endpoint || process.env.LLM_ENDPOINT || cfg.endpoint;
     if (endpoint.includes('polymas.com') && cred.POLYMAS_API_KEY) return cred.POLYMAS_API_KEY;
     return cred.DEEPSEEK_API_KEY || cred.POLYMAS_API_KEY;
   }
@@ -51,7 +51,7 @@ function resolveApiKey(opts, cfg) {
  */
 async function chat(messages, opts = {}) {
   const cfg = loadConfig().llm;
-  const endpoint = process.env.LLM_ENDPOINT || cfg.endpoint;
+  const endpoint = opts.endpoint || process.env.LLM_ENDPOINT || cfg.endpoint;
   const apiKey = resolveApiKey(opts, cfg);
   if (!apiKey) {
     throw new Error('缺少 LLM API Key：请在 tool/config.json 的 llm.apiKey 填写，或设置环境变量（POLYMAS_API_KEY / DEEPSEEK_API_KEY）');
@@ -65,6 +65,9 @@ async function chat(messages, opts = {}) {
   };
   if (opts.jsonMode) {
     body.response_format = { type: 'json_object' };
+  }
+  if (Number.isFinite(Number(opts.maxTokens)) && Number(opts.maxTokens) > 0) {
+    body.max_tokens = Math.max(1, Math.round(Number(opts.maxTokens)));
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs || cfg.timeoutMs || 120000);
@@ -188,7 +191,29 @@ function explainLlmError(err) {
   if (/504|timeout|aborted|AbortError/i.test(msg)) {
     return '大模型网关超时，请稍后重试或更换模型';
   }
-  return msg.replace(/\s+/g, ' ').substring(0, 240);
+  // 网关错误有时会回显请求头/请求体；对外只保留可操作的摘要，避免密钥进入日志或 UI。
+  return msg
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [已隐藏]')
+    .replace(/(?:api[-_ ]?key|token|密钥)\s*[:=]\s*[^\s,;，；]+/giu, '$1: [已隐藏]')
+    .replace(/\s+/g, ' ')
+    .substring(0, 240);
 }
 
-module.exports = { chat, chatJson, loadConfig, explainLlmError, parseJsonLoose, repairLlmJson };
+/** 使用极短请求验证网关、模型和密钥；不返回模型内容，避免把意外回显带进 UI。 */
+async function testConnection(opts = {}) {
+  const started = Date.now();
+  const model = opts.model || loadConfig().llm.model;
+  await chat([
+    { role: 'system', content: '你是连通性测试服务。只回复 OK。' },
+    { role: 'user', content: '只回复 OK' }
+  ], {
+    ...opts,
+    model,
+    temperature: 0,
+    maxTokens: Number(opts.maxTokens) > 0 ? opts.maxTokens : 8,
+    timeoutMs: Number(opts.timeoutMs) > 0 ? opts.timeoutMs : 15000
+  });
+  return { ok: true, model, latencyMs: Date.now() - started };
+}
+
+module.exports = { chat, chatJson, testConnection, loadConfig, explainLlmError, parseJsonLoose, repairLlmJson };

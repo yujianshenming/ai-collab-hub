@@ -90,8 +90,8 @@ function buildScoreSystemPrompt(defaultScore = 10, scoreMap = null, opts = {}) {
 - evaluationDescription 必须同时包含【标准答案】和【评分细则】两段，禁止只写得分点摘要，禁止压缩成一两句话。
 - 评分细则必须像老师批改：可给中间分、过程分与结果分分开、常见错误只扣对应小分。严禁“对了满分、错了零分”。
 - 若提供了答案，标准答案必须依据该答案展开；评分细则必须能对照标准答案逐步给分。
-- questionStem 忠实还原题目，不要改写题意；数学公式用文本描述（如 F=ma、v²=2as）。文档中的「[文档图片：…]」仅是生成阶段的图片提示，工具会在写入平台前换回真实图片，不要把占位符当成题目文字扩写。
-- JSON 字符串内禁止直接使用英文双引号 "，一律改用中文引号「」；不要输出 markdown 围栏；不要尾逗号。
+- questionStem 忠实还原题目，不要改写题意；数学公式保留源文档的 LaTeX，行内使用 $...$、独立公式使用 $$...$$，禁止用「」或反引号包裹公式。文档中的「[文档图片：…]」仅是生成阶段的图片提示，工具会在写入平台前换回真实图片，不要把占位符当成题目文字扩写。
+- JSON 的字段名照常使用双引号；字符串值内部如需英文双引号，必须按 JSON 规则转义，不要为了避免转义而全局替换成「」；不要输出 markdown 围栏；不要尾逗号。
 - 只输出一个 JSON 对象：{"name": "<批阅名称，简洁概括本题集，如：大学物理第二章课后习题>", "scoreItems": [{"scoreItemName":"2-1","scoreItemFullMark":10,"questionStem":"...","evaluationDescription":"..."}, ...]}，不要输出其他文字。`;
 }
 
@@ -173,6 +173,8 @@ ${scoreRule}
    - scoringMode：choice/fill 用 exact，其余用 partial；
    - answer：完整标准答案，包含公式、关键中间结果、最终结果和单位；
    - steps：数组，每项包含 label、points、criterion，可选 partialCredit、commonErrors；points 必须为正数，合计恰好等于本题满分；
+   - deductionPoints：数组，列出常见失分点及对应扣分（可写成字符串，或包含 label/points/description 的对象）；没有额外扣分点时返回空数组；
+   - reviewNotes：批阅说明字符串，写明等价答案、单位/符号、承接错误、重复错误和只写结果等判定边界；
    - rules：数组，写明等价答案、参考方向/符号、单位、承接错误和常见错误等边界；
    - resultOnlyCap：只写最终结果且无过程时的最高分，客观题填 null；
    - zeroConditions：明确的空白、跑题或客观题错误答案条件。
@@ -183,6 +185,8 @@ ${buildRubricTypeInstruction()}
 - 每道真正的题目对应一个评分项，不遗漏、不合并；题型标题、书写规范、卷面要求、注意事项和给分说明不是题目。
 - 参考答案是证据而非绝对真理：复核算术、公式、单位、符号和电路关系；发现原稿错误时使用核验后的答案，并在 rules 中说明冲突。
 - 过程正确而中间值或最终值算错时，只扣对应结果点；后续沿用前一步错误但方法正确，不重复扣方法分。
+- 得分点、扣分点和批阅说明必须与 answer/steps 一一对应，禁止凭空增加题目之外的要求；扣分点只扣对应小分，不用“整题不得分”替代。
+- 题干、标准答案和评分细则中的数学公式保留 LaTeX 定界符：行内用 $...$，独立公式用 $$...$$；禁止用「」或反引号代替公式定界符。
 - 主观题不能用“对了满分、错了零分”概括；客观题才使用 exact 规则。不要写没有明确分值的“酌情给分”。
 - 只输出一个 JSON 对象，不要 markdown 围栏、额外解释或 evaluationDescription 字段。`;
 }
@@ -194,14 +198,14 @@ function buildScoreUserPromptV2(sourceName, batchText, batchLabel, scoreRule, ex
   const extra = extraText
     ? `\n\n补充材料（只在与本批题号相关时使用，不要把答案写入题干）：\n${extraText}\n`
     : '';
-  return `文档《${sourceName}》，请将 ${batchLabel} 范围内的每道题转换为一个评分项。\n${scoreRule}\n${typeHints}\n请严格返回结构化 rubric，不要只写一段无法核对分值的自由文本。\n题目材料：\n${batchText}${extra}\n\n返回 {"name":"...","scoreItems":[{"scoreItemName":"题号","scoreItemFullMark":10,"questionStem":"...","rubric":{"scoringMode":"partial","answer":"...","steps":[{"label":"关键步骤","points":2,"criterion":"..."}],"rules":[],"resultOnlyCap":2,"zeroConditions":[]}}]}。题号必须与材料一致，不要遗漏。`;
+  return `文档《${sourceName}》，请将 ${batchLabel} 范围内的每道题转换为一个评分项。\n${scoreRule}\n${typeHints}\n请严格返回结构化 rubric，不要只写一段无法核对分值的自由文本。评分标准需要能直接整理成“参考答案、得分点、扣分点、批阅说明”四段。\n题目材料：\n${batchText}${extra}\n\n返回 {"name":"...","scoreItems":[{"scoreItemName":"题号","scoreItemFullMark":10,"questionStem":"...","rubric":{"scoringMode":"partial","answer":"...","steps":[{"label":"关键步骤","points":2,"criterion":"..."}],"deductionPoints":["单位缺失扣1分"],"reviewNotes":"等价方法按对应得分点给分。","rules":[],"resultOnlyCap":2,"zeroConditions":[]}}]}。题号必须与材料一致，不要遗漏。`;
 }
 
 function buildScoreRepairUserPrompt(sourceName, questionText, questionNo, scoreRule, extraText, errors = [], opts = {}) {
   const type = opts.questionType ? `题型：${opts.questionType}\n` : '';
   const issue = errors.length ? `上一次输出未通过校验：${errors.join('；')}。\n` : '';
   const extra = extraText ? `\n仅在与第${questionNo}题相关时参考：\n${extraText}\n` : '';
-  return `文档《${sourceName}》的第${questionNo}题需要修复评分标准。\n${type}${issue}${scoreRule}\n请只返回这一题的一个 scoreItems 元素，必须使用 rubric 结构，steps 分值合计严格等于本题满分。客观题使用 exact，不设置过程分；主观/计算题写清等价方法、承接错误和结果上限（适用时）。\n\n题目材料：\n${questionText}${extra}`;
+  return `文档《${sourceName}》的第${questionNo}题需要修复评分标准。\n${type}${issue}${scoreRule}\n请只返回这一题的一个 scoreItems 元素，必须使用 rubric 结构，steps 分值合计严格等于本题满分。客观题使用 exact，不设置过程分；主观/计算题写清等价方法、承接错误、扣分点和批阅说明（适用时）。\n\n题目材料：\n${questionText}${extra}`;
 }
 
 /**

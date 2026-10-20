@@ -17,9 +17,9 @@ CACHE_DIR = (
     Path(_data_root).expanduser() / "tmp" / "ocr_cache"
     if _data_root
     # The packaged integration directory is read-only in production and is
-    # also inspected by the sidecar-boundary contract tests.  Keep the
-    # developer/test fallback cache in the OS temp area instead of creating
-    # generated state inside the shipped integration tree.
+    # also covered by the contract tests' integration-directory hygiene
+    # checks. Keep the developer/test fallback cache in the OS temp area
+    # instead of creating generated state inside the shipped integration tree.
     else Path(tempfile.gettempdir()) / "personal-workbench-homework-injector" / "ocr_cache"
 )
 

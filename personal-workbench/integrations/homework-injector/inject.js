@@ -39,7 +39,7 @@ function printUsage() {
   --questions-only  questions-only 的快捷开关，可随时改回 --content-mode full
   --document-rubric  document-rubric 的快捷开关（不调用大模型）
   --direct   旧版直接解析兼容开关（paper 先识别完整评分细则，旧题目文档自动回退；thesis 保持旧行为）
-  --model    LLM 模型（默认 gpt-5.6-sol；可选 deepseek-v4-flash-0731/claude-opus-4-6/claude-sonnet-5/gpt-5.6-luna/claude-sonnet-4-6/deepseek-v4-pro 等）
+  --model    LLM 模型（默认 gpt-5.6-luna；可选 deepseek-v4-flash-0731/claude-opus-4-6/claude-sonnet-5/gpt-5.6-sol/claude-sonnet-4-6/deepseek-v4-pro 等）
   --cookie   cookie 文件路径（默认 ../credentials/cookie.txt）
   --jwt      JWT 文件路径（默认 ../credentials/jwt.txt）
   --total    显式启用总分模式（默认 100；也可 --total 120）。大模型按题目难度分配，合计等于总分

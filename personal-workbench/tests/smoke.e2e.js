@@ -54,8 +54,8 @@ function record(name, ok, detail = "") {
     // 4) 侧边栏 nav-task-center 与状态栏 sb-terminal 可见
     const navVisible = await page.locator("#nav-task-center").isVisible().catch(() => false);
     record("#nav-task-center 可见", navVisible);
-    const trainingNavVisible = await page.locator("#nav-training-assistant").isVisible().catch(() => false);
-    record("#nav-training-assistant 可见", trainingNavVisible);
+    const trainingNavCount = await page.locator("#nav-training-assistant").count().catch(() => 0);
+    record("能力训练助手导航已移除", trainingNavCount === 0);
     const sbTerminalVisible = await page.locator("#sb-terminal").isVisible().catch(() => false);
     record("#sb-terminal 可见", sbTerminalVisible);
 
@@ -71,20 +71,22 @@ function record(name, ok, detail = "") {
     )).catch(() => false);
     record("cards.md 生成 preload API 已暴露", cardsApiReady);
 
-    const trainingApiReady = await page.evaluate(() => (
-      typeof window.workbench?.getTrainingContext === "function"
-      && typeof window.workbench?.trainingApiRequest === "function"
-      && typeof window.workbench?.cancelTrainingRequest === "function"
+    const trainingApiGone = await page.evaluate(() => (
+      typeof window.workbench?.getTrainingContext === "undefined"
+      && typeof window.workbench?.trainingApiRequest === "undefined"
+      && typeof window.workbench?.cancelTrainingRequest === "undefined"
     )).catch(() => false);
-    record("能力训练原生 preload API 已暴露", trainingApiReady);
+    record("能力训练 preload API 已移除", trainingApiGone);
+    const trainingViewCount = await page.locator("#training-assistant-view").count().catch(() => 0);
+    record("能力训练助手视图 DOM 已移除", trainingViewCount === 0);
 
-    await page.locator("#nav-training-assistant").click();
-    await page.waitForTimeout(300);
-    const trainingViewVisible = await page.locator("#training-assistant-view").isVisible().catch(() => false);
-    record("能力训练助手视图可切换", trainingViewVisible);
-    const trainingStatus = (await page.locator("#training-context-status").textContent().catch(() => "")) || "";
-    record("无训练网页时显示上下文提示", trainingStatus.trim().length > 0);
-    await page.locator("#nav-task-center").click();
+    await page.evaluate(() => localStorage.setItem("personal_workbench_active", "__training_assistant__"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(600);
+    const fallbackToTaskCenter = await page.evaluate(() => (
+      localStorage.getItem("personal_workbench_active") !== "__training_assistant__"
+    )).catch(() => false);
+    record("旧训练视图 localStorage 自动回落到内置视图", fallbackToTaskCenter);
 
     // 再等一会观察异步异常（fs.watch/本地服务/扩展加载等）
     await page.waitForTimeout(2500);

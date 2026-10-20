@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Personal Workbench · 系统架构图</title>
+<style>
+  :root {
+    --bg-app: #0b1019;
+    --bg-surface: #111927;
+    --bg-sunken: #172234;
+    --border: #2a3850;
+    --border-strong: #40536e;
+    --text-1: #e9f2ff;
+    --text-2: #bac8dc;
+    --text-3: #8292aa;
+    --primary: #54d8e8;
+    --primary-light: #142533;
+    --primary-border: #2c5f71;
+    --warn: #f2c96d;
+    --warn-bg: #332b1e;
+    --info: #9f8cff;
+    --info-bg: #292440;
+    --cta: #ff9b62;
+    --cta-bg: #39261f;
+    --danger: #ff7d7d;
+    --danger-bg: #3b2028;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg-app);
+    color: var(--text-1);
+    font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  }
+  .wrap {
+    max-width: 1960px;
+    margin: 0 auto;
+    padding: 28px 20px 48px;
+  }
+  .meta {
+    text-align: center;
+    color: var(--text-3);
+    font-size: 13px;
+    margin-top: -6px;
+    margin-bottom: 18px;
+  }
+  svg { display: block; width: 100%; height: auto; }
+  .node-title { font-size: 16px; font-weight: 700; fill: var(--text-1); }
+  .node-desc { font-size: 12px; fill: var(--text-2); }
+  .section-label { font-size: 15px; font-weight: 700; letter-spacing: .02em; }
+  .arrow-label { font-size: 11.5px; fill: var(--text-2); }
+  .arrow-label-bg { fill: var(--bg-app); opacity: .92; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<svg viewBox="0 0 1900 1780" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Personal Workbench 系统架构图">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5d7190"/>
+    </marker>
+    <marker id="arrow-dashed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--danger)"/>
+    </marker>
+  </defs>
+
+  <!-- ============ 标题 ============ -->
+  <text x="950" y="34" text-anchor="middle" fill="var(--text-1)" font-size="26" font-weight="700">Personal Workbench — 系统架构图</text>
+  <text x="950" y="60" text-anchor="middle" fill="var(--text-3)" font-size="13.5">Windows Electron 桌面工作台 · 入口 main.js / preload.js / renderer.js · 基线 docs/PROJECT_HANDBOOK.md §4 · 2026-10-16</text>
+
+  <!-- ============ 渲染进程 UI 层 ============ -->
+  <g>
+    <rect x="40" y="100" width="1820" height="430" rx="16" fill="var(--bg-surface)" stroke="var(--border)" stroke-width="1.5"/>
+    <text x="68" y="128" class="section-label" fill="var(--primary)">① 渲染进程（Renderer）— contextIsolation 内，无 Node 能力</text>
+
+    <!-- row1 -->
+    <g transform="translate(60,135)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">任务中心</text>
+      <text x="20" y="54" class="node-desc">专注 / 全部视图 · 五步任务流水线</text>
+      <text x="20" y="74" class="node-desc">文件总线 · 产物徽章 · 跨区拖拽</text>
+    </g>
+    <g transform="translate(660,135)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">周报中心</text>
+      <text x="20" y="54" class="node-desc">从任务生成独立快照 · 双模板(v1/v2)</text>
+      <text x="20" y="74" class="node-desc">HTML/Markdown/DOCX 导出 · 表格复制</text>
+    </g>
+    <g transform="translate(1260,135)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Token 统计</text>
+      <text x="20" y="54" class="node-desc">TokenBox 看板 · 按模型环形图</text>
+      <text x="20" y="74" class="node-desc">来源徽标 · 维护菜单 · 证据弹窗</text>
+    </g>
+
+    <!-- row2 -->
+    <g transform="translate(60,265)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">作业批阅视图</text>
+      <text x="20" y="54" class="node-desc">原生双栏视图 · homework-variance:* </text>
+      <text x="20" y="74" class="node-desc">IPC 全量代理，renderer 零 token/零 fetch</text>
+    </g>
+    <g transform="translate(660,265)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">作业注入视图</text>
+      <text x="20" y="54" class="node-desc">原生双栏视图 · 系统对话框选本地文件</text>
+      <text x="20" y="74" class="node-desc">homework-injector:event 日志流</text>
+    </g>
+    <g transform="translate(1260,265)">
+      <rect width="560" height="110" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">诊断日志大厅</text>
+      <text x="20" y="54" class="node-desc">结构化事件 · 只读 AI 建议</text>
+      <text x="20" y="74" class="node-desc">按需 Codex 现场共享（10 分钟）</text>
+    </g>
+
+    <!-- row3 -->
+    <g transform="translate(60,395)">
+      <rect width="560" height="110" rx="12" fill="var(--info-bg)" stroke="var(--info)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Agent 对话（P1–P3）</text>
+      <text x="20" y="54" class="node-desc">多会话流式对话 · 工具循环 + 审批</text>
+      <text x="20" y="74" class="node-desc">技能 / 记忆 / 上下文压缩</text>
+    </g>
+    <g transform="translate(660,395)">
+      <rect width="560" height="110" rx="12" fill="var(--info-bg)" stroke="var(--info)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">工作流视图（P4）</text>
+      <text x="20" y="54" class="node-desc">YAML 定义 · 暂停/恢复/取消</text>
+      <text x="20" y="74" class="node-desc">五字段 cron 调度 · AI 草稿生成</text>
+    </g>
+    <g transform="translate(1260,395)">
+      <rect width="560" height="110" rx="12" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1.3" stroke-dasharray="6,4"/>
+      <text x="20" y="30" class="node-title">常驻 webview / Chrome 扩展页面</text>
+      <text x="20" y="54" class="node-desc">固定入口 + 内部页 · 各入口 partition 隔离</text>
+      <text x="20" y="74" class="node-desc">preload-popup.js 扩展兼容层</text>
+    </g>
+  </g>
+
+  <!-- ============ 预加载桥 ============ -->
+  <g>
+    <rect x="40" y="560" width="1820" height="55" rx="12" fill="var(--bg-sunken)" stroke="var(--border-strong)" stroke-width="1.3"/>
+    <text x="950" y="593" text-anchor="middle" class="node-title" font-size="15">② preload.js / preload-popup.js — contextBridge 白名单 API（无 Node 直接暴露给网页）</text>
+  </g>
+
+  <!-- ============ 主进程 ============ -->
+  <g>
+    <rect x="40" y="650" width="1820" height="530" rx="16" fill="var(--bg-surface)" stroke="var(--border)" stroke-width="1.5"/>
+    <text x="68" y="678" class="section-label" fill="var(--primary)">③ Electron 主进程（main.js）— Node 能力与系统权限只存在于此</text>
+
+    <!-- row1 -->
+    <g transform="translate(60,690)">
+      <rect width="560" height="140" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">任务 / 文件系统</text>
+      <text x="20" y="54" class="node-desc">任务目录 · 文件总线（temp/tasks / Downloads）</text>
+      <text x="20" y="74" class="node-desc">node-pty 终端 · CLI / 桌面进程管理</text>
+      <text x="20" y="94" class="node-desc">任务文件托盘：重命名 / 定位 / 裁切</text>
+    </g>
+    <g transform="translate(660,690)">
+      <rect width="560" height="140" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">本地 HTTP 服务 :38924</text>
+      <text x="20" y="54" class="node-desc">敏感路由需 session token</text>
+      <text x="20" y="74" class="node-desc">绝对路径边界检查（非字符串前缀比较）</text>
+      <text x="20" y="94" class="node-desc">仅本地项目 / localhost 可注入会话 Token</text>
+    </g>
+    <g transform="translate(1260,690)">
+      <rect width="560" height="140" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">TokenBox 核心</text>
+      <text x="20" y="54" class="node-desc">tokenbox-core.js · 固定方法白名单 IPC</text>
+      <text x="20" y="74" class="node-desc">只读扫描 Codex / Claude Code / Grok JSONL</text>
+      <text x="20" y="94" class="node-desc">Hermes 用量库只读 SELECT（不读正文）</text>
+    </g>
+
+    <!-- row2 -->
+    <g transform="translate(60,850)">
+      <rect width="560" height="140" rx="12" fill="var(--warn-bg)" stroke="var(--warn)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">作业批阅引擎编排</text>
+      <text x="20" y="54" class="node-desc">homework-variance-client.js</text>
+      <text x="20" y="74" class="node-desc">懒启动 FastAPI 引擎 · 动态回环端口</text>
+      <text x="20" y="94" class="node-desc">随机访问令牌（仅主进程持有）</text>
+    </g>
+    <g transform="translate(660,850)">
+      <rect width="560" height="140" rx="12" fill="var(--warn-bg)" stroke="var(--warn)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">作业注入服务层</text>
+      <text x="20" y="54" class="node-desc">homework-injector-service.js（主进程内运行）</text>
+      <text x="20" y="74" class="node-desc">getModels / llm-settings / runInject 编排</text>
+      <text x="20" y="94" class="node-desc">无回环 HTTP 服务，无独立令牌</text>
+    </g>
+    <g transform="translate(1260,850)">
+      <rect width="560" height="140" rx="12" fill="var(--info-bg)" stroke="var(--info)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Agent Runtime</text>
+      <text x="20" y="54" class="node-desc">agent-runtime / agent-tools / agent-approval-core</text>
+      <text x="20" y="74" class="node-desc">agent-workspace-guard · agent-tool-executor</text>
+      <text x="20" y="94" class="node-desc">skill-loader · memory-manager · context-compressor</text>
+    </g>
+
+    <!-- row3 -->
+    <g transform="translate(60,1010)">
+      <rect width="560" height="140" rx="12" fill="var(--info-bg)" stroke="var(--info)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">工作流引擎（P4）</text>
+      <text x="20" y="54" class="node-desc">agent-workflow-definition / manager / executor</text>
+      <text x="20" y="74" class="node-desc">agent-workflow-scheduler（五字段 cron）</text>
+      <text x="20" y="94" class="node-desc">步骤边界暂停 / 恢复 / 取消 · 重启恢复</text>
+    </g>
+    <g transform="translate(660,1010)">
+      <rect width="560" height="140" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">诊断服务</text>
+      <text x="20" y="54" class="node-desc">diagnostics-core / store / source / ai</text>
+      <text x="20" y="74" class="node-desc">JSONL 事件 · 脱敏 · 事件包 / incident</text>
+      <text x="20" y="94" class="node-desc">10 分钟共享指针 · 只读 Codex MCP 观察点</text>
+    </g>
+    <g transform="translate(1260,1010)">
+      <rect width="560" height="140" rx="12" fill="var(--primary-light)" stroke="var(--primary-border)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">AI 模型网关客户端</text>
+      <text x="20" y="54" class="node-desc">llm-client.js · model-catalog.js</text>
+      <text x="20" y="74" class="node-desc">自定义 Base URL（https / 回环）+ /models 目录</text>
+      <text x="20" y="94" class="node-desc">safeStorage 加密密钥（llm-secret.bin）</text>
+    </g>
+  </g>
+
+  <!-- ============ 子进程 / 运行时 ============ -->
+  <g>
+    <text x="68" y="1200" class="section-label" fill="var(--cta)">④ 主进程托管的子进程 / 内置运行时</text>
+    <g transform="translate(60,1210)">
+      <rect width="560" height="130" rx="12" fill="var(--cta-bg)" stroke="var(--cta)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">node-pty / CLI / 桌面进程</text>
+      <text x="20" y="54" class="node-desc">终端会话与外部 CLI / 桌面应用子进程</text>
+      <text x="20" y="74" class="node-desc">退出时由主进程结束进程树</text>
+    </g>
+    <g transform="translate(660,1210)">
+      <rect width="560" height="130" rx="12" fill="var(--cta-bg)" stroke="var(--cta)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Python FastAPI 批阅引擎</text>
+      <text x="20" y="54" class="node-desc">API-only（仅 /health、/api/*），127.0.0.1 动态端口</text>
+      <text x="20" y="74" class="node-desc">所有 /api/* 路由需随机令牌（仅主进程持有）</text>
+    </g>
+    <g transform="translate(1260,1210)">
+      <rect width="560" height="130" rx="12" fill="var(--cta-bg)" stroke="var(--cta)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">内置 Python / Node 运行时</text>
+      <text x="20" y="54" class="node-desc">runtime/python（随 extraResources 打包）</text>
+      <text x="20" y="74" class="node-desc">ELECTRON_RUN_AS_NODE · 目标机零安装</text>
+    </g>
+  </g>
+
+  <!-- ============ 外部系统 ============ -->
+  <g>
+    <text x="68" y="1360" class="section-label" fill="var(--danger)">⑤ 外部系统边界</text>
+    <g transform="translate(60,1370)">
+      <rect width="560" height="130" rx="12" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Polymas 作业接口</text>
+      <text x="20" y="54" class="node-desc">作业批阅状态机 init/next/report</text>
+      <text x="20" y="74" class="node-desc">作业注入草稿写入 · 依赖平台登录态</text>
+    </g>
+    <g transform="translate(660,1370)">
+      <rect width="560" height="130" rx="12" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Polymas 模型网关（HTTPS）</text>
+      <text x="20" y="54" class="node-desc">默认 llm-service.polymas.com/api/openai/v1</text>
+      <text x="20" y="74" class="node-desc">可配置自定义 Base URL（https / 回环）</text>
+    </g>
+    <g transform="translate(1260,1370)">
+      <rect width="560" height="130" rx="12" fill="var(--info-bg)" stroke="var(--info)" stroke-width="1.3"/>
+      <text x="20" y="30" class="node-title">Codex Desktop</text>
+      <text x="20" y="54" class="node-desc">只读 stdio MCP（workbench-observer-mcp.js）</text>
+      <text x="20" y="74" class="node-desc">仅用户显式「共享给 Codex」期间可读</text>
+    </g>
+  </g>
+
+  <!-- ============ 持久化 ============ -->
+  <g>
+    <text x="68" y="1520" class="section-label" fill="var(--text-3)">⑥ 持久化（本机磁盘，非版本库）</text>
+    <g transform="translate(60,1530)">
+      <rect width="560" height="140" rx="12" fill="var(--bg-sunken)" stroke="var(--border-strong)" stroke-width="1.3" stroke-dasharray="7,5"/>
+      <text x="20" y="30" class="node-title">tasks/weekly_tasks.json</text>
+      <text x="20" y="54" class="node-desc">用户本地任务记录（不提交 Git）</text>
+      <text x="20" y="74" class="node-desc">文件总线：temp/tasks · Downloads 归档</text>
+    </g>
+    <g transform="translate(660,1530)">
+      <rect width="560" height="140" rx="12" fill="var(--bg-sunken)" stroke="var(--border-strong)" stroke-width="1.3" stroke-dasharray="7,5"/>
+      <text x="20" y="30" class="node-title">userData 用户数据目录</text>
+      <text x="20" y="54" class="node-desc">偏好 / safeStorage 密钥 / agent-skills / agent-memory</text>
+      <text x="20" y="74" class="node-desc">workflows / diagnostics / tokenbox 账本 / 批阅注入数据</text>
+    </g>
+    <g transform="translate(1260,1530)">
+      <rect width="560" height="140" rx="12" fill="var(--bg-sunken)" stroke="var(--border-strong)" stroke-width="1.3" stroke-dasharray="7,5"/>
+      <text x="20" y="30" class="node-title">备份与原子写入</text>
+      <text x="20" y="54" class="node-desc">backups/ 唯一时间戳目录</text>
+      <text x="20" y="74" class="node-desc">写入前备份 + .transaction.json 原子替换</text>
+    </g>
+  </g>
+
+  <!-- ============ 连接线 ============ -->
+  <!-- UI -> Preload -->
+  <path d="M950,530 L950,560" stroke="#5d7190" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="770" y="533" width="360" height="20" class="arrow-label-bg"/>
+  <text x="950" y="548" text-anchor="middle" class="arrow-label">受限 API：window.workbench（白名单方法）</text>
+
+  <!-- Preload -> Main -->
+  <path d="M950,615 L950,650" stroke="#5d7190" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="740" y="618" width="420" height="20" class="arrow-label-bg"/>
+  <text x="950" y="633" text-anchor="middle" class="arrow-label">contextBridge → IPC（ipcMain / ipcRenderer）</text>
+
+  <!-- webview -> Main（旁路，session 由主进程管理） -->
+  <path d="M1670,505 Q1740,580 1700,650" stroke="var(--danger)" stroke-width="1.4" fill="none" stroke-dasharray="6,4" marker-end="url(#arrow-dashed)"/>
+  <rect x="1565" y="555" width="300" height="20" class="arrow-label-bg"/>
+  <text x="1715" y="570" text-anchor="middle" class="arrow-label" fill="var(--danger)">webview partition / Cookie 由主进程管理</text>
+
+  <!-- 任务文件系统 -> node-pty 子进程 -->
+  <path d="M340,830 L340,1210" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="235" y="1000" width="230" height="20" class="arrow-label-bg"/>
+  <text x="350" y="1015" text-anchor="middle" class="arrow-label">spawn PTY / CLI / 桌面进程</text>
+
+  <!-- 批阅引擎编排 -> Python 引擎 -->
+  <path d="M340,990 Q500,1150 660,1230" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="370" y="1120" width="320" height="20" class="arrow-label-bg"/>
+  <text x="530" y="1135" text-anchor="middle" class="arrow-label">动态回环端口 + 随机令牌（仅主进程持有）</text>
+
+  <!-- 作业注入服务层 -> 内置运行时 -->
+  <path d="M940,990 Q1150,1150 1260,1230" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="990" y="1120" width="320" height="20" class="arrow-label-bg"/>
+  <text x="1150" y="1135" text-anchor="middle" class="arrow-label">ELECTRON_RUN_AS_NODE / 内置 OCR Python</text>
+
+  <!-- Python 引擎 -> Polymas 作业接口 -->
+  <path d="M800,1340 Q600,1400 340,1370" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="500" y="1322" width="280" height="20" class="arrow-label-bg"/>
+  <text x="640" y="1337" text-anchor="middle" class="arrow-label">批阅状态机 init / next / report</text>
+
+  <!-- 作业注入服务层 -> Polymas 作业接口 -->
+  <path d="M700,990 Q500,1250 340,1370" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="345" y="1250" width="260" height="20" class="arrow-label-bg"/>
+  <text x="475" y="1265" text-anchor="middle" class="arrow-label">草稿写入（平台登录态 Cookie/JWT）</text>
+
+  <!-- AI 模型网关客户端 -> Polymas 模型网关 -->
+  <path d="M1500,1150 Q1250,1280 940,1370" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="1060" y="1230" width="380" height="20" class="arrow-label-bg"/>
+  <text x="1250" y="1245" text-anchor="middle" class="arrow-label">Base URL 可配置（https/回环）+ 主进程持钥</text>
+
+  <!-- 诊断服务 -> Polymas 模型网关 -->
+  <path d="M940,1150 L940,1370" stroke="#5d7190" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>
+  <rect x="800" y="1250" width="280" height="20" class="arrow-label-bg"/>
+  <text x="940" y="1265" text-anchor="middle" class="arrow-label">普通 Chat Completion（无 tool calling）</text>
+
+  <!-- 诊断服务 <-> Codex Desktop -->
+  <path d="M1220,1080 Q1400,1250 1540,1370" stroke="var(--info)" stroke-width="1.4" fill="none" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <rect x="1350" y="1210" width="300" height="20" class="arrow-label-bg"/>
+  <text x="1500" y="1225" text-anchor="middle" class="arrow-label" fill="var(--info)">只读 stdio MCP · 仅共享 10 分钟</text>
+
+  <!-- 任务文件系统 -> tasks/weekly_tasks.json -->
+  <path d="M340,830 L340,1530" stroke="#5d7190" stroke-width="1.2" fill="none" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+  <!-- 主进程整体 -> userData -->
+  <path d="M950,1180 L950,1530" stroke="#5d7190" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="700" y="1470" width="500" height="20" class="arrow-label-bg"/>
+  <text x="950" y="1485" text-anchor="middle" class="arrow-label">主进程读写 app.getPath('userData')</text>
+
+  <!-- userData -> 备份与原子写入 -->
+  <path d="M1220,1600 L1260,1600" stroke="#5d7190" stroke-width="1.4" fill="none" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+  <!-- ============ 图例 ============ -->
+  <g transform="translate(60,1700)">
+    <rect width="22" height="22" rx="5" fill="var(--primary-light)" stroke="var(--primary-border)"/>
+    <text x="32" y="16" class="arrow-label" fill="var(--text-2)">核心基础设施（任务/文件/HTTP/TokenBox/诊断/模型网关）</text>
+  </g>
+  <g transform="translate(560,1700)">
+    <rect width="22" height="22" rx="5" fill="var(--warn-bg)" stroke="var(--warn)"/>
+    <text x="32" y="16" class="arrow-label" fill="var(--text-2)">业务集成（作业批阅 / 作业注入编排）</text>
+  </g>
+  <g transform="translate(950,1700)">
+    <rect width="22" height="22" rx="5" fill="var(--info-bg)" stroke="var(--info)"/>
+    <text x="32" y="16" class="arrow-label" fill="var(--text-2)">Agent / 工作流 / 开发者工具</text>
+  </g>
+  <g transform="translate(1270,1700)">
+    <rect width="22" height="22" rx="5" fill="var(--cta-bg)" stroke="var(--cta)"/>
+    <text x="32" y="16" class="arrow-label" fill="var(--text-2)">主进程托管子进程</text>
+  </g>
+  <g transform="translate(1550,1700)">
+    <rect width="22" height="22" rx="5" fill="var(--danger-bg)" stroke="var(--danger)" stroke-dasharray="4,3"/>
+    <text x="32" y="16" class="arrow-label" fill="var(--text-2)">外部 / 不可信边界</text>
+  </g>
+</svg>
+<p class="meta">数据来源：docs/PROJECT_HANDBOOK.md §3–7（模块状态表 · 系统架构 · 进程职责 · 安全边界） · 本图为静态快照，架构变更需同步更新</p>
+</div>
+</body>
+</html>

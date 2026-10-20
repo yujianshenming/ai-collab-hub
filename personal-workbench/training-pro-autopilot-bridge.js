@@ -5,7 +5,7 @@ const PRO_SOCKET_HOST = "cloudapi.polymas.com";
 const PRO_SOCKET_PATH = "/ai-platform/ws/trainV2";
 const PRO_SOCKET_BASE = `wss://${PRO_SOCKET_HOST}${PRO_SOCKET_PATH}`;
 const PRO_BRIDGE_GLOBAL = "__workbenchProAutopilotBridgeV2";
-const PRO_BRIDGE_VERSION = "2026-08-28-pro-autopilot-v2";
+const PRO_BRIDGE_VERSION = "2026-09-24-pro-autopilot-v3";
 const PROTOCOL = "polymas-pro-train-v2";
 const PROTOCOL_VERSION = 1;
 const MAX_ID_LENGTH = 256;
@@ -18,6 +18,9 @@ const TRAIN_V2_EVENTS = new Set([
   "stepStart",
   "userTextInput",
   "continueCurrentStep",
+  "skillAnswerStart",
+  "skillAnswerEnd",
+  "business_skill_close",
   "heartBeat"
 ]);
 
@@ -35,6 +38,19 @@ function isSafeId(value) {
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isSkillPayload(value, optional = false, depth = 0) {
+  if (value === undefined) return optional;
+  if (depth > 4) return false;
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return typeof value !== "string" || value.length <= MAX_TEXT_LENGTH;
+  }
+  if (Array.isArray(value)) return value.length <= 30 && value.every(item => isSkillPayload(item, false, depth + 1));
+  if (!isRecord(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length > 40 || keys.some(key => /token|cookie|authorization|password|secret|api.?key|jwt|credential/i.test(key))) return false;
+  return keys.every(key => /^[A-Za-z0-9_.-]{1,100}$/.test(key) && isSkillPayload(value[key], false, depth + 1));
 }
 
 function parseProPageUrl(rawUrl) {
@@ -82,6 +98,9 @@ function isAllowedTrainV2Payload(data) {
       && message.payload.text.trim().length > 0
       && message.payload.text.length <= MAX_TEXT_LENGTH;
   }
+  if (message.event === "skillAnswerStart") return isSkillPayload(message.payload);
+  if (message.event === "skillAnswerEnd") return isSkillPayload(message.payload, true);
+  if (message.event === "business_skill_close") return isSkillPayload(message.payload, true);
   return message.payload === undefined
     || (isRecord(message.payload) && Object.keys(message.payload).length === 0);
 }
@@ -133,6 +152,9 @@ function installProAutopilotBridge(targetWindow) {
   const page = parseProPageUrl(target?.location?.href);
   if (!page.ok) return { ok: false, inactive: true, error: page.error };
   if (target[PRO_BRIDGE_GLOBAL]?.version === PRO_BRIDGE_VERSION) return { ok: true, reused: true };
+  if (target[PRO_BRIDGE_GLOBAL] && typeof target[PRO_BRIDGE_GLOBAL].dispose === "function") {
+    try { target[PRO_BRIDGE_GLOBAL].dispose(); } catch {}
+  }
 
   const NativeWebSocket = target.WebSocket;
   if (typeof NativeWebSocket !== "function") return { ok: false, error: "页面不支持 WebSocket" };

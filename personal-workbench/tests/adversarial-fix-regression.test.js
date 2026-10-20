@@ -93,3 +93,26 @@ test("task path resolution delegates to the shared realpath guard (no string-pre
   assert.match(mainSrc, /function resolveTaskPath\(candidate\) \{[\s\S]*?return resolveContained\(tasksRoot, candidate\);/);
   assert.match(mainSrc, /function resolveConfiguredPathCandidate\(candidate\) \{[\s\S]*?resolveContained\(null, candidate, \{\s*extensions:\s*\[\s*"\.txt"\s*\]\s*\}\)/);
 });
+
+// agent:set-context-window 这条 IPC 边界此前只有 main 端处理器和 renderer 调用，preload 从未暴露桥，
+// 导致切换上下文窗口预设静默失效（renderer 抛 TypeError）。补桥时同时为处理器补上 sender 复核，
+// 与相邻 agent:resume / agent:list-subagents 等通道保持一致。本测试锁定三端接线与该通道的安全属性：
+// 处理器必须复核 sender，preload 只透传 sessionId 与数字窗口大小，不得携带任何凭据参数。
+test("agent:set-context-window is bridged on all three ends and re-verifies its sender", () => {
+  // main 端：处理器拿 event（而非 _event）并在读写会话前复核 sender，否则直接拒绝
+  assert.match(
+    mainSrc,
+    /ipcMain\.handle\("agent:set-context-window", \(event, sessionId, windowSize\) => \{\s*if \(!isMainRendererEvent\(event\)\) return \{ ok: false, error: "请求来源不可信" \};/
+  );
+  // preload 端：桥存在，且参数表只有 sessionId 与 windowSize 两项，不夹带 token/key/cookie
+  const bridge = preloadSrc.match(/^\s*agentSetContextWindow:.*$/m);
+  assert.ok(bridge, "preload 必须暴露 agentSetContextWindow 桥");
+  assert.match(
+    bridge[0],
+    /agentSetContextWindow: \(sessionId, windowSize\) => ipcRenderer\.invoke\("agent:set-context-window", sessionId, windowSize\),/
+  );
+  assert.doesNotMatch(bridge[0], /token|key|secret|cookie|credential/i);
+  // renderer 端：调用点存在，且窗口大小先经预设白名单收窄再过桥
+  assert.match(rendererSrc, /window\.workbench\.agentSetContextWindow\(sessionId, size\)/);
+  assert.match(rendererSrc, /\[128000, 256000, 512000, 1000000\]\.includes\(size\)/);
+});

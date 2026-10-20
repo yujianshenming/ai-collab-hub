@@ -3,8 +3,36 @@
 
 const OBJECTIVE_TYPES = new Set(['choice', 'fill']);
 
+/**
+ * 旧版提示词要求模型用「」包裹公式，导致这些符号被原样写入平台。
+ * 只恢复具有明显数学特征的片段，普通中文引号（如「注意事项」）保持不变。
+ */
+function looksLikeMathExpression(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > 240 || text.includes('$')) return false;
+  const hanCount = (text.match(/[\u3400-\u9fff]/gu) || []).length;
+  if (hanCount / Math.max(1, text.length) > 0.35) return false;
+  // 题号/章节编号中的连字符和斜线不是公式。
+  if (/^\d+\s*[-/]\s*\d+$/u.test(text)) return false;
+  if (/\\[A-Za-z]+|[{}_^]/u.test(text)) return true;
+  if (/[=<>≤≥≠≈∈∉⊂⊆⊃⊇∪∩∞∑∏√±×÷→←↔∫∂∇∆]/u.test(text)) return true;
+  if (/(?:^|\s)(?:lim|sup|inf|max|min|sin|cos|tan|cot|log|ln|exp)\b/i.test(text)) return true;
+  if (/^[A-Za-zα-ωΑ-Ω][A-Za-z0-9α-ωΑ-Ω]*\s*\([^()]{0,100}\)$/u.test(text)) return true;
+  return /(?:^|[\s(])(?:[A-Za-zα-ωΑ-Ω]\d?|\d+)\s*[+\-−*/]\s*(?:[A-Za-zα-ωΑ-Ω]\d?|\d+)(?=$|[\s),.;])/u.test(text);
+}
+
+/** 把历史模型结果中的数学角引号恢复为平台可解析的 LaTeX 定界符。 */
+function restoreLegacyMathDelimiters(value) {
+  return String(value == null ? '' : value).replace(/「([^「」\r\n]{1,240})」/gu, (whole, inner) => {
+    const expression = String(inner || '').trim();
+    // 兼容模型已经输出 LaTeX、但仍额外套了一层角引号的结果。
+    if (/^\${1,2}[\s\S]+\${1,2}$/u.test(expression)) return expression;
+    return looksLikeMathExpression(expression) ? `$${expression}$` : whole;
+  });
+}
+
 function cleanText(value) {
-  return String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  return restoreLegacyMathDelimiters(String(value == null ? '' : value).replace(/\s+/g, ' ').trim());
 }
 
 function normalizeType(value) {
@@ -15,6 +43,24 @@ function normalizeType(value) {
 function normalizeList(value) {
   if (!Array.isArray(value)) return [];
   return value.map(cleanText).filter(Boolean);
+}
+
+function normalizeDeductionPoints(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(item => {
+    if (item && typeof item === 'object') {
+      const label = cleanText(item.label || item.name || item.error || item.type);
+      const points = normalizePoints(item.points || item.deduction || item.score);
+      const criterion = cleanText(item.criterion || item.description || item.when || item.rule);
+      const base = label || criterion;
+      if (!base) return '';
+      if (points && !/扣\s*\d+(?:\.\d+)?\s*分/.test(base)) {
+        return `${base}（扣${points}分）${criterion && criterion !== base ? `：${criterion}` : ''}`.trim();
+      }
+      return base;
+    }
+    return cleanText(item);
+  }).filter(Boolean);
 }
 
 function normalizePoints(value) {
@@ -42,11 +88,13 @@ function normalizeRubricDraft(raw) {
     : normalizePoints(source.resultOnlyCap);
   return {
     scoringMode: cleanText(source.scoringMode || source.mode || ''),
-    answer: String(source.answer || source.standardAnswer || '').trim(),
+    answer: restoreLegacyMathDelimiters(String(source.answer || source.standardAnswer || '').trim()),
     steps,
     rules: normalizeList(source.rules || source.boundaries || source.scoringRules),
     resultOnlyCap: cap,
-    zeroConditions: normalizeList(source.zeroConditions || source.zeroRules)
+    zeroConditions: normalizeList(source.zeroConditions || source.zeroRules),
+    deductionPoints: normalizeDeductionPoints(source.deductionPoints || source.deductions || source.deductPoints),
+    reviewNotes: cleanText(source.reviewNotes || source.reviewNote || source.notes)
   };
 }
 
@@ -160,7 +208,9 @@ function validateStructuredRubric(raw, fullMark, type = 'other') {
 function formatStructuredRubric(raw, fullMark, type = 'other') {
   const result = validateStructuredRubric(raw, fullMark, type);
   const rubric = result.rubric;
-  const lines = ['【标准答案】', rubric.answer, '【评分细则】'];
+  // 平台文本采用与可下载 Markdown 一致的四段结构；“参考答案”括号内
+  // 保留“标准答案”别名，兼容旧版外部脚本和历史草稿的关键词校验。
+  const lines = ['【参考答案】（【标准答案】）', rubric.answer, '【评分细则】', '【得分点】'];
 
   rubric.steps.forEach((step, index) => {
     let line = `${index + 1}. ${step.label}（${step.points}分）：${step.criterion}`;
@@ -168,22 +218,27 @@ function formatStructuredRubric(raw, fullMark, type = 'other') {
     if (step.commonErrors) line += ` 常见错误：${step.commonErrors}`;
     lines.push(line);
   });
+  if (rubric.deductionPoints.length) {
+    lines.push('【扣分点】');
+    rubric.deductionPoints.forEach((point, index) => lines.push(`${index + 1}. ${point}`));
+  }
+  const reviewNotes = [];
+  if (rubric.reviewNotes) reviewNotes.push(rubric.reviewNotes);
   if (rubric.rules.length) {
-    lines.push('评分边界：');
-    rubric.rules.forEach((rule, index) => lines.push(`${index + 1}. ${rule}`));
+    reviewNotes.push(`评分边界：${rubric.rules.join('；')}`);
   }
   if (rubric.resultOnlyCap != null) {
-    lines.push(`只写最终结果且没有有效过程，最多得${rubric.resultOnlyCap}分。`);
+    reviewNotes.push(`只写最终结果且没有有效过程，最多得${rubric.resultOnlyCap}分。`);
   }
   if (rubric.zeroConditions.length) {
-    lines.push('0分条件：');
-    rubric.zeroConditions.forEach((rule, index) => lines.push(`${index + 1}. ${rule}`));
+    reviewNotes.push(`0分条件：${rubric.zeroConditions.join('；')}`);
   }
+  if (reviewNotes.length) lines.push('【批阅说明】', ...reviewNotes);
   return lines.join('\n').trim();
 }
 
 function normalizeLegacyDescription(description) {
-  let text = String(description || '').trim();
+  let text = restoreLegacyMathDelimiters(String(description || '').trim());
   if (!text) return '';
   // 兼容人工样例常用的“参考答案”标题，但平台统一使用“标准答案”。
   text = text.replace(/^【参考答案】/u, '【标准答案】');
@@ -234,6 +289,8 @@ function validateAndFormatScoreItem(item, options = {}) {
       };
     }
     target.evaluationDescription = description;
+    // 供本地 Markdown 复用渲染；写入平台前由 core 统一移除该审计字段。
+    target.rubricData = result.rubric;
     delete target.rubric;
     return { ...result, status: 'structured', description };
   }
@@ -268,6 +325,7 @@ function summarizeRubricQuality(items) {
 
 module.exports = {
   OBJECTIVE_TYPES,
+  restoreLegacyMathDelimiters,
   normalizeRubricDraft,
   repairStructuredRubric,
   validateStructuredRubric,
