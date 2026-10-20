@@ -69,7 +69,7 @@ test("extension and local-app privileges are origin, permission, and realpath sc
   assert.match(mainSrc, /extensionCanAccessUrl/);
   assert.match(mainSrc, /resolveExtensionRelativePath\(extensionPath, backgroundScript\)/);
   assert.match(mainSrc, /await unloadConfiguredExtensions\(\)/);
-  assert.match(mainSrc, /resolveContainedRealPath\(resolvedBase, targetPath\)/);
+  assert.match(mainSrc, /resolveContained\(resolvedBase, targetPath\)/);
   assert.match(rendererSrc, /isRegisteredLocalAppUrl\(tab, currentUrl\)/);
   assert.match(rendererSrc, /extWebview\.addEventListener\("will-navigate"/);
 });
@@ -79,7 +79,7 @@ test("extension capabilities require the exact declared host", () => {
     URL,
     extensionApiBaseUrl: "https://cloudapi.polymas.com"
   });
-  vm.runInContext(extractBetween(mainSrc, "function extensionCanAccessUrl", "function resolveContainedRealPath"), context);
+  vm.runInContext(extractBetween(mainSrc, "function extensionCanAccessUrl", "function broadcastToSse"), context);
   vm.runInContext(extractBetween(mainSrc, "function getExtensionCapabilities", "function resolveExtensionRelativePath"), context);
   const allowed = context.getExtensionCapabilities({
     permissions: ["tabs", "cookies"],

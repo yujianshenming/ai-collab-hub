@@ -10,6 +10,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const mainSrc = fs.readFileSync(path.join(ROOT, "main.js"), "utf8");
+const safePathsSrc = fs.readFileSync(path.join(ROOT, "safe-paths.js"), "utf8");
 const rendererSrc = fs.readFileSync(path.join(ROOT, "renderer.js"), "utf8");
 const styleSrc = fs.readFileSync(path.join(ROOT, "style.css"), "utf8");
 
@@ -78,8 +79,13 @@ test("安全② serveFile 与 local-apps 边界判定在 main.js 真实存在", 
   assert.match(mainSrc, /function serveFile\(res, filePath\)/);
   assert.match(mainSrc, /targetPath !== resolvedBase && !targetPath\.startsWith\(baseWithSep\)/);
   assert.match(mainSrc, /sendJson\(res, 403, \{ error: "Access denied" \}\)/);
-  assert.match(mainSrc, /function resolveContainedRealPath\(baseDir, candidatePath\)/);
-  assert.match(mainSrc, /fs\.realpathSync\(candidatePath\)/);
+  // 路径包含判定统一走 safe-paths.resolveContained（主进程唯一路径边界事实源），
+  // 不再在 main.js 内自带第二份 realpath 实现（那份两个 realpathSync 都没有
+  // try/catch，baseDir 被删时会抛 ENOENT，导致已批准上传被静默拒绝）。
+  assert.match(mainSrc, /const \{ resolveContained \} = require\("\.\/safe-paths"\)/);
+  assert.match(mainSrc, /resolveContained\(resolvedBase, targetPath\)/);
+  assert.doesNotMatch(mainSrc, /function resolveContainedRealPath\(/);
+  assert.match(safePathsSrc, /fs\.realpathSync\(raw\)/);
 });
 
 // ============ 安全③：本地 HTTP API 鉴权（401） ============

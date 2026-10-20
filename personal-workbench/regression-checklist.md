@@ -107,6 +107,7 @@
 - [ ] 托盘实时刷新：资源管理器中增删文件，500ms 内托盘同步（fs.watch + debounce）。
 - [ ] 托盘五操作可用：打开 / 定位 / 复制路径 / 裁切（仅图片）/ 删除（带确认），全部不能越出 temp/tasks。
 - [ ] 活动任务期间任意网页点上传 → 弹工作台文件浮层；多选注入成功；「改用系统选择器」fallback 正常；ESC 取消等同用户取消。**（待确认项：`select-file-dialog` 事件在 stock Electron 是否存在，需真机点上传验证）**
+- [ ] **上传拦截 debugger 被外部 detach 后必须自愈（2026-10-20，`tests/upload-interception-detach.e2e.js` 锁定）**：devtools 抢占或页面崩溃会从外部 detach debugger，而 `refreshUploadInterception` 只在启用态变化时才重新下发命令（`enabled === uploadInterceptionEnabled` 直接 return），所以同一个活动任务期间没有任何恢复时机——一旦被抢占，上传拦截永久失效，点上传不再弹工作台浮层且无任何提示。`setWebviewFileChooserInterception` 必须为每个 webContents 注册一次 `debugger.on("detach")`，在回调里清掉 `debuggerMessageHandlers`/`appAttachedDebuggers` 并在仍需拦截时延迟重建；关闭拦截时必须一并 `removeListener("detach")`，否则无活动任务后仍会自愈重接。注意清单原第 8 项「detach 后重开拦截会重复注册 message、浮层弹两次」的描述已被真机探针证伪：detach **不会**移除 message listener（detach 后 listenerCount 仍为 1），既有 WeakMap 守卫正好复用它，不存在重复注册；不要照着那个错误描述去「修」重复注册。
 - [ ] 评估页流水线自动注入行为不变（uploadQueue 优先，不弹浮层）。
 - [ ] 图片裁切：默认底部 100px，覆盖原图；偏好（方向/像素）修改后生效；webp 输出为同主名 png。
 
@@ -285,16 +286,33 @@
 ---
 
 
-> 2026-07-24 已移除有代码/回归证据的历史条目 #1、#2、#3、#4、#5、#6、#7、#9、#11。剩余 7 项仍需单独修复或人工确认；不要把它们误写成“已解决”。
+> 2026-07-24 已移除有代码/回归证据的历史条目 #1、#2、#3、#4、#5、#6、#7、#9、#11。
+> 2026-10-20 复核剩余 4 项：#14 已修复并关闭、#15 已证伪并删除、#16 描述指错函数已改写、#12 描述准确保留。
+> 现剩 2 项（#12、#16）仍需单独修复或人工确认；不要把它们误写成“已解决”。
+> 本次复核的教训：本表的「位置」字段曾出现指向不含该代码的函数（#16），「描述」也曾出现与运行时实际行为相反的结论（#15、原 #8）。
+> 后续处理本表条目时，先按位置字段实读代码确认缺陷成立，再动手修；不要仅凭描述改代码。
 
 | # | 级别 | 描述 | 位置 |
 |---|------|------|------|
-| 8 | P2 | 上传拦截 debugger 意外 detach（devtools 抢占）后重开拦截会重复注册 `debugger.on("message")`，fileChooserOpened 双处理、浮层弹两次（原扫描 M2） | main.js `setWebviewFileChooserInterception` |
 | 12 | P3 | 写回用打开预览时读到的 sourceText，预览停留期间 txt 被外部改动会被覆盖（有 .bak 兜底）；建议确认时重读比对（原扫描 L1） | renderer.js `applyTodoWriteback` |
-| 13 | P3 | `swapTabs` 为死代码，拖拽重排已改用 categoryTabs splice 实现，可删除（原扫描 L2） | renderer.js `swapTabs` |
-| 14 | P3 | CLI/白板视图 100ms setTimeout 初始化与「创建后立即删除标签」存在竞态：cleanup 先跑、pty 仍被拉起/resize 监听仍注册（极小窗口）（原扫描 L3） | renderer.js CLI/whiteboard 视图 |
-| 15 | P3 | `fallbackSystemChooser` 中 `dialog.showOpenDialog(mainWindow ?? undefined, ...)` 首参传 undefined，建议改条件分支传参（原扫描 L4） | main.js `fallbackSystemChooser` |
-| 16 | P3 | `serveFile` 中 existsSync 与 readFile 之间竞态会把已删除文件回 500 而非 404（仅状态码语义）（原扫描 L5） | main.js `serveFile` |
+| 16 | P3 | **描述已于 2026-10-20 改写。** 原描述「`serveFile` 中 existsSync 与 readFile 之间竞态」不成立：`serveFile`（main.js:2356）内只有一次 `fs.readFile`，根本没有 `existsSync`，不存在函数内竞态。真实竞态在**调用方** main.js:2619-2622：`fs.existsSync(indexPath)` 通过后才调 `serveFile(res, realIndexPath)`，两步之间 index.html 若被删除，`serveFile` 的 err 分支统一回 500，而语义上应为 404。另有同类：main.js:2616 `fs.statSync(realTargetPath)` 在 `resolveContained` 之后，目标在这期间消失会抛进外层 catch 回 500。仅状态码语义问题，无安全影响（原扫描 L5） | main.js:2616-2622（本地静态服务器请求处理，**不是** `serveFile` 内部） |
+
+### 已关闭 / 已证伪条目（2026-10-20）
+
+- **#14 已修复关闭**（原描述：CLI/白板视图 100ms setTimeout 初始化与「创建后立即删除标签」竞态，cleanup 先跑、pty 仍被拉起 / resize 监听仍注册）。
+  该条目实为两个半边，证据如下：
+  - **CLI 半边：原描述「pty 仍被拉起」已证伪**，且在本条目写下之前就已修好 —— `renderer.js` CLI 视图定时器回调内有 `isConnected` 守卫、定时器句柄被 `clearTimeout`、`main.js` 侧 pty 启动有幂等守卫、cleanup 会杀 pty。四重防护叠加，竞态窗口内不会留下孤儿 pty。
+  - **白板半边：描述成立，本次已修**。原 `setTimeout` **未捕获句柄**，无法 `clearTimeout`；cleanup 只做 `removeEventListener`。若 cleanup 落在 100ms 窗口内，移除先于添加执行，随后定时器仍触发并注册一个**永远无人移除**的 `window.resize` 监听器（闭包持有已脱离文档的 canvas），反复开关白板会持续累积。
+    修复：捕获 `whiteboardResizeTimer` 句柄、回调内加 `viewport.isConnected` 守卫、在既有 `registerTabCleanup` 内 `clearTimeout`。
+
+- **#15 已证伪删除，请不要去「修」它。** 原描述：`fallbackSystemChooser` 中 `dialog.showOpenDialog(mainWindow ?? undefined, ...)` 首参传 `undefined`，建议改条件分支传参。
+  **反向警告：`mainWindow ?? undefined` 是正确写法，改成条件分支是纯噪声，不要提交这种改动。**
+  证据（Electron 36.9.5 真实主进程内读取 `dialog.showOpenDialog.toString()`）：
+  ```js
+  function showOpenDialog(e,t){const r=!e||e instanceof n.BaseWindow?e:null,o=!e||e instanceof n.BaseWindow?t:e;return openDialog(!1,r,o)}
+  ```
+  运行时自带参数归一化：首参为 `undefined` 时 `!e` 为真 → 窗口参数取 `undefined`、选项参数取第二个实参，正好路由到官方的无窗口重载（`electron.d.ts` 同时声明了 `showOpenDialog(window, options)` 与 `showOpenDialog(options)` 两个重载）。
+  即 `undefined` 不会被当成窗口对象使用，不会抛参数类型错误，行为与「不传窗口」完全一致。此处 `?? undefined` 的用途恰恰是把 `null`（`mainWindow` 的初始值/销毁后取值）转成 `undefined`，避免落进 `e instanceof BaseWindow` 为假的那一支。
 
 ## 8. Adversarial review closure ? 2026-07-25
 

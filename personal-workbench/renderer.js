@@ -1377,17 +1377,6 @@ function isLocalLoopbackUrl(rawUrl) {
   }
 }
 
-function swapTabs(id1, id2) {
-  const idx1 = tabs.findIndex((t) => t.id === id1);
-  const idx2 = tabs.findIndex((t) => t.id === id2);
-  if (idx1 < 0 || idx2 < 0 || idx1 === idx2) return false;
-  const temp = tabs[idx1];
-  tabs[idx1] = tabs[idx2];
-  tabs[idx2] = temp;
-  saveTabs();
-  return true;
-}
-
 function closePageReturnMenus(exceptRail = null) {
   let closedOpenMenu = false;
   document.querySelectorAll(".page-return-bookmark").forEach((rail) => {
@@ -2327,7 +2316,11 @@ function createTabViewport(tab, { deferWeb = true } = {}) {
         ctx.drawImage(temp, 0, 0);
       };
 
-      setTimeout(() => {
+      // 句柄必须捕获：cleanup 若落在这 100ms 内，removeEventListener 会先于
+      // addEventListener 执行，随后定时器仍触发并注册一个永远无人移除的
+      // resize 监听器（闭包持有已脱离文档的 canvas），反复开关白板会持续累积。
+      const whiteboardResizeTimer = setTimeout(() => {
+        if (!viewport.isConnected) return;
         resizeCanvas();
         window.addEventListener("resize", resizeCanvas);
       }, 100);
@@ -2400,6 +2393,7 @@ function createTabViewport(tab, { deferWeb = true } = {}) {
       });
 
       registerTabCleanup(tab.id, () => {
+        clearTimeout(whiteboardResizeTimer);
         window.removeEventListener("resize", resizeCanvas);
       });
     }
@@ -4030,11 +4024,37 @@ function renderWorkflowCenter() {
   if (workflowState.initialized) return workflowRefresh();
   workflowState.initialized = true;
   workflowBindEvents();
+  workflowSyncRunControls(); // 首次进入无运行，三个控制按钮应为禁用态
   return workflowRefresh();
 }
 
 const workflowUiHelpers = window.WorkflowUiHelpers;
 const workflowState = { initialized: false, workflows: [], schedules: [], current: null, runId: "", savedYaml: "", requestId: 0, detailRunId: "" };
+let workflowSearchDebounceTimer = null;
+// 暂停/恢复/取消：原先三个按钮一行直传且丢弃返回值 —— runId 为空或运行已结束时
+// 后端回 {ok:false,error:"运行不存在或已结束"}，渲染端整个丢弃，用户只看到界面毫无反应。
+// 这里统一校验 runId、上报错误，并按运行状态切按钮可用态。
+const WORKFLOW_RUN_CONTROLS = {
+  pause: { invoke: (runId) => window.workbench.workflowPause(runId), failed: "暂停失败" },
+  resume: { invoke: (runId) => window.workbench.workflowResume(runId), failed: "恢复失败" },
+  cancel: { invoke: (runId) => window.workbench.workflowCancel(runId), failed: "取消失败" }
+};
+async function workflowRunControl(action) {
+  const control = WORKFLOW_RUN_CONTROLS[action];
+  if (!control) return;
+  if (!workflowState.runId) { workflowSetStatus("当前没有正在执行的运行", true); return; }
+  const result = await control.invoke(workflowState.runId);
+  if (!result?.ok) { workflowSetStatus(result?.error || control.failed, true); return; }
+  if (action === "cancel") workflowState.runId = "";
+  workflowSyncRunControls();
+}
+// 无运行中的 runId 时三个控制按钮必须 disabled，否则视觉上一直可点、点了没反应
+function workflowSyncRunControls() {
+  const hasRun = Boolean(workflowState.runId);
+  for (const key of ["workflowPause", "workflowResume", "workflowCancel"]) {
+    if (elements[key]) elements[key].disabled = !hasRun;
+  }
+}
 function workflowSetStatus(text, error = false) { if (elements.workflowRunStatus) { elements.workflowRunStatus.textContent = text; elements.workflowRunStatus.classList.toggle("error", error); } }
 // 运行详情：逐步骤展示实际产出。只显示 run.status 的话，跑完 AI 步骤也看不到 AI 说了什么，
 // 而数据一直都在（executionDetails 返回的 run.steps[].output），此前被整个丢弃。
@@ -4168,6 +4188,7 @@ function workflowClearEditor() {
   if (elements.workflowSchedules) elements.workflowSchedules.innerHTML = '<div class="workflow-empty">暂无调度</div>';
   workflowState.savedYaml = "";
   workflowState.runId = "";
+  workflowSyncRunControls();
 }
 async function workflowRefreshHistory() {
   const currentId = workflowState.current?.id;
@@ -4206,7 +4227,7 @@ async function workflowSelect(id) {
   await workflowRefreshSchedules();
   await workflowRefreshHistory();
 }
-function workflowLoadEditor(workflow) { elements.workflowName.value = workflow.name; const editorState = workflowUiHelpers?.getWorkflowNameEditorState?.(workflow) || { readOnly: Boolean(workflow.id), title: workflow.id ? "已保存工作流的名称由创建时确定" : "" }; elements.workflowName.readOnly = editorState.readOnly; elements.workflowName.title = editorState.title; elements.workflowYaml.value = workflow.yaml; elements.workflowVersion.textContent = `版本 ${workflow.currentVersion}`; workflowState.savedYaml = workflow.yaml; workflowState.runId = ""; workflowShowValidation({ ok: true, warnings: [] }); void workflowRefreshInputs(); }
+function workflowLoadEditor(workflow) { elements.workflowName.value = workflow.name; const editorState = workflowUiHelpers?.getWorkflowNameEditorState?.(workflow) || { readOnly: Boolean(workflow.id), title: workflow.id ? "已保存工作流的名称由创建时确定" : "" }; elements.workflowName.readOnly = editorState.readOnly; elements.workflowName.title = editorState.title; elements.workflowYaml.value = workflow.yaml; elements.workflowVersion.textContent = `版本 ${workflow.currentVersion}`; workflowState.savedYaml = workflow.yaml; workflowState.runId = ""; workflowSyncRunControls(); workflowShowValidation({ ok: true, warnings: [] }); void workflowRefreshInputs(); }
 async function workflowValidate() { const result = await window.workbench.workflowValidate(elements.workflowYaml.value); workflowShowValidation(result); if (result?.ok) workflowRenderInputs(result.definition); return result; }
 async function workflowSave() { const result = workflowState.current ? await window.workbench.workflowUpdate({ workflowId: workflowState.current.id, yaml: elements.workflowYaml.value, name: elements.workflowName.value }) : await window.workbench.workflowCreate({ name: elements.workflowName.value, yaml: elements.workflowYaml.value }); if (!result?.ok) { workflowShowValidation(result); return; } workflowState.current = result.workflow; workflowLoadEditor(result.workflow); await workflowRefresh(); workflowSetStatus("已保存"); }
 function workflowDraftReady() {
@@ -4217,8 +4238,8 @@ function workflowDraftReady() {
   }
   return true;
 }
-function workflowBindEvents() { elements.workflowNew?.addEventListener("click", () => { workflowState.current = null; workflowState.requestId += 1; workflowClearEditor(); elements.workflowName.value = ""; elements.workflowYaml.value = "name: new-workflow\nsteps:\n  - id: step1\n    tool: read_file\n    args: {path: example.txt}"; void workflowRefreshInputs(); }); elements.workflowRefresh?.addEventListener("click", workflowRefresh); elements.workflowSearch?.addEventListener("input", workflowRefresh); elements.workflowValidate?.addEventListener("click", workflowValidate); elements.workflowSave?.addEventListener("click", workflowSave); elements.workflowDelete?.addEventListener("click", async () => { if (workflowState.current) { const result = await window.workbench.workflowDelete(workflowState.current.id); if (!result?.ok) { workflowSetStatus(result?.error || "删除失败", true); return; } workflowState.current = null; await workflowRefresh(); } }); elements.workflowRun?.addEventListener("click", async () => { if (!workflowDraftReady()) return; const checked = workflowCollectInputs(); if (!checked.ok) { workflowSetStatus(checked.error, true); return; } const result = await window.workbench.workflowRun({ workflowId: workflowState.current.id, inputs: checked.inputs }); if (result?.ok) { workflowState.runId = result.runId; workflowSetStatus(`运行中：${result.runId}`); } else workflowSetStatus(result?.error || "运行失败", true); }); elements.workflowPause?.addEventListener("click", () => window.workbench.workflowPause(workflowState.runId)); elements.workflowResume?.addEventListener("click", () => window.workbench.workflowResume(workflowState.runId)); elements.workflowCancel?.addEventListener("click", () => window.workbench.workflowCancel(workflowState.runId)); elements.workflowScheduleCreate?.addEventListener("click", async () => { if (workflowDraftReady()) { const checked = workflowCollectInputs(); if (!checked.ok) { workflowSetStatus(checked.error, true); return; } const result = await window.workbench.scheduleCreate({ workflowId: workflowState.current.id, cron: elements.workflowScheduleCron.value, inputs: checked.inputs }); if (!result?.ok) workflowSetStatus(result.error, true); await workflowRefreshSchedules(); } }); elements.workflowGenerate?.addEventListener("click", async () => { const result = await window.workbench.workflowGenerate({ requirement: elements.workflowRequirement.value }); if (result?.ok) { elements.workflowYaml.value = result.yaml; workflowState.savedYaml = ""; workflowShowValidation({ ok: true, warnings: result.warnings }); void workflowRefreshInputs(); } else workflowSetStatus(result?.error || "生成失败", true); }); }
-window.workbench.onWorkflowEvent?.((event) => { if (event.type === "approval-request") { if (event.workflowId && event.workflowId !== workflowState.current?.id) return; workflowSetStatus(`等待审批：${event.summary || event.toolName}`); const allow = window.confirm(`工作流需要审批：${event.summary || event.toolName}\n选择确定允许，取消拒绝`); void window.workbench.agentApproval({ approvalId: event.approvalId, decision: allow ? "allow" : "deny" }); } else if (event.type === "run-finished") { if (!workflowUiHelpers?.isCurrentWorkflowRunEvent?.(event, { workflowId: workflowState.current?.id, runId: workflowState.runId })) return; workflowSetStatus(`运行${event.status === "success" ? "完成" : "结束"}：${event.status}`, event.status !== "success"); void workflowShowRunDetail(event.runId); void workflowRefreshHistory(); } else if (event.type === "schedule-triggered") { if (event.workflowId === workflowState.current?.id) void workflowRefreshSchedules(); } else if (event.runId === workflowState.runId) workflowSetStatus(`${event.type}：${event.stepId || ""}`); });
+function workflowBindEvents() { elements.workflowNew?.addEventListener("click", () => { workflowState.current = null; workflowState.requestId += 1; workflowClearEditor(); elements.workflowName.value = ""; elements.workflowYaml.value = "name: new-workflow\nsteps:\n  - id: step1\n    tool: read_file\n    args: {path: example.txt}"; void workflowRefreshInputs(); }); elements.workflowRefresh?.addEventListener("click", workflowRefresh); elements.workflowSearch?.addEventListener("input", () => { clearTimeout(workflowSearchDebounceTimer); workflowSearchDebounceTimer = setTimeout(() => { void workflowRefresh(); }, 150); }); elements.workflowValidate?.addEventListener("click", workflowValidate); elements.workflowSave?.addEventListener("click", workflowSave); elements.workflowDelete?.addEventListener("click", async () => { if (workflowState.current) { if (!window.confirm(`删除工作流「${workflowState.current.name || workflowState.current.id}」？该操作不可恢复，全部版本历史将一并删除。`)) return; const result = await window.workbench.workflowDelete(workflowState.current.id); if (!result?.ok) { workflowSetStatus(result?.error || "删除失败", true); return; } workflowState.current = null; await workflowRefresh(); } }); elements.workflowRun?.addEventListener("click", async () => { if (!workflowDraftReady()) return; const checked = workflowCollectInputs(); if (!checked.ok) { workflowSetStatus(checked.error, true); return; } const result = await window.workbench.workflowRun({ workflowId: workflowState.current.id, inputs: checked.inputs }); if (result?.ok) { workflowState.runId = result.runId; workflowSyncRunControls(); workflowSetStatus(`运行中：${result.runId}`); } else workflowSetStatus(result?.error || "运行失败", true); }); elements.workflowPause?.addEventListener("click", () => workflowRunControl("pause")); elements.workflowResume?.addEventListener("click", () => workflowRunControl("resume")); elements.workflowCancel?.addEventListener("click", () => workflowRunControl("cancel")); elements.workflowScheduleCreate?.addEventListener("click", async () => { if (workflowDraftReady()) { const checked = workflowCollectInputs(); if (!checked.ok) { workflowSetStatus(checked.error, true); return; } const result = await window.workbench.scheduleCreate({ workflowId: workflowState.current.id, cron: elements.workflowScheduleCron.value, inputs: checked.inputs }); if (!result?.ok) workflowSetStatus(result.error, true); await workflowRefreshSchedules(); } }); elements.workflowGenerate?.addEventListener("click", async () => { if (elements.workflowGenerate.disabled) return; const generateButton = elements.workflowGenerate; const originalLabel = generateButton.textContent; generateButton.disabled = true; generateButton.textContent = "生成中…"; workflowSetStatus("正在生成 YAML 草稿…"); let result; try { result = await window.workbench.workflowGenerate({ requirement: elements.workflowRequirement.value }); } finally { generateButton.disabled = false; generateButton.textContent = originalLabel; } if (result?.ok) { elements.workflowYaml.value = result.yaml; workflowState.savedYaml = ""; workflowShowValidation({ ok: true, warnings: result.warnings }); void workflowRefreshInputs(); } else workflowSetStatus(result?.error || "生成失败", true); }); }
+window.workbench.onWorkflowEvent?.((event) => { if (event.type === "approval-request") { if (event.workflowId && event.workflowId !== workflowState.current?.id) return; workflowSetStatus(`等待审批：${event.summary || event.toolName}`); const allow = window.confirm(`工作流需要审批：${event.summary || event.toolName}\n选择确定允许，取消拒绝`); void window.workbench.agentApproval({ approvalId: event.approvalId, decision: allow ? "allow" : "deny" }); } else if (event.type === "run-finished") { if (!workflowUiHelpers?.isCurrentWorkflowRunEvent?.(event, { workflowId: workflowState.current?.id, runId: workflowState.runId })) return; workflowSetStatus(`运行${event.status === "success" ? "完成" : "结束"}：${event.status}`, event.status !== "success"); workflowState.runId = ""; workflowSyncRunControls(); void workflowShowRunDetail(event.runId); void workflowRefreshHistory(); } else if (event.type === "schedule-triggered") { if (event.workflowId === workflowState.current?.id) void workflowRefreshSchedules(); } else if (event.runId === workflowState.runId) workflowSetStatus(`${event.type}：${event.stepId || ""}`); });
 
 
 let isActivatingTab = false;

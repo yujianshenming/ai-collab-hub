@@ -1806,10 +1806,13 @@ const FIND_REPLACE_CLIPBOARD_MAX_HTML = 256 * 1024;
 const FIND_REPLACE_CLIPBOARD_MAX_TEXT = 64 * 1024;
 const FIND_REPLACE_CLIPBOARD_MAX_RTF = 256 * 1024;
 const debuggerMessageHandlers = new WeakMap();
+const debuggerDetachHandlers = new WeakMap();
 const appAttachedDebuggers = new WeakSet();
 let uploadRequestSeq = 0;
 let uploadInterceptionEnabled = false;
 const UPLOAD_APPROVAL_TTL_MS = 2 * 60 * 1000;
+// debugger 被外部 detach 后的重接间隔
+const UPLOAD_INTERCEPTION_REATTACH_DELAY_MS = 250;
 
 function boundedClipboardValue(value, maxBytes) {
   const text = String(value || "");
@@ -1936,6 +1939,26 @@ function setWebviewFileChooserInterception(contents, enabled) {
         debuggerMessageHandlers.set(contents, messageHandler);
         contents.debugger.on("message", messageHandler);
       }
+      // devtools 抢占或页面崩溃会从外部 detach debugger，而
+      // refreshUploadInterception 只在启用态变化时才重新下发命令：
+      // 同一个活动任务期间没有任何恢复时机，上传拦截会永久失效，
+      // 点上传不再弹工作台浮层。这里监听 detach 后清掉状态并自愈。
+      if (!debuggerDetachHandlers.has(contents)) {
+        const detachHandler = () => {
+          const staleHandler = debuggerMessageHandlers.get(contents);
+          if (staleHandler) contents.debugger.removeListener("message", staleHandler);
+          debuggerMessageHandlers.delete(contents);
+          appAttachedDebuggers.delete(contents);
+          if (!uploadInterceptionEnabled || contents.isDestroyed()) return;
+          // devtools 关闭前重接会再次被抢占，留出重试间隔避免热循环
+          setTimeout(() => {
+            if (!uploadInterceptionEnabled || contents.isDestroyed()) return;
+            setWebviewFileChooserInterception(contents, true);
+          }, UPLOAD_INTERCEPTION_REATTACH_DELAY_MS);
+        };
+        debuggerDetachHandlers.set(contents, detachHandler);
+        contents.debugger.on("detach", detachHandler);
+      }
       contents.debugger.sendCommand("Page.enable").catch(() => {});
       contents.debugger.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true }).catch((error) => {
         console.warn("开启上传拦截失败，保持系统选择器:", error);
@@ -1945,6 +1968,9 @@ function setWebviewFileChooserInterception(contents, enabled) {
       const messageHandler = debuggerMessageHandlers.get(contents);
       if (messageHandler) contents.debugger.removeListener("message", messageHandler);
       debuggerMessageHandlers.delete(contents);
+      const detachHandler = debuggerDetachHandlers.get(contents);
+      if (detachHandler) contents.debugger.removeListener("detach", detachHandler);
+      debuggerDetachHandlers.delete(contents);
       if (appAttachedDebuggers.has(contents)) {
         try { contents.debugger.detach(); } catch {}
         appAttachedDebuggers.delete(contents);
@@ -2096,7 +2122,7 @@ function validateUploadPaths(paths, taskFolder = "") {
   for (const candidate of paths) {
     const realPath = canonicalUploadFilePath(candidate);
     if (!realPath) return { ok: false, error: "上传文件不存在或不是文件" };
-    const insideTaskFolder = Boolean(taskFolder && resolveContainedRealPath(taskFolder, realPath));
+    const insideTaskFolder = Boolean(taskFolder && resolveContained(taskFolder, realPath));
     const approval = approvedUploadPaths.get(uploadPathKey(realPath));
     if (!insideTaskFolder && !approval) {
       return { ok: false, error: "上传文件未通过工作台文件选择或当前任务目录校验" };
@@ -2367,14 +2393,6 @@ function extensionCanAccessUrl(capabilities, rawUrl) {
   });
 }
 
-function resolveContainedRealPath(baseDir, candidatePath) {
-  const realBase = fs.realpathSync(baseDir);
-  const realTarget = fs.realpathSync(candidatePath);
-  const baseWithSep = realBase.endsWith(path.sep) ? realBase : `${realBase}${path.sep}`;
-  if (realTarget !== realBase && !realTarget.startsWith(baseWithSep)) return null;
-  return realTarget;
-}
-
 function broadcastToSse(eventName, payload) {
   const dataStr = JSON.stringify({ event: eventName, payload });
   sseClients.forEach((res) => {
@@ -2589,7 +2607,7 @@ function startLocalServer() {
         return;
       }
 
-      const realTargetPath = resolveContainedRealPath(resolvedBase, targetPath);
+      const realTargetPath = resolveContained(resolvedBase, targetPath);
       if (!realTargetPath) {
         sendJson(res, 403, { error: "Access denied" });
         return;
@@ -2599,7 +2617,7 @@ function startLocalServer() {
       if (stat.isDirectory()) {
         const indexPath = path.join(realTargetPath, "index.html");
         if (fs.existsSync(indexPath)) {
-          const realIndexPath = resolveContainedRealPath(resolvedBase, indexPath);
+          const realIndexPath = resolveContained(resolvedBase, indexPath);
           if (realIndexPath) serveFile(res, realIndexPath);
           else sendJson(res, 403, { error: "Access denied" });
         } else {
@@ -5492,7 +5510,10 @@ function registerIpc() {
       }
 
       session.contextConfig = { windowSize: size };
-      store.saveSession(session);
+      // saveSession 写盘失败只会 console.warn 并返回 null，必须据此回报失败，
+      // 否则渲染端提示「已切换」而设置在重启后丢失（与同级 set-session-skills 对齐）
+      const saved = store.saveSession(session);
+      if (!saved) return { ok: false, error: "保存失败" };
       return { ok: true, windowSize: size };
     } catch (error) {
       return { ok: false, error: error?.message || String(error) };
