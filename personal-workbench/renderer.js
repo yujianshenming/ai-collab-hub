@@ -11061,7 +11061,8 @@ function createModelPicker({ button, panel, onSelect }) {
   // 重新插入到新元素上，造成逐键翻倍/查询串损坏）；输入事件只重渲染下方列表容器。
   function ensureSkeleton() {
     if (listEl) return;
-    panel.innerHTML = `<div class="agent-picker-search"><input type="search" class="agent-picker-input" placeholder="搜索模型…" aria-label="搜索模型" /></div><div class="agent-picker-list"></div>`;
+    // role="option" 必须有 listbox 父级才有效，否则屏幕阅读器不把这些按钮当选项播报
+    panel.innerHTML = `<div class="agent-picker-search"><input type="search" class="agent-picker-input" placeholder="搜索模型…" aria-label="搜索模型" /></div><div class="agent-picker-list" role="listbox" aria-label="可选模型"></div>`;
     searchEl = panel.querySelector(".agent-picker-input");
     listEl = panel.querySelector(".agent-picker-list");
     searchEl.addEventListener("input", () => {
@@ -11099,7 +11100,8 @@ function createModelPicker({ button, panel, onSelect }) {
       for (const model of family.visible) {
         const active = model.id === currentId ? " active" : "";
         const mark = TOOL_SUPPORT_MARKS.get(model.toolSupport) || "";
-        rows.push(`<button type="button" class="agent-picker-item${active}" data-model-id="${escapeAttr(model.id)}" role="option">${escapeHtml(model.displayName || model.id)}${mark}</button>`);
+        // aria-selected 给屏幕阅读器，.active 给视觉，两者必须同步（原先选中态只有颜色）
+        rows.push(`<button type="button" class="agent-picker-item${active}" data-model-id="${escapeAttr(model.id)}" role="option" aria-selected="${model.id === currentId ? "true" : "false"}">${escapeHtml(model.displayName || model.id)}${mark}</button>`);
       }
       if (family.hiddenCount > 0) {
         rows.push(`<button type="button" class="agent-picker-more" data-expand="${escapeAttr(family.key)}">显示全部（还有 ${family.hiddenCount} 个）</button>`);
@@ -11125,6 +11127,14 @@ function createModelPicker({ button, panel, onSelect }) {
     if (panel.hidden) return;
     if (panel.contains(event.target) || button.contains(event.target)) return;
     close();
+  });
+  // 原先只能靠鼠标点外部关闭：键盘用户打开后无法退出，焦点还留在已隐藏的面板里。
+  // 写法对齐本文件 tokenbox 维护菜单（Escape 关闭 + 焦点归还触发按钮）。
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+    button.focus();
   });
   return { setCatalog, setCurrent, getCurrent: () => currentId, open, close };
 }
@@ -11285,6 +11295,14 @@ function createSkillPicker({ button, panel }) {
     if (panel.hidden) return;
     if (panel.contains(event.target) || button.contains(event.target)) return;
     close();
+  });
+  // 同模型选择器：原先只能点外部关闭，键盘用户打开后无法退出。
+  // 技能项用的是原生 label + checkbox，勾选态已由原生语义表达，故只补 Escape，不加 ARIA 角色。
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+    button.focus();
   });
   return { syncButton, syncSession, close };
 }

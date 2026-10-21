@@ -1180,12 +1180,12 @@
       </div>
     </div>
 
-    <dialog id="finish-task-dialog" class="modal">
+    <dialog id="finish-task-dialog" class="modal" aria-labelledby="finish-task-title">
       <form id="finish-task-form" method="dialog">
         <div class="modal-heading">
           <div>
             <span class="eyebrow">任务流程</span>
-            <h2>结束任务</h2>
+            <h2 id="finish-task-title">结束任务</h2>
           </div>
           <button id="finish-task-cancel-x" class="icon-button" type="button" aria-label="取消">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1201,30 +1201,30 @@
       </form>
     </dialog>
 
-    <dialog id="page-find-replace-confirm-dialog" class="modal confirm-modal">
+    <dialog id="page-find-replace-confirm-dialog" class="modal confirm-modal" aria-labelledby="page-find-replace-confirm-title" aria-describedby="page-find-replace-confirm-desc">
       <div class="confirm-modal-body">
         <div class="modal-heading">
           <div>
             <span class="eyebrow">查找并替换</span>
-            <h2>确认全部替换</h2>
+            <h2 id="page-find-replace-confirm-title">确认全部替换</h2>
           </div>
           <button id="page-find-replace-confirm-x" class="icon-button" type="button" aria-label="取消">×</button>
         </div>
         <p id="page-find-replace-confirm-desc" class="confirm-modal-desc"></p>
         <div class="modal-actions">
           <span class="action-spacer"></span>
-          <button id="page-find-replace-confirm-cancel" class="secondary-button" type="button">取消</button>
+          <button id="page-find-replace-confirm-cancel" class="secondary-button" type="button" autofocus>取消</button>
           <button id="page-find-replace-confirm-ok" class="primary-button" type="button">全部替换</button>
         </div>
       </div>
     </dialog>
 
-    <dialog id="delete-task-dialog" class="modal confirm-modal">
+    <dialog id="delete-task-dialog" class="modal confirm-modal" aria-labelledby="delete-task-title" aria-describedby="delete-task-desc">
       <div class="confirm-modal-body">
         <div class="modal-heading">
           <div>
             <span class="eyebrow">删除任务</span>
-            <h2>确认删除</h2>
+            <h2 id="delete-task-title">确认删除</h2>
           </div>
           <button id="delete-task-cancel-x" class="icon-button" type="button" aria-label="取消">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1233,13 +1233,13 @@
         <p id="delete-task-desc" class="confirm-modal-desc">删除该任务记录将一并清理其临时任务文件夹（产物不可恢复）。此操作无法撤销。</p>
         <div class="modal-actions">
           <span class="action-spacer"></span>
-          <button id="delete-task-cancel" class="secondary-button" type="button">取消</button>
+          <button id="delete-task-cancel" class="secondary-button" type="button" autofocus>取消</button>
           <button id="delete-task-confirm" class="primary-button danger-button" type="button">确认删除</button>
         </div>
       </div>
     </dialog>
 
-    <dialog id="task-dialog" class="modal">
+    <dialog id="task-dialog" class="modal" aria-labelledby="task-form-title">
       <form id="task-form" method="dialog">
         <div class="modal-heading">
           <div>
@@ -1304,9 +1304,9 @@
       </form>
     </dialog>
 
-    <dialog id="prefs-dialog" class="modal settings-modal">
+    <dialog id="prefs-dialog" class="modal settings-modal" aria-labelledby="prefs-dialog-title">
       <div class="modal-heading settings-heading">
-        <h2>设置</h2>
+        <h2 id="prefs-dialog-title">设置</h2>
         <button class="icon-button prefs-close" type="button" aria-label="关闭">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -1462,12 +1462,12 @@
       </div>
     </dialog>
 
-    <dialog id="import-preview-dialog" class="modal wide-modal">
+    <dialog id="import-preview-dialog" class="modal wide-modal" aria-labelledby="import-preview-title">
       <div class="import-preview-panel">
         <div class="modal-heading">
           <div>
             <span class="eyebrow">待办导入</span>
-            <h2>导入预览</h2>
+            <h2 id="import-preview-title">导入预览</h2>
           </div>
           <button id="import-preview-cancel-x" class="icon-button" type="button" aria-label="关闭">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1483,12 +1483,12 @@
       </div>
     </dialog>
 
-    <dialog id="writeback-preview-dialog" class="modal wide-modal">
+    <dialog id="writeback-preview-dialog" class="modal wide-modal" aria-labelledby="writeback-preview-title">
       <div class="import-preview-panel">
         <div class="modal-heading">
           <div>
             <span class="eyebrow">待办写回</span>
-            <h2>写回预览</h2>
+            <h2 id="writeback-preview-title">写回预览</h2>
           </div>
           <button id="writeback-preview-cancel-x" class="icon-button" type="button" aria-label="关闭">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1504,11 +1504,11 @@
       </div>
     </dialog>
 
-    <dialog id="file-pick-dialog" class="modal">
+    <dialog id="file-pick-dialog" class="modal" aria-labelledby="file-pick-title">
       <div class="modal-heading">
         <div>
           <span class="eyebrow">文件通道</span>
-          <h2>选择要注入的任务文件</h2>
+          <h2 id="file-pick-title">选择要注入的任务文件</h2>
         </div>
         <button id="file-pick-close" class="icon-button" type="button" aria-label="取消">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1524,7 +1524,7 @@
       </div>
     </dialog>
 
-    <dialog id="tab-dialog" class="modal">
+    <dialog id="tab-dialog" class="modal" aria-labelledby="tab-dialog-title">
       <form id="tab-form" method="dialog">
         <div class="modal-heading">
           <div>

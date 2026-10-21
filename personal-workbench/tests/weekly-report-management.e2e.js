@@ -643,6 +643,7 @@ async function run(name, flow) {
   const proxy = net.createServer((socket) => socket.destroy());
   try {
     fs.mkdirSync(ctx.home);
+    fs.mkdirSync(path.join(ctx.home, "Documents"));
     fs.mkdirSync(ctx.exports);
     fs.writeFileSync(tasksPath, JSON.stringify(ctx.tasks, null, 2));
     fs.writeFileSync(ctx.reportsPath, JSON.stringify([ctx.legacy], null, 2));

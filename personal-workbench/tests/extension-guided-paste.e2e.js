@@ -46,7 +46,7 @@ const FIXTURE = [
   "  var html = event.clipboardData ? (event.clipboardData.getData('text/html') || '') : '';",
   "  window.__pasteLog.push({ trusted: event.isTrusted, html: html });",
   "  if (!event.isTrusted) { event.preventDefault(); return; }",
-  "  var match = /<blue\\\\s+[^>]*data-id=\"([^\"]+)\"[^>]*data-label=\"([^\"]*)\"[^>]*>([\\\\s\\\\S]*?)<\\\\/blue>/i.exec(html);",
+  "  var match = /<blue\\s+[^>]*data-id=\"([^\"]+)\"[^>]*data-label=\"([^\"]*)\"[^>]*>([\\s\\S]*?)<\\/blue>/i.exec(html);",
   "  if (!match) return;",
   "  event.preventDefault();",
   "  var selection = window.getSelection();",

@@ -1992,7 +1992,7 @@ button { cursor: pointer; }
 }
 
 button, input, .tab-item { transition: color 180ms ease, background 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease; }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; } }
 @media (max-width: 1100px) {
   :root { --sidebar-width: 200px; }

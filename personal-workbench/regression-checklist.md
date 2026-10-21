@@ -32,6 +32,11 @@
 - [ ] 周报模板输出只经 `weekly-report-template.js`（`index.html` 在 `renderer.js` 之前加载它），renderer 不得再自行拼装表头/章节文本；主进程 `weeklyReportDefaults` 与 renderer 使用同一 `normalizeTemplate`。
 - [ ] `#report-template-dialog` 的 `data-template-field` / `data-template-table` / `data-template-column-*` 与 renderer 选择器一一对应；删除/应用模板确认统一复用 `#report-confirm-dialog`，不得再用 `window.confirm`。
 - [ ] `tests/diagnostics-contract.test.js` 保持 renderer 无任意路径/图片注入入口，模型请求不携带 tools/functions，诊断截图/布局快照不读取文本或输入值。
+- [ ] **孤儿测试接入（2026-10-21）**：`tests/safe-paths.test.js` 已接入 `npm test`；`tab-session-isolation`/`tab-session-migration`/`weekly-report-management`/`extension-guided-paste` 四个 E2E 已接入 `npm run test:e2e`。此前它们从未被任何 npm 脚本引用，回归无人察觉。新增测试文件必须同时接进脚本，否则等于没有。
+- [ ] **两个夹具缺陷已修，不要误判成产品缺陷（2026-10-21）**：
+  - `weekly-report-management.e2e.js`：夹具把 `USERPROFILE`/`HOME` 指向临时目录却只建了目录本身，Windows 下 `app.getPath("documents")` 展开 `%USERPROFILE%\Documents` 校验存在性，缺这一层会在导出前抛 `Failed to get 'documents' path`，保存对话框根本走不到，表现为「HTML 导出未落盘」。修复是夹具补建 `Documents` 子目录（反向验证：摘掉即复现原失败）。**产品侧无缺陷**，真实用户必有该路径；但产品确实没有 documents 取不到时的兜底，若将来要加属于增强而非回归。
+  - `extension-guided-paste.e2e.js`：夹具内联脚本的正则多转义一层，发到浏览器的是 `<\/blue>`，`\` 是转义后的反斜杠，其后的 `/` 提前结束正则字面量，余下 `blue>/i` 被当成标志位 → 解析期 `SyntaxError: Invalid regular expression flags`，**整个 `<script>` 从未执行**，粘贴监听器没挂上（`window.__pasteLog` 为 `undefined`），于是走默认粘贴、插入的是扩展原始 `<blue>` 而非夹具的 `<span class="blue-block">`，表现为 `location-mismatch`。修复是把四反斜杠改回两反斜杠。**产品侧无缺陷**。
+    排查教训：该夹具页面在 `HOST_MAIN` 另起的 `BrowserWindow` 里，挂在 Playwright `page` 上的 `pageerror` 监听**收不到**它的报错，当时的「零报错」是假阴性；正确做法是离线取出 served HTML 的 `<script>` 体做 `node --check`。
 
 ### 0.2 自动化冒烟（Playwright + playwright-core）
 - [ ] `npm i --no-save playwright-core` 后用 `_electron.launch({ args: ["."] })` 启动。
