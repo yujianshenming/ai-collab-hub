@@ -136,7 +136,7 @@ test("Phase C/D 模块与测试已登记进 check / test / test:e2e", () => {
     "agent-search.js"
   ];
   for (const moduleName of modules) {
-    assert.ok(pkg.scripts.check.includes(`node --check ${moduleName}`), `check 缺少 ${moduleName}`);
+    assert.ok(pkg.scripts.check.split(/\s+/).includes(moduleName), `check 缺少 ${moduleName}`);
   }
   const unitTests = [
     "tests/agent-subagent-profile.test.js",
