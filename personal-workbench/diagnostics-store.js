@@ -55,10 +55,6 @@ function matchesFilters(event, filters) {
   return true;
 }
 
-function eventBytes(event) {
-  return Buffer.byteLength(JSON.stringify(event), "utf8");
-}
-
 function dateFileName(timestamp = Date.now()) {
   return `events-${new Date(timestamp).toISOString().slice(0, 10)}.jsonl`;
 }

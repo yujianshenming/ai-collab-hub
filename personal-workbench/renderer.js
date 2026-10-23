@@ -5147,15 +5147,6 @@ function openPageFindReplacePanel(targetWebContentsId = 0) {
   return true;
 }
 
-function togglePageFindReplacePanel(targetWebContentsId = 0) {
-  if (!elements.pageFindReplacePanel?.hidden && !targetWebContentsId) {
-    elements.pageFindQuery?.focus();
-    elements.pageFindQuery?.select();
-    return;
-  }
-  openPageFindReplacePanel(targetWebContentsId);
-}
-
 function diagnosticsSafeUrl(value) {
   try {
     const parsed = new URL(String(value || ""));
@@ -7304,18 +7295,9 @@ function markAllSubtasksDone(subtasks, quantity) {
   return normalizeSubtasks(subtasks, quantity).map((subtask) => ({ ...subtask, status: "done" }));
 }
 
-function weekdayRank(weekday) {
-  const index = TODO_WEEKDAYS.indexOf(weekday);
-  return index >= 0 ? index : TODO_WEEKDAYS.length;
-}
-
 function sortTasksByWeekday(tasks) {
   // 兼容旧调用名：任务中心现按 dueDate + sortKey 排序
   return sortTasksForLane(tasks);
-}
-
-function nextSubtaskStatus(status) {
-  return status === "pending" ? "done" : status === "done" ? "unconfirmed" : status === "unconfirmed" ? "pending" : "running";
 }
 
 function subtaskStatusLabel(status) {
@@ -8433,15 +8415,6 @@ let openSubtaskPopoverTaskId = null;
 function closeAllSubtaskPopovers() {
   openSubtaskPopoverTaskId = null;
   document.querySelectorAll(".subtask-popover.open").forEach((pop) => pop.classList.remove("open"));
-}
-
-async function updateTaskSubtaskStatus(taskId, subtaskIndex, status) {
-  const task = weeklyTasks.find((candidate) => candidate.id === taskId);
-  if (!task) return;
-  const subtasks = normalizeSubtasks(task.subtasks, task.quantity).map((subtask) =>
-    subtask.index === subtaskIndex ? { ...subtask, status } : subtask
-  );
-  await updateTaskFields(taskId, { subtasks });
 }
 
 // 任务中心筛选状态（仅影响网格，不影响统计卡 / pipeline / 任务舱）

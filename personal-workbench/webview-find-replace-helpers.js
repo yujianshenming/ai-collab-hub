@@ -920,14 +920,6 @@
       if (!state.roleFailure) state.roleFailure = kind;
     }
 
-    function roleNodeCountIn(editor) {
-      try {
-        return editor.querySelectorAll(`${ROLE_TAG}[data-type="${ROLE_DATA_TYPE}"]`).length;
-      } catch {
-        return 0;
-      }
-    }
-
     /** Visible tag text anywhere in the document, i.e. the failure signature. */
     function hasVisibleTagLiteral() {
       try {
@@ -955,15 +947,6 @@
         }
       } catch {}
       return false;
-    }
-
-    function findRoleById(editor, id) {
-      try {
-        return [...editor.querySelectorAll('[data-type="role"], .blue-block')]
-          .find((n) => String(n.getAttribute("data-id") || "") === id) || null;
-      } catch {
-        return null;
-      }
     }
 
     /**

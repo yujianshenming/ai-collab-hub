@@ -277,7 +277,6 @@ module.exports = {
   normalizeTabId,
   tabSessionKey,
   partitionForTabId,
-  getPartitionForTabId: partitionForTabId,
   isTabSessionPartition,
   isWebTab,
   tabIdsFromList,

@@ -503,14 +503,6 @@ function tabSessionPartitionDirectory(tabId) {
   return path.join(app.getPath("sessionData"), "Partitions", partition.slice("persist:".length));
 }
 
-function tabIdFromSession(value) {
-  if (!value) return "";
-  for (const [tabId, state] of tabSessionStates) {
-    if (state.session === value) return tabId;
-  }
-  return "";
-}
-
 function sessionForTabId(tabId, { create = true } = {}) {
   const id = tabSessions.normalizeTabId(tabId);
   if (!id) return null;
@@ -623,16 +615,6 @@ function tabInfoForLocalServerToken(token) {
     tabId: context.tabId,
     webContentsId: 0
   };
-}
-
-function sessionForWebContents(contents) {
-  if (!contents || contents.isDestroyed?.() || !webviewContentsSet.has(contents)) return null;
-  try {
-    const current = contents.session;
-    if (current) return current;
-  } catch {}
-  const tabId = tabIdByWebContentsId.get(Number(contents.id));
-  return tabId ? sessionForTabId(tabId) : null;
 }
 
 function tabIdForWebContents(contents) {
@@ -1004,13 +986,6 @@ async function prepareTabSessions(list = []) {
       error: migrationErrors.join("; ") || migration?.error || manifest?.error || ""
     }
   };
-}
-
-async function ensureTabSessionReady(tab) {
-  if (!tabSessions.isWebTab(tab)) return { ok: true, sessions: [] };
-  if (!tabSessionsPrepared) return prepareTabSessions([tab]);
-  const result = await prepareTabSessions([tab]);
-  return result;
 }
 
 async function flushAllTabSessions() {
@@ -1786,10 +1761,6 @@ function updateTerminalSize(size = {}) {
   const rows = Number(size.rows);
   if (Number.isFinite(cols)) lastTerminalSize.cols = Math.max(20, cols);
   if (Number.isFinite(rows)) lastTerminalSize.rows = Math.max(6, rows);
-}
-
-function canLoadInWebview(url) {
-  return /^(https?|file|chrome-extension):\/\//i.test(url);
 }
 
 // ===== 上传拦截（缺陷 #2 重做）：CDP Page.setInterceptFileChooserDialog =====
