@@ -3698,6 +3698,11 @@ function homeworkInjectorToggleContentMode() {
     elements.aiGenerate.disabled = false;
     elements.aiDesc.disabled = false;
     if (nameHint) nameHint.textContent = "论文/报告完整模式留空时优先使用模型建议，失败时回退原始文件名。";
+    if (elements.namePolicy) {
+      const headingOption = elements.namePolicy.querySelector('option[value="heading"]');
+      if (headingOption) headingOption.disabled = true;
+      if (elements.namePolicy.value === "heading") elements.namePolicy.value = "ordinal";
+    }
     if (aiGenerateLabel) aiGenerateLabel.textContent = "浏览器模式下：填完批阅名称后自动点击平台「AI生成」按钮生成批阅描述";
     if (aiDescLabel) aiDescLabel.textContent = "API 模式下：创建后自动调用平台 AI 生成批阅描述（等效「AI生成」按钮，默认开启）";
     document.querySelectorAll('#homework-injector-view input[name="scorePolicy"]').forEach((input) => { input.disabled = false; });
@@ -3741,6 +3746,13 @@ function homeworkInjectorToggleContentMode() {
     if (documentRubric) {
       const source = document.querySelector('#homework-injector-view input[name="scorePolicy"][value="source"]');
       if (source) source.checked = true;
+    }
+    // 标题原文命名只在文档直注模式下可用：其他模式的题目没有文档标题可读。
+    if (elements.namePolicy) {
+      const headingOption = elements.namePolicy.querySelector('option[value="heading"]');
+      if (headingOption) headingOption.disabled = !documentRubric;
+      if (documentRubric && elements.namePolicy.value !== "heading") elements.namePolicy.value = "heading";
+      if (!documentRubric && elements.namePolicy.value === "heading") elements.namePolicy.value = "ordinal";
     }
   }
   homeworkInjectorToggleScorePolicy();
@@ -3881,7 +3893,10 @@ function renderHomeworkInjectorResult(result) {
       html += '<div class="hint">题干图片：已上传 ' + homeworkInjectorEscape(summary.imageUpload.uploaded) + " / " + homeworkInjectorEscape(summary.imageUpload.total) + " 张，已写入真实图片地址</div>";
     }
     if (summary.scoreItemNamePolicy) {
-      html += '<div class="hint">评分项名称策略：' + homeworkInjectorEscape(summary.scoreItemNamePolicy === "type" ? "按题型命名" : "第N题") + "</div>";
+      const namePolicyLabel = summary.scoreItemNamePolicy === "type"
+        ? "按题型命名"
+        : (summary.scoreItemNamePolicy === "heading" ? "标题原文" : "第N题");
+      html += '<div class="hint">评分项名称策略：' + homeworkInjectorEscape(namePolicyLabel) + "</div>";
     }
     if (summary.contentMode === "questions-only") {
       html += '<div class="hint">仅题目模式：未生成评分标准；如需评分，可重新切换为完整模式。</div>';

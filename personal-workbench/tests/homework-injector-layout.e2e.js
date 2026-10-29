@@ -402,12 +402,19 @@ async function waitForDownloadFile(filePath, expected, timeoutMs = 8000) {
     console.log("PASS 原生视图就绪（真实 IPC 模型/密钥状态 + 夹具引擎，无 iframe）");
     passed += 1;
 
+    await scenario("内容模式默认按文档直接注入", async () => {
+      assert.equal(await page.locator("#contentMode").inputValue(), "document-rubric", "首次进入视图时内容模式应默认按文档直接注入");
+      assert.equal(await page.locator("#namePolicy").inputValue(), "heading", "文档直注模式下命名策略应默认标题原文");
+    });
     await scenario("默认模型为 gpt-5.6-luna（夹具 config/IPC/UI）", async () => {
       assert.equal(models.defaultModel, DEFAULT_MODEL, "getHomeworkInjectorModels.defaultModel 应为 gpt-5.6-luna");
       assert.ok(models.models.includes(DEFAULT_MODEL));
       assert.equal(await page.locator("#model").inputValue(), DEFAULT_MODEL);
     });
     await scenario("手选模型后刷新模型列表保留选择", async () => {
+      // 内容模式默认是「按文档直接注入」，该模式不调用大模型、#model 被禁用；
+      // 本场景要操作 #model，先切回完整模式。
+      await page.locator("#contentMode").selectOption("full");
       const alternative = models.models.find((model) => model !== models.defaultModel && model !== DEFAULT_MODEL);
       assert.ok(alternative, "夹具模型列表应有备选模型");
       await page.locator("#model").selectOption(alternative);
@@ -415,6 +422,14 @@ async function waitForDownloadFile(filePath, expected, timeoutMs = 8000) {
       // 等待刷新 continuation 更新 DOM（按钮先禁用后恢复），避免读到刷新前的旧选择。
       await waitForUi(page, () => document.querySelectorAll("#model option").length > 1 && !document.querySelector("#refreshModelsBtn")?.disabled);
       assert.equal(await page.locator("#model").inputValue(), alternative);
+    });
+    await scenario("命名策略随内容模式联动标题原文", async () => {
+      await page.locator("#type").selectOption("paper");
+      await page.locator("#contentMode").selectOption("document-rubric");
+      assert.equal(await page.locator("#namePolicy").inputValue(), "heading");
+      await page.locator("#contentMode").selectOption("full");
+      assert.equal(await page.locator("#namePolicy").inputValue(), "ordinal");
+      assert.equal(await page.locator('#namePolicy option[value="heading"]').evaluate((el) => el.disabled), true, "非文档直注模式下标题原文不可选");
     });
     await scenario("1600px 宽屏左设置右结果", () => assertLayout(page, 1600, 2));
     await scenario("平台/模型设置独立分组", async () => {
