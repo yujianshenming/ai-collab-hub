@@ -12,7 +12,9 @@ const {
   runInject,
   normalizeInjectionContentMode,
   mergeRubricDocuments,
-  buildDefaultReviewDescription
+  buildDefaultReviewDescription,
+  normalizeQuestionNamePolicy,
+  assignScoreItemNames
 } = require('../integrations/homework-injector/core');
 
 const paperUrl = 'https://hike-teaching-center.polymas.com/agent-course-full/course/resource/paper/create?agentId=a&libraryId=l&businessId=b&agentCode=exam_paper';
@@ -514,4 +516,60 @@ test('文档直注模式图片仍追加到题干末尾', async () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const DUP_HEADING_DOCUMENT = `# 测试评分细则
+
+全卷 100 分
+
+### 计算题（50分）
+
+**题目**：计算题
+
+1. 求 f(1)。
+
+**参考答案**：1。
+
+**得分点**：
+- 算对得分（50分）
+
+### 计算题（50分）
+
+**题目**：计算题
+
+2. 求 f(2)。
+
+**参考答案**：2。
+
+**得分点**：
+- 算对得分（50分）
+`;
+
+test('标题原文命名策略使用文档标题而非第N题', async () => {
+  const { platformItems } = await injectDocumentRubric(MULTI_SUB_DOCUMENT, { namePolicy: 'heading' });
+  assert.equal(platformItems[0].scoreItemName, '第一大题：单选题第1至3题');
+});
+
+test('文档直注模式未指定命名策略时默认用标题原文', async () => {
+  const { platformItems } = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  assert.equal(platformItems[0].scoreItemName, '第一大题：单选题第1至3题');
+});
+
+test('标题重名时补序号区分', async () => {
+  const { platformItems } = await injectDocumentRubric(DUP_HEADING_DOCUMENT, { namePolicy: 'heading' });
+  assert.deepEqual(platformItems.map(item => item.scoreItemName), ['计算题', '计算题2']);
+});
+
+test('question 上没有 rubricDocument 时 heading 策略回退为第N题', () => {
+  const items = [{ scoreItemName: '第1题', questionStem: '求导' }];
+  assignScoreItemNames(items, [{ no: '1', text: '求导' }], 'heading');
+  assert.equal(items[0].scoreItemName, '第1题');
+  assert.equal(items[0].sourceNo, '1');
+});
+
+test('normalizeQuestionNamePolicy 接受标题原文别名', () => {
+  assert.equal(normalizeQuestionNamePolicy('heading'), 'heading');
+  assert.equal(normalizeQuestionNamePolicy('标题原文'), 'heading');
+  assert.equal(normalizeQuestionNamePolicy('ordinal'), 'ordinal');
+  assert.equal(normalizeQuestionNamePolicy(''), 'ordinal');
 });

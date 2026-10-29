@@ -69,7 +69,10 @@ function canonicalQuestionNo(value) {
 
 function normalizeQuestionNamePolicy(value) {
   const policy = String(value || '').trim().toLowerCase();
-  return ['type', 'question-type', 'by-type', 'typed'].includes(policy) ? 'type' : 'ordinal';
+  if (['type', 'question-type', 'by-type', 'typed'].includes(policy)) return 'type';
+  // 文档直注模式用文档标题原文命名评分项，不改写成"第N题"。
+  if (['heading', 'title', 'doc-heading', '标题', '标题原文'].includes(policy)) return 'heading';
+  return 'ordinal';
 }
 
 function stripDisplayExtension(value) {
@@ -147,13 +150,22 @@ function assignScoreItemNames(scoreItems, questions, policy = 'ordinal') {
   const qs = Array.isArray(questions) ? questions : [];
   const byNo = new Map(qs.map(q => [canonicalQuestionNo(q.no), q]));
   const typeCounters = new Map();
+  // 标题原文可能重复（同一文档里两个"计算题"），记下已用次数给第二个及之后补序号。
+  const headingCounters = new Map();
   items.forEach((item, index) => {
     const canonical = canonicalQuestionNo(item.scoreItemName);
     const q = byNo.get(canonical) || qs[index] || {};
     const no = canonicalQuestionNo(q.no || canonical || String(index + 1));
     const classification = classifyQuestionType(q.richStemText || q.text || item.questionStem || '');
+    const headingName = normalized === 'heading'
+      ? String((q.rubricDocument && q.rubricDocument.name) || '').trim()
+      : '';
     let display;
-    if (normalized === 'type' && classification.key !== 'other' && classification.confidence >= 0.7) {
+    if (headingName) {
+      const count = (headingCounters.get(headingName) || 0) + 1;
+      headingCounters.set(headingName, count);
+      display = count > 1 ? `${headingName}${count}` : headingName;
+    } else if (normalized === 'type' && classification.key !== 'other' && classification.confidence >= 0.7) {
       const count = (typeCounters.get(classification.key) || 0) + 1;
       typeCounters.set(classification.key, count);
       display = `${classification.label}${count}`;
@@ -1037,7 +1049,7 @@ function applySourceRichStems(scoreItems, questions, assetMap, options = {}) {
  * @param {number} [p.batch]
  * @param {string} [p.name] 手动名称
  * @param {string} [p.description] 手动批阅描述；未提供时使用确定性默认描述
- * @param {string} [p.namePolicy] 评分项名称 ordinal|type
+ * @param {string} [p.namePolicy] 评分项名称 ordinal|type|heading
  * @param {string} [p.keepJson] 复用生成结果文件
  * @param {boolean} [p.aiGenerate] 浏览器模式点击平台 AI生成
  * @param {string} [p.attachFile]
@@ -1669,7 +1681,7 @@ async function runInject(p) {
       allowUnresolved: mode === 'llm-only',
       stemFromRich: !documentRubric
     });
-    assignScoreItemNames(scoreItems, mergedQ.questions, p.namePolicy || p.scoreItemNamePolicy || 'ordinal');
+    assignScoreItemNames(scoreItems, mergedQ.questions, p.namePolicy || p.scoreItemNamePolicy || (documentRubric ? 'heading' : 'ordinal'));
   }
 
   const cleanName = (n) => String(n || '').replace(/[（(]\d{1,2}-\d{1,2}\s*[~～\-至到]+\s*\d{1,2}-\d{1,2}[）)]/g, '').replace(/\s+$/, '').trim();
@@ -1776,7 +1788,7 @@ async function runInject(p) {
           documents: (mergedQ.rubricDocuments || []).map(doc => ({ name: doc.name, questionCount: doc.questionCount }))
         }
         : summarizeRubricQuality(scoreItems)),
-    scoreItemNamePolicy: type === 'thesis' ? null : (normalizeQuestionNamePolicy(p.namePolicy || p.scoreItemNamePolicy || 'ordinal'))
+    scoreItemNamePolicy: type === 'thesis' ? null : (normalizeQuestionNamePolicy(p.namePolicy || p.scoreItemNamePolicy || (documentRubric ? 'heading' : 'ordinal')))
   };
   if (p.out) {
     fs.writeFileSync(path.resolve(p.out), JSON.stringify(payload, null, 2), 'utf8');
