@@ -21,6 +21,7 @@ const { fillForm } = require('./lib/browserFill');
 const { createAgent, updateAgent, uploadImageAssets, parseAgentCoursePath } = require('./lib/polymasClient');
 const {
   renderRichBlocks,
+  escapeHtml,
   removeLeadingQuestionMarker
 } = require('./lib/docxAssets');
 const {
@@ -632,6 +633,48 @@ function trimRichBlocksToStem(blocks) {
   return out;
 }
 
+/**
+ * 按评分细则文档的原始标题行切富文本块。
+ *
+ * splitRichQuestions 依赖“第N题”这类题号标记，而文档作者常用“单选题”“计算题第1题”
+ * 这类自由标题，这时没有任何标记可匹配，图片会全部落空。这里用解析器已经记下的
+ * sourceHeading 定位每道题的标题块，再切到下一道题的标题块为止。
+ */
+function splitRichQuestionsByHeading(blocks, rubricQuestions) {
+  const source = Array.isArray(blocks) ? blocks : [];
+  const questions = Array.isArray(rubricQuestions) ? rubricQuestions : [];
+  if (!source.length || !questions.length) return new Map();
+  const normalize = value => String(value || '').replace(/^\s*#{1,6}\s+/u, '').replace(/\s+/gu, '').trim();
+
+  // 先把每道题的标题定位到富文本块下标，按文档顺序向后找，避开重名标题误匹配
+  const anchors = [];
+  let cursor = 0;
+  for (const question of questions) {
+    const target = normalize(question && question.sourceHeading);
+    if (!target) return new Map();
+    const found = source.findIndex((block, index) => index >= cursor && normalize(block && block.text) === target);
+    if (found < 0) return new Map();
+    anchors.push({ no: canonicalQuestionNo(question.no), blockIndex: found });
+    cursor = found + 1;
+  }
+
+  const result = new Map();
+  anchors.forEach((anchor, index) => {
+    const next = anchors[index + 1];
+    const slice = source.slice(anchor.blockIndex + 1, next ? next.blockIndex : source.length).map(block => ({
+      ...block,
+      assetIds: Array.isArray(block.assetIds) ? [...block.assetIds] : []
+    }));
+    const stemBlocks = trimRichBlocksToStem(slice);
+    const imageRefs = [...new Set(stemBlocks.flatMap(block => block.assetIds || []))];
+    const text = stemBlocks.map(block => String(block.text || '').trim()).filter(Boolean).join('\n');
+    if (text || imageRefs.length) {
+      result.set(anchor.no, { no: anchor.no, markerStyle: 'heading', richBlocks: stemBlocks, imageRefs, text });
+    }
+  });
+  return result;
+}
+
 /** 按 Mammoth 富文本块切题，保留题干中的图片及其原始前后顺序。 */
 function splitRichQuestions(blocks) {
   const source = Array.isArray(blocks) ? blocks : [];
@@ -862,6 +905,13 @@ function mergeRubricDocuments(parsedFiles) {
     splitRichQuestions(file.richBlocks || []).forEach(question => {
       if (!richByNo.has(question.no)) richByNo.set(question.no, question);
     });
+    // 自由标题文档没有“第N题”标记，标记切题拿不到任何题干，此时改按文档标题切，
+    // 否则图片资产虽然提取成功却落不到任何一道题上。
+    if (!parsed.questions.some(question => richByNo.has(canonicalQuestionNo(question.no)))) {
+      splitRichQuestionsByHeading(file.richBlocks || [], parsed.questions).forEach((question, no) => {
+        if (!richByNo.has(no)) richByNo.set(no, question);
+      });
+    }
     const ocrImageRefs = file.ocrImageRefsByQuestion && typeof file.ocrImageRefsByQuestion === 'object'
       ? file.ocrImageRefsByQuestion
       : {};
@@ -901,11 +951,39 @@ function sourceQuestionMap(questions) {
   return new Map((questions || []).map(q => [canonicalQuestionNo(q.no), q]));
 }
 
+/** 标题与题干首行的比较键：去掉空白、加粗符号、冒号前缀和首尾标点。 */
+function headingCompareKey(value) {
+  return String(value || '')
+    .replace(/[*_`]/gu, '')
+    .replace(/\s+/gu, '')
+    .replace(/^[^：:]{0,12}[：:]/u, '')
+    .replace(/^[【（(\[]+|[】）)\]。，,；;：:]+$/gu, '')
+    .trim();
+}
+
+/**
+ * 把评分细则文档的纯文本题干渲染成 HTML 段落。
+ *
+ * 平台富文本字段是否把纯文本换行渲染成换行无法在本地验证，且 browserFill 在题干含图片时
+ * 会整段按 HTML 粘贴、使纯文本换行塌掉；统一渲染成段落是目前唯一已被证实能正确换行的形式。
+ * 题干首行常常是标题本身的重复（文档作者在 `题目：` 后又抄了一遍标题），与标题相同时丢弃。
+ */
+function renderPlainStemHtml(stem, headingName) {
+  const headingKey = headingCompareKey(headingName);
+  const lines = String(stem || '').split('\n').map(line => line.trim()).filter(Boolean);
+  if (headingKey && lines.length && headingCompareKey(lines[0]) === headingKey) lines.shift();
+  return lines.map(line => `<p>${escapeHtml(line)}</p>`).join('');
+}
+
 /** 用源 DOCX 的富文本题干覆盖/补齐模型题干，确保图片不会被模型改写成占位符。 */
 function applySourceRichStems(scoreItems, questions, assetMap, options = {}) {
   const map = sourceQuestionMap(questions);
   const allowUnresolved = options.allowUnresolved === true;
   const useRich = options.useRich !== false;
+  // 文档直注模式的题干以文档原文为准：富文本块只贡献图片，不参与题干文字。
+  // 富文本块按“第N题”标记切分，而评分细则正文里的 1. 2. 23. 是题干文字不是题目边界，
+  // 用它覆盖会把整段题干截成第一个小题。
+  const stemFromRich = options.stemFromRich !== false;
   (scoreItems || []).forEach(item => {
     const no = canonicalQuestionNo(item.sourceNo || item.scoreItemName);
     const q = map.get(no);
@@ -915,7 +993,16 @@ function applySourceRichStems(scoreItems, questions, assetMap, options = {}) {
     item.questionType = item.questionType || classification.key;
     item.questionTypeLabel = item.questionTypeLabel || classification.label;
     if (Array.isArray(q.imageRefs) && q.imageRefs.length) item.imageRefs = [...q.imageRefs];
-    if (useRich && Array.isArray(q.richBlocks) && q.richBlocks.length) {
+    if (useRich && !stemFromRich) {
+      const plainHtml = renderPlainStemHtml(item.questionStem, q.rubricDocument && q.rubricDocument.name);
+      const imageBlocks = (Array.isArray(q.imageRefs) ? q.imageRefs : []).map(id => ({
+        html: `<p><img src="docx-image://${id}" data-docx-asset="${id}" /></p>`,
+        text: '',
+        assetIds: [id]
+      }));
+      const imageHtml = imageBlocks.length ? renderRichBlocks(imageBlocks, assetMap || {}, { allowUnresolved }) : '';
+      item.questionStem = `${plainHtml}${imageHtml}`;
+    } else if (useRich && Array.isArray(q.richBlocks) && q.richBlocks.length) {
       const html = renderRichBlocks(q.richBlocks, assetMap || {}, { allowUnresolved });
       if (html) item.questionStem = html;
     } else if (useRich && Array.isArray(q.imageRefs) && q.imageRefs.length) {
@@ -1579,7 +1666,8 @@ async function runInject(p) {
   if (type !== 'thesis' && scoreItems.length) {
     applySourceRichStems(scoreItems, mergedQ.questions, imageUpload.map, {
       useRich: mode !== 'llm-only',
-      allowUnresolved: mode === 'llm-only'
+      allowUnresolved: mode === 'llm-only',
+      stemFromRich: !documentRubric
     });
     assignScoreItemNames(scoreItems, mergedQ.questions, p.namePolicy || p.scoreItemNamePolicy || 'ordinal');
   }
@@ -1792,5 +1880,5 @@ module.exports = {
   compactPromptText, buildScoreBatchText,
   extractQuestionStemOnly, buildQuestionOnlyScoreItems,
   buildFallbackScoreItem, normalizeGeneratedScoreItem, normalizeGeneratedScoreItems,
-  mergeRubricDocuments
+  mergeRubricDocuments, applySourceRichStems
 };

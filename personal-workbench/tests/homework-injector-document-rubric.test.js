@@ -107,6 +107,112 @@ test('文档评分细则题头兼容 OCR 章节连接符', () => {
   assert.equal(parsed.questions[0].no, '10-1');
 });
 
+test('文档评分细则接受任意文字的 Markdown 题目标题，按出现顺序补题号', () => {
+  const text = `# 《电路原理》A卷 · 评分细则
+
+### 单选题（20分）
+
+**题目**：选出正确项。
+
+**参考答案**：A。
+
+**得分点**：
+- 逐小题计分（20分）
+
+### 计算题第1题（10分）
+
+**题目**：求等效电阻。
+
+**参考答案**：\`R=2Ω\`。
+
+**得分点**：
+- 写出串并联关系（4分）
+- 算出结果并带单位（6分）
+`;
+  const parsed = parseRubricDocument(text);
+  assert.equal(parsed.questions.length, 2);
+  assert.equal(parsed.questions[0].no, '1');
+  assert.equal(parsed.questions[0].name, '单选题');
+  assert.equal(parsed.questions[0].score, 20);
+  assert.equal(parsed.questions[1].no, '2');
+  assert.equal(parsed.questions[1].name, '计算题第1题');
+  assert.equal(parsed.questions[1].score, 10);
+  assert.equal(parsed.calculatedTotal, 30);
+});
+
+test('自由标题补号不会与文档里的显式题号冲突', () => {
+  const text = `### 第1题（5分）
+
+题目：求电压。
+答案：2V。
+得分点：
+- 写出欧姆定律（5分）
+
+### 综合应用题（3分）
+
+题目：分析电路。
+答案：见解析。
+得分点：
+- 分析思路正确（3分）
+`;
+  const parsed = parseRubricDocument(text);
+  assert.deepEqual(parsed.questions.map(q => q.no), ['1', '2']);
+  assert.equal(parsed.questions[1].name, '综合应用题');
+});
+
+test('非 Markdown 标题的普通文本行不会被当成题目标题', () => {
+  const text = `本卷合计 10 分
+### 第1题（10分）
+
+题目：求电流。
+答案：1A。
+得分点：
+- 列出方程（10分）
+`;
+  const parsed = parseRubricDocument(text);
+  assert.equal(parsed.questions.length, 1);
+  assert.equal(parsed.questions[0].no, '1');
+});
+
+test('自由标题文档按标题切题，图片资产仍能落到对应题目', () => {
+  const text = `### 单选题（20分）
+
+题目：单选题
+
+原卷单选题如下。
+
+参考答案：A。
+
+得分点：
+- 逐小题计分（20分）
+
+### 计算题第1题（10分）
+
+题目：计算题
+
+如图所示电路。
+
+参考答案：R=2Ω。
+
+得分点：
+- 写出串并联关系（10分）
+`;
+  const richBlocks = [
+    { html: '<p>### 单选题（20分）</p>', text: '### 单选题（20分）', assetIds: [] },
+    { html: '<p>题目：单选题</p>', text: '题目：单选题', assetIds: [] },
+    { html: '<p><img src="docx-image://img-a" data-docx-asset="img-a" /></p>', text: '', assetIds: ['img-a'] },
+    { html: '<p>参考答案：A。</p>', text: '参考答案：A。', assetIds: [] },
+    { html: '<p>### 计算题第1题（10分）</p>', text: '### 计算题第1题（10分）', assetIds: [] },
+    { html: '<p>题目：计算题</p>', text: '题目：计算题', assetIds: [] },
+    { html: '<p><img src="docx-image://img-b" data-docx-asset="img-b" /></p>', text: '', assetIds: ['img-b'] },
+    { html: '<p>参考答案：R=2Ω。</p>', text: '参考答案：R=2Ω。', assetIds: [] }
+  ];
+  const merged = mergeRubricDocuments([{ name: 'free.md', text, richBlocks }]);
+  assert.deepEqual(merged.questions.map(q => q.no), ['1', '2']);
+  assert.deepEqual(merged.questions[0].imageRefs, ['img-a']);
+  assert.deepEqual(merged.questions[1].imageRefs, ['img-b']);
+});
+
 test('文档评分细则在得分点缺失或合计不一致时拒绝写入', () => {
   const missing = DOCUMENT.replace('- 写出欧姆定律（2分）', '- 写出欧姆定律');
   assert.throws(() => parseRubricDocument(missing), /缺少有效分值/);
@@ -257,4 +363,155 @@ test('文档评分细则模式固定使用源文档分值', async () => {
     }),
     /必须使用“源文档分值”/
   );
+});
+
+// ===== Task 1: 文档直注模式题干按原文注入 =====
+
+const MULTI_SUB_DOCUMENT = `# 测试评分细则
+
+全卷 100 分
+
+### 第一大题：单选题第1至3题（100分）
+
+**题目**：单选题第1至3题
+
+1. 【单选题】甲是（  ）. A. 对  B. 错
+
+2. 【单选题】乙是（  ）. A. 对  B. 错
+
+3. 【单选题】丙是（  ）. A. 对  B. 错
+
+**参考答案**：1 选 A。2 选 B。3 选 A。
+
+**得分点**：
+- 第 1 小题选 A（40分）
+- 第 2 小题选 B（30分）
+- 第 3 小题选 A（30分）
+`;
+
+/** 跑一次 document-rubric 的 api 注入，返回写入平台的 scoreItems。 */
+async function injectDocumentRubric(documentText, extra = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homework-stem-'));
+  const file = path.join(root, 'rubric.md');
+  fs.writeFileSync(file, documentText, 'utf8');
+  let createOptions = null;
+  try {
+    const result = await runInject({
+      filePath: file,
+      url: paperUrl,
+      type: 'paper',
+      mode: 'api',
+      contentMode: 'document-rubric',
+      createAgent: async options => {
+        createOptions = options;
+        return { instanceNid: 'instance-test', desc: '' };
+      },
+      ...extra
+    });
+    return {
+      platformItems: createOptions.businessConfig.compositionGradingConfig.scoreItem.scoreItems,
+      result
+    };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('文档直注模式题干保留全部小题，不被富文本块切短', async () => {
+  const { platformItems } = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  const stem = platformItems[0].questionStem;
+  assert.match(stem, /甲是/);
+  assert.match(stem, /乙是/);
+  assert.match(stem, /丙是/);
+});
+
+test('文档直注模式题干去掉与标题重复的首行', async () => {
+  const { platformItems } = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  const stem = platformItems[0].questionStem;
+  assert.doesNotMatch(stem, /^\s*(?:<p>)?单选题第1至3题/);
+});
+
+test('文档直注模式题干按行渲染为 HTML 段落并转义元字符', async () => {
+  const text = MULTI_SUB_DOCUMENT.replace(
+    '3. 【单选题】丙是（  ）. A. 对  B. 错',
+    '3. 【单选题】设 x < 0 且 a & b，丙是（  ）. A. 对  B. 错'
+  );
+  const { platformItems } = await injectDocumentRubric(text);
+  const stem = platformItems[0].questionStem;
+  assert.match(stem, /<p>/);
+  assert.match(stem, /x &lt; 0/);
+  assert.match(stem, /a &amp; b/);
+  assert.doesNotMatch(stem, /x < 0/);
+});
+
+test('题目字段只有标题一行时题干为空而非写入标题', async () => {
+  const text = `# 测试评分细则
+
+全卷 100 分
+
+### 单选题（100分）
+
+**题目**：单选题
+
+**参考答案**：A。
+
+**得分点**：
+- 选对得分（100分）
+`;
+  const { platformItems } = await injectDocumentRubric(text);
+  assert.equal(String(platformItems[0].questionStem || '').trim(), '');
+});
+
+test('文档直注模式图片仍追加到题干末尾', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homework-stem-img-'));
+  const figures = path.join(root, 'figures');
+  fs.mkdirSync(figures);
+  // 1x1 PNG，仅用于让 markdown 解析器产出真实图片资产
+  fs.writeFileSync(path.join(figures, 'a.png'), Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  ));
+  const file = path.join(root, 'rubric.md');
+  fs.writeFileSync(file, `# 测试评分细则
+
+全卷 100 分
+
+### 单选题（100分）
+
+**题目**：单选题
+
+原卷单选题如下。
+
+![单选题原卷](figures/a.png)
+
+**参考答案**：A。
+
+**得分点**：
+- 选对得分（100分）
+`, 'utf8');
+  let createOptions = null;
+  try {
+    await runInject({
+      filePath: file,
+      url: paperUrl,
+      type: 'paper',
+      mode: 'api',
+      contentMode: 'document-rubric',
+      uploadImageAssets: async assets => ({
+        map: Object.fromEntries(assets.map(asset => [asset.id, { ossUrl: 'https://cdn/a.png' }])),
+        uploaded: assets.length,
+        total: assets.length,
+        bytes: 0
+      }),
+      createAgent: async options => {
+        createOptions = options;
+        return { instanceNid: 'instance-test', desc: '' };
+      }
+    });
+    const stem = createOptions.businessConfig.compositionGradingConfig.scoreItem.scoreItems[0].questionStem;
+    assert.match(stem, /<img[^>]+https:\/\/cdn\/a\.png/);
+    assert.match(stem, /原卷单选题如下/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
