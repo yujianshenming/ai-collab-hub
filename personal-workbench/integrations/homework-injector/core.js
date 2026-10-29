@@ -151,7 +151,9 @@ function assignScoreItemNames(scoreItems, questions, policy = 'ordinal') {
   const byNo = new Map(qs.map(q => [canonicalQuestionNo(q.no), q]));
   const typeCounters = new Map();
   // 标题原文可能重复（同一文档里两个"计算题"），记下已用次数给第二个及之后补序号。
+  // 补出来的号还要避开文档里本来就叫"计算题2"的标题，否则照样产生两个同名评分项。
   const headingCounters = new Map();
+  const usedHeadingNames = new Set();
   items.forEach((item, index) => {
     const canonical = canonicalQuestionNo(item.scoreItemName);
     const q = byNo.get(canonical) || qs[index] || {};
@@ -162,9 +164,15 @@ function assignScoreItemNames(scoreItems, questions, policy = 'ordinal') {
       : '';
     let display;
     if (headingName) {
-      const count = (headingCounters.get(headingName) || 0) + 1;
+      let count = (headingCounters.get(headingName) || 0) + 1;
+      let candidate = count > 1 ? `${headingName}${count}` : headingName;
+      while (usedHeadingNames.has(candidate)) {
+        count += 1;
+        candidate = `${headingName}${count}`;
+      }
       headingCounters.set(headingName, count);
-      display = count > 1 ? `${headingName}${count}` : headingName;
+      usedHeadingNames.add(candidate);
+      display = candidate;
     } else if (normalized === 'type' && classification.key !== 'other' && classification.confidence >= 0.7) {
       const count = (typeCounters.get(classification.key) || 0) + 1;
       typeCounters.set(classification.key, count);
@@ -917,13 +925,12 @@ function mergeRubricDocuments(parsedFiles) {
     splitRichQuestions(file.richBlocks || []).forEach(question => {
       if (!richByNo.has(question.no)) richByNo.set(question.no, question);
     });
-    // 自由标题文档没有“第N题”标记，标记切题拿不到任何题干，此时改按文档标题切，
-    // 否则图片资产虽然提取成功却落不到任何一道题上。
-    if (!parsed.questions.some(question => richByNo.has(canonicalQuestionNo(question.no)))) {
-      splitRichQuestionsByHeading(file.richBlocks || [], parsed.questions).forEach((question, no) => {
-        if (!richByNo.has(no)) richByNo.set(no, question);
-      });
-    }
+    // 文档评分细则按标题分题，标题才是题目边界；而 splitRichQuestions 认的“第N题”标记
+    // 在这里会把题干正文里的 1. 2. 23. 这些小题编号当成边界，于是图片要么落不到任何题上，
+    // 要么落到隔壁题上。所以按标题切出来的结果优先，标题定位失败时才退回标记切题。
+    splitRichQuestionsByHeading(file.richBlocks || [], parsed.questions).forEach((question, no) => {
+      richByNo.set(no, question);
+    });
     const ocrImageRefs = file.ocrImageRefsByQuestion && typeof file.ocrImageRefsByQuestion === 'object'
       ? file.ocrImageRefsByQuestion
       : {};
@@ -964,11 +971,15 @@ function sourceQuestionMap(questions) {
 }
 
 /** 标题与题干首行的比较键：去掉空白、加粗符号、冒号前缀和首尾标点。 */
-function headingCompareKey(value) {
-  return String(value || '')
+function headingCompareKey(value, options = {}) {
+  // 标题常带“第一大题：”这类前缀，去掉后才能和题干首行比对；
+  // 但题干正文里的“1．计算题：”是题干自己的内容，照样剥前缀会把整行误判成重复标题删掉。
+  const stripLeadingLabel = options.stripLeadingLabel === true;
+  let text = String(value || '')
     .replace(/[*_`]/gu, '')
-    .replace(/\s+/gu, '')
-    .replace(/^[^：:]{0,12}[：:]/u, '')
+    .replace(/\s+/gu, '');
+  if (stripLeadingLabel) text = text.replace(/^[^：:]{0,12}[：:]/u, '');
+  return text
     .replace(/^[【（(\[]+|[】）)\]。，,；;：:]+$/gu, '')
     .trim();
 }
@@ -981,9 +992,15 @@ function headingCompareKey(value) {
  * 题干首行常常是标题本身的重复（文档作者在 `题目：` 后又抄了一遍标题），与标题相同时丢弃。
  */
 function renderPlainStemHtml(stem, headingName) {
-  const headingKey = headingCompareKey(headingName);
+  // 标题剥前缀后与首行比一次，不剥再比一次：两种写法的重复标题都要去掉，
+  // 但只认整行相同，不让剥前缀的结果去吃掉题干正文。
+  const headingKey = headingCompareKey(headingName, { stripLeadingLabel: true });
+  const rawHeadingKey = headingCompareKey(headingName);
   const lines = String(stem || '').split('\n').map(line => line.trim()).filter(Boolean);
-  if (headingKey && lines.length && headingCompareKey(lines[0]) === headingKey) lines.shift();
+  if (lines.length) {
+    const firstKey = headingCompareKey(lines[0]);
+    if ((headingKey && firstKey === headingKey) || (rawHeadingKey && firstKey === rawHeadingKey)) lines.shift();
+  }
   return lines.map(line => `<p>${escapeHtml(line)}</p>`).join('');
 }
 

@@ -585,3 +585,229 @@ test('导出 Markdown 标题用标题原文', async () => {
   assert.match(result.rubricMarkdown, /### 第一大题：单选题第1至3题（100分）/);
   assert.doesNotMatch(result.rubricMarkdown, /### 第1题（100分）/);
 });
+
+test('大题题干含小题编号时图片仍归属该题', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homework-stem-sub-img-'));
+  const figures = path.join(root, 'figures');
+  fs.mkdirSync(figures);
+  fs.writeFileSync(path.join(figures, 'z.png'), Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  ));
+  const file = path.join(root, 'rubric.md');
+  fs.writeFileSync(file, `# 测试评分细则
+
+全卷 100 分
+
+### 第一大题：单选题第1至3题（100分）
+
+**题目**：单选题第1至3题
+
+1. 【单选题】甲是（  ）. A. 对  B. 错
+
+2. 【单选题】乙是（  ）. A. 对  B. 错
+
+3. 【单选题】丙是（  ），如下图.
+
+![电路图](figures/z.png)
+
+**参考答案**：1 选 A。2 选 B。3 选 A。
+
+**得分点**：
+- 第 1 小题选 A（40分）
+- 第 2 小题选 B（30分）
+- 第 3 小题选 A（30分）
+`, 'utf8');
+  let createOptions = null;
+  try {
+    await runInject({
+      filePath: file,
+      url: paperUrl,
+      type: 'paper',
+      mode: 'api',
+      contentMode: 'document-rubric',
+      uploadImageAssets: async assets => ({
+        map: Object.fromEntries(assets.map(asset => [asset.id, { ossUrl: 'https://cdn/z.png' }])),
+        uploaded: assets.length,
+        total: assets.length,
+        bytes: 0
+      }),
+      createAgent: async options => {
+        createOptions = options;
+        return { instanceNid: 'instance-test', desc: '' };
+      }
+    });
+    const items = createOptions.businessConfig.compositionGradingConfig.scoreItem.scoreItems;
+    assert.equal(items.length, 1);
+    const stem = items[0].questionStem;
+    assert.match(stem, /丙是/, '题干应保留全部小题');
+    assert.match(stem, /<img[^>]+https:\/\/cdn\/z\.png/, '小题编号不得让图片落不到题目上');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('多个大题各自带图时图片不串题', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'homework-stem-multi-img-'));
+  const figures = path.join(root, 'figures');
+  fs.mkdirSync(figures);
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  fs.writeFileSync(path.join(figures, 'a.png'), png);
+  fs.writeFileSync(path.join(figures, 'b.png'), png);
+  const file = path.join(root, 'rubric.md');
+  fs.writeFileSync(file, `# 测试评分细则
+
+全卷 100 分
+
+### 第一大题：单选题第1至2题（50分）
+
+**题目**：单选题第1至2题
+
+1. 【单选题】甲是（  ）.
+
+2. 【单选题】乙是（  ），如下图.
+
+![甲图](figures/a.png)
+
+**参考答案**：1 选 A。2 选 B。
+
+**得分点**：
+- 第 1 小题选 A（25分）
+- 第 2 小题选 B（25分）
+
+### 第二大题：计算题（50分）
+
+**题目**：第二大题：计算题
+
+求下图阴影面积。
+
+![乙图](figures/b.png)
+
+**参考答案**：面积为 2。
+
+**得分点**：
+- 列式正确（25分）
+- 结果正确（25分）
+`, 'utf8');
+  let createOptions = null;
+  try {
+    await runInject({
+      filePath: file,
+      url: paperUrl,
+      type: 'paper',
+      mode: 'api',
+      contentMode: 'document-rubric',
+      uploadImageAssets: async assets => ({
+        map: Object.fromEntries(assets.map(asset => [asset.id, { ossUrl: `https://cdn/${asset.altText === '乙图' ? 'b' : 'a'}.png` }])),
+        uploaded: assets.length,
+        total: assets.length,
+        bytes: 0
+      }),
+      createAgent: async options => {
+        createOptions = options;
+        return { instanceNid: 'instance-test', desc: '' };
+      }
+    });
+    const items = createOptions.businessConfig.compositionGradingConfig.scoreItem.scoreItems;
+    assert.equal(items.length, 2);
+    assert.match(items[0].questionStem, /<img[^>]+https:\/\/cdn\/a\.png/, '第一大题应拿到自己的图');
+    assert.doesNotMatch(items[0].questionStem, /cdn\/b\.png/, '第一大题不得拿到第二大题的图');
+    assert.match(items[1].questionStem, /<img[^>]+https:\/\/cdn\/b\.png/, '第二大题应拿到自己的图');
+    assert.doesNotMatch(items[1].questionStem, /cdn\/a\.png/, '第二大题不得拿到第一大题的图');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('标题补序号后与文档里已有的同名标题不冲突', () => {
+  const cases = [
+    { names: ['计算题', '计算题', '计算题2'], label: '补号撞上后面的原名' },
+    { names: ['计算题2', '计算题', '计算题'], label: '补号撞上前面的原名' },
+    { names: ['计算题', '计算题', '计算题'], label: '三个同名' }
+  ];
+  for (const { names, label } of cases) {
+    const items = names.map((_, index) => ({ scoreItemName: `第${index + 1}题`, questionStem: '' }));
+    const questions = names.map((name, index) => ({ no: String(index + 1), rubricDocument: { name } }));
+    assignScoreItemNames(items, questions, 'heading');
+    const display = items.map(item => item.scoreItemName);
+    assert.equal(new Set(display).size, display.length, `${label}：不得产生两个同名评分项（${display.join('、')}）`);
+  }
+});
+
+test('题干首行只是碰巧含冒号时不得被当成重复标题删掉', async () => {
+  const text = `# 测试评分细则
+
+全卷 100 分
+
+### 求下列极限（100分）
+
+**题目**：求下列极限
+
+1．计算题：求下列极限 lim(x→0) sin x / x。
+
+2．计算题：求下列极限 lim(x→1) (x²−1)/(x−1)。
+
+**参考答案**：1 为 1。2 为 2。
+
+**得分点**：
+- 第 1 小题（50分）
+- 第 2 小题（50分）
+`;
+  const { platformItems } = await injectDocumentRubric(text);
+  const stem = platformItems[0].questionStem;
+  assert.match(stem, /计算题：求下列极限 lim\(x→0\)/, '首行含冒号不等于它就是重复标题');
+  assert.match(stem, /lim\(x→1\)/);
+});
+
+test('题干首行冒号后恰好与标题同字时不得整行删掉', async () => {
+  const text = `# 测试评分细则
+
+全卷 100 分
+
+### 求下列极限（100分）
+
+**题目**：1．计算题：求下列极限
+
+2．其中 x 趋于 0。
+
+**参考答案**：按洛必达法则。
+
+**得分点**：
+- 第 1 小题（50分）
+- 第 2 小题（50分）
+`;
+  const { platformItems } = await injectDocumentRubric(text);
+  const stem = platformItems[0].questionStem;
+  assert.match(stem, /计算题：求下列极限/, '只有整行与标题重复才算重复标题行');
+  assert.match(stem, /其中 x 趋于 0/);
+});
+
+test('导出 Markdown 再注入一次，题干与名称不漂移', async () => {
+  const first = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  const exported = first.result.rubricMarkdown;
+  const second = await injectDocumentRubric(exported);
+  assert.equal(
+    second.platformItems[0].scoreItemName,
+    first.platformItems[0].scoreItemName,
+    '名称往返后应保持不变'
+  );
+  assert.equal(
+    second.platformItems[0].questionStem,
+    first.platformItems[0].questionStem,
+    '题干往返后应保持不变'
+  );
+});
+
+// inject.js 是顶层 IIFE、无导出，无法在单测里跑起来，这里只能做源码级回归：
+// 一旦 CLI 把 namePolicy 写死成 ordinal，文档直注模式的标题原文默认值就永远走不到。
+test('CLI 不把 namePolicy 写死成 ordinal，否则文档直注默认值失效', () => {
+  const injectSource = fs.readFileSync(
+    path.join(__dirname, '..', 'integrations', 'homework-injector', 'inject.js'),
+    'utf8'
+  );
+  assert.doesNotMatch(injectSource, /namePolicy:\s*args\['name-policy'\]\s*\|\|\s*'ordinal'/);
+  assert.match(injectSource, /namePolicy:\s*args\['name-policy'\]/);
+});

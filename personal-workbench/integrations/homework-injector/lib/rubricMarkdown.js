@@ -119,6 +119,18 @@ function getQuestionStem(question, item) {
   return stripSourceHeader(source);
 }
 
+function stemFirstLineRepeatsTitle(stem, title) {
+  // 导出时 `**题目**：` 行写的是标题，而题干原文第一行常常也是同一句标题。
+  // 两处都写出去，导出的 md 再注入一次就会多出一行标题，往返就不闭环了。
+  const normalize = value => String(value || '').replace(/[*_`]/gu, '').replace(/\s+/gu, '').trim();
+  const firstLine = String(stem || '').split('\n').map(line => line.trim()).filter(Boolean)[0];
+  const key = normalize(firstLine);
+  const titleKey = normalize(title);
+  // 标题常带“第一大题：”这类前缀，题干里重复的那行往往没有；比对时把前缀也剥一次。
+  const titleKeyNoLabel = titleKey.replace(/^[^：:]{0,12}[：:]/u, '');
+  return Boolean(key) && (key === titleKey || key === titleKeyNoLabel);
+}
+
 function getQuestionTitle(question, item, no) {
   const raw = oneLine(question?.questionTitle || question?.title || question?.rubricDocument?.name || '');
   if (raw && raw !== `第${no}题` && raw !== `第${no}题：`) return raw;
@@ -136,11 +148,18 @@ function renderQuestion(item, question, index) {
     ? asDeductionLines(rubric, description)
     : (question?.rubricDocument ? normalizeList(question.rubricDocument.deductionPoints) : asDeductionLines(rubric, description));
   const notes = cleanText(rubric.reviewNotes || question?.rubricDocument?.notes || asReviewNotes(rubric, description));
-  const stem = getQuestionStem(question, item);
+  const title = getQuestionTitle(question, item, no);
+  const rawStem = getQuestionStem(question, item);
+  // 题干首行与标题重复时去掉那一行，使导出的 md 再注入一次仍得到同一份题干。
+  const stemLines = String(rawStem || '').split('\n');
+  const firstIndex = stemLines.findIndex(line => line.trim());
+  const stem = stemFirstLineRepeatsTitle(rawStem, title)
+    ? stemLines.slice(firstIndex + 1).join('\n').replace(/^\s*\n/u, '')
+    : rawStem;
   const lines = [
     `### ${question?.rubricDocument?.name || `第${no}题`}（${mark}分）`,
     '',
-    `**题目**：${getQuestionTitle(question, item, no)}`,
+    `**题目**：${title}`,
     stem,
     '',
     '**参考答案**：',

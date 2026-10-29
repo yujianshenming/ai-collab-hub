@@ -46,7 +46,7 @@ function printUsage() {
   --score    手动模式：未标分项默认分值
   --scores   手动模式：自定义分值表 "2-1:10,2-2:15"
   --score-policy source|manual|total（默认 source：优先使用文档分值，未标分用 --score 或 10）
-  --name-policy ordinal|type（默认 ordinal：第N题；type：选择题1/简答题1/计算题1）
+  --name-policy ordinal|type|heading（默认：文档直注模式用 heading 标题原文，其他模式用 ordinal 第N题；type：选择题1/简答题1/计算题1）
   --batch    paper 每批题数（默认小文档按题型；大文档/OCR 自动快速模式每批≤3）
   --llm-concurrency  大文档评分请求并发数（默认 2，范围 1-4）
   --rubric-timeout   单次评分请求超时毫秒数（默认大文档 45000）
@@ -83,7 +83,7 @@ function printUsage() {
     cookieFile: args.cookie,
     jwtFile: args.jwt,
     scorePolicy: args['score-policy'] || (Object.prototype.hasOwnProperty.call(args, 'total') ? 'total' : (args.score || args.scores ? 'manual' : 'source')),
-    namePolicy: args['name-policy'] || 'ordinal',
+    namePolicy: args['name-policy'],
     totalScore: Object.prototype.hasOwnProperty.call(args, 'total')
       ? (args.total === true ? 100 : Number(args.total))
       : undefined,
