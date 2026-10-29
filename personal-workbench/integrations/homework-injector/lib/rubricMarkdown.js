@@ -114,7 +114,8 @@ function asReviewNotes(rubric, description) {
 }
 
 function getQuestionStem(question, item) {
-  const source = question?.richStemText || question?.rubricDocument?.stem || question?.text || item?.questionStem || '';
+  // 文档直注模式以文档原文为准：richStemText 由富文本块切出，评分细则文档里会被小题编号截短。
+  const source = question?.rubricDocument?.stem || question?.richStemText || question?.text || item?.questionStem || '';
   return stripSourceHeader(source);
 }
 
@@ -137,7 +138,7 @@ function renderQuestion(item, question, index) {
   const notes = cleanText(rubric.reviewNotes || question?.rubricDocument?.notes || asReviewNotes(rubric, description));
   const stem = getQuestionStem(question, item);
   const lines = [
-    `### 第${no}题（${mark}分）`,
+    `### ${question?.rubricDocument?.name || `第${no}题`}（${mark}分）`,
     '',
     `**题目**：${getQuestionTitle(question, item, no)}`,
     stem,

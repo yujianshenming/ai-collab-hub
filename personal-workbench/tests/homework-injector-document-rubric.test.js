@@ -573,3 +573,15 @@ test('normalizeQuestionNamePolicy 接受标题原文别名', () => {
   assert.equal(normalizeQuestionNamePolicy('ordinal'), 'ordinal');
   assert.equal(normalizeQuestionNamePolicy(''), 'ordinal');
 });
+
+test('导出 Markdown 题干含全部小题', async () => {
+  const { result } = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  assert.match(result.rubricMarkdown, /甲是/);
+  assert.match(result.rubricMarkdown, /丙是/);
+});
+
+test('导出 Markdown 标题用标题原文', async () => {
+  const { result } = await injectDocumentRubric(MULTI_SUB_DOCUMENT);
+  assert.match(result.rubricMarkdown, /### 第一大题：单选题第1至3题（100分）/);
+  assert.doesNotMatch(result.rubricMarkdown, /### 第1题（100分）/);
+});
