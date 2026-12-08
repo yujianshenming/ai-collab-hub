@@ -4507,3 +4507,66 @@ body[data-theme] .task-rail {
   font-size: 11px;
   color: var(--text-3);
 }
+.auto-pending-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed var(--border);
+}
+.auto-pending-box[hidden] { display: none; }
+.auto-pending-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(99, 102, 241, 0.34);
+  background: rgba(99, 102, 241, 0.06);
+}
+.auto-dispatch-section {
+  margin-bottom: 12px;
+}
+.auto-dispatch-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+.auto-dispatch-sessions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.auto-dispatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  user-select: none;
+}
+.auto-dispatch-chip input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.auto-dispatch-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

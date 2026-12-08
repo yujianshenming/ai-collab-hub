@@ -1616,11 +1616,27 @@
         </header>
         <div class="automation-hub-tabs" role="tablist" aria-label="自动化视图">
           <button id="auto-tab-radar" class="automation-hub-tab is-active" type="button" role="tab" aria-selected="true" data-auto-panel="radar">子代理雷达 <span id="auto-tab-radar-count" class="auto-tab-pill">0</span></button>
+          <button id="auto-tab-dispatch" class="automation-hub-tab" type="button" role="tab" aria-selected="false" data-auto-panel="dispatch">批量派发</button>
           <button id="auto-tab-rules" class="automation-hub-tab" type="button" role="tab" aria-selected="false" data-auto-panel="rules">自动化规则</button>
           <button id="auto-tab-log" class="automation-hub-tab" type="button" role="tab" aria-selected="false" data-auto-panel="log">工作日志与动态 <span id="auto-tab-log-count" class="auto-tab-pill">0</span></button>
         </div>
         <section id="auto-panel-radar" class="automation-hub-panel">
+          <div id="auto-pending-actions" class="auto-pending-box" hidden></div>
           <div id="auto-radar-list" class="auto-radar-list"></div>
+        </section>
+        <section id="auto-panel-dispatch" class="automation-hub-panel" hidden>
+          <div class="auto-dispatch-section">
+            <div class="auto-dispatch-label">1. 选择参与并发的侧边栏会话（将按轮询均匀分发为子页面）</div>
+            <div id="auto-dispatch-sessions" class="auto-dispatch-sessions"></div>
+          </div>
+          <div class="auto-dispatch-section">
+            <div class="auto-dispatch-label">2. 粘贴待并发打开的任务链接（每行一个 http/https URL）</div>
+            <textarea id="auto-dispatch-urls" class="auto-dispatch-textarea" rows="5" placeholder="https://...&#10;https://...&#10;https://..."></textarea>
+          </div>
+          <div class="auto-log-toolbar">
+            <button id="auto-dispatch-run-btn" class="btn btn-cta" type="button">一键并发派发到所选会话</button>
+            <span id="auto-dispatch-hint" class="auto-radar-sub">派发后将自动在后台无损运行，并由子代理雷达追踪完成状态</span>
+          </div>
         </section>
         <section id="auto-panel-rules" class="automation-hub-panel" hidden>
           <div id="auto-rules-list" class="auto-rules-list"></div>
@@ -1628,6 +1644,7 @@
         <section id="auto-panel-log" class="automation-hub-panel" hidden>
           <div class="auto-log-toolbar">
             <button id="auto-copy-worklog-btn" class="btn btn-cta" type="button">一键复制周报要点</button>
+            <button id="auto-open-report-btn" class="btn btn-ghost" type="button">直达周报中心</button>
             <button id="auto-clear-log-btn" class="btn btn-ghost" type="button">清空记录</button>
           </div>
           <div id="auto-worklog-list" class="auto-log-list"></div>

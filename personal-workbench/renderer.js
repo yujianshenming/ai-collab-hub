@@ -211,16 +211,24 @@ const elements = {
   automationHubClose: document.querySelector("#automation-hub-close"),
   autoTabRadar: document.querySelector("#auto-tab-radar"),
   autoTabRadarCount: document.querySelector("#auto-tab-radar-count"),
+  autoTabDispatch: document.querySelector("#auto-tab-dispatch"),
   autoTabRules: document.querySelector("#auto-tab-rules"),
   autoTabLog: document.querySelector("#auto-tab-log"),
   autoTabLogCount: document.querySelector("#auto-tab-log-count"),
   autoPanelRadar: document.querySelector("#auto-panel-radar"),
+  autoPendingActions: document.querySelector("#auto-pending-actions"),
+  autoPanelDispatch: document.querySelector("#auto-panel-dispatch"),
+  autoDispatchSessions: document.querySelector("#auto-dispatch-sessions"),
+  autoDispatchUrls: document.querySelector("#auto-dispatch-urls"),
+  autoDispatchRunBtn: document.querySelector("#auto-dispatch-run-btn"),
+  autoDispatchHint: document.querySelector("#auto-dispatch-hint"),
   autoPanelRules: document.querySelector("#auto-panel-rules"),
   autoPanelLog: document.querySelector("#auto-panel-log"),
   autoRadarList: document.querySelector("#auto-radar-list"),
   autoRulesList: document.querySelector("#auto-rules-list"),
   autoWorklogList: document.querySelector("#auto-worklog-list"),
   autoCopyWorklogBtn: document.querySelector("#auto-copy-worklog-btn"),
+  autoOpenReportBtn: document.querySelector("#auto-open-report-btn"),
   autoClearLogBtn: document.querySelector("#auto-clear-log-btn"),
   tcPulseBar: document.querySelector("#tc-pulse-bar"),
   tcPulseToken: document.querySelector("#tc-pulse-token"),
@@ -3665,6 +3673,7 @@ async function refreshHomeworkVarianceJob() {
     const jobData = await varCall(window.workbench.getHomeworkVarianceJob(jobId));
     if (homeworkVarianceCurrentJobId !== jobId) return; /* 迟到响应：所属任务已被切换，丢弃（不渲染、不停轮询、不写详情缓存） */
     renderHomeworkVarianceResult(jobData);
+    if (typeof notifyAutomationVarianceJobState === "function") notifyAutomationVarianceJobState(jobData);
   } catch (error) {
     /* 瞬时失败不打断轮询，与源页面一致 */
   }
@@ -4461,9 +4470,15 @@ async function runHomeworkInjector() {
     if (!response?.success) throw new Error(response?.error || "注入失败");
     renderHomeworkInjectorResult(response.result);
     homeworkInjectorMarkLlmSavedAfterRun();
+    if (typeof notifyAutomationInjectorFinished === "function") {
+      notifyAutomationInjectorFinished({ ok: true, payload, result: response.result });
+    }
   } catch (error) {
     appendHomeworkInjectorLog("失败: " + (error?.message || error));
     setHomeworkInjectorRunStatus("执行失败", "error");
+    if (typeof notifyAutomationInjectorFinished === "function") {
+      notifyAutomationInjectorFinished({ ok: false, payload, error: String(error?.message || error) });
+    }
   } finally {
     elements.resultBox?.setAttribute("aria-busy", "false");
     homeworkInjectorRunning = false;
@@ -7804,16 +7819,8 @@ async function refreshTaskArtifacts(taskId, { force = false } = {}) {
 function handleTaskFolderChanged(payload = {}) {
   refreshRailTray();
   const folderPath = String(payload?.folderPath || pipelineState.taskFolder || "");
-  if (folderPath && automationStore?.isRuleEnabled("folder-auto-notify")) {
-    const folderName = folderPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || folderPath;
-    automationStore.appendLog({
-      ruleId: "folder-auto-notify",
-      level: "info",
-      title: `任务文件夹有新变动：${folderName}`,
-      detail: "已自动刷新产物列表，可直接在任务中心查看或解析"
-    });
-    persistAutomationState();
-    renderAutomationHubIfOpen();
+  if (folderPath && typeof inspectTaskFolderForAutomation === "function") {
+    void inspectTaskFolderForAutomation(folderPath);
   }
   if (!folderPath) return;
   const related = weeklyTasks.filter((task) =>
@@ -8120,6 +8127,9 @@ async function applyTaskCardDrop({ taskId, targetLane, beforeId = null, afterId 
   }
 
   await persistWeeklyTasks();
+  if (statusChanged && nextStatus === "completed" && typeof recordAutomationTaskCompleted === "function") {
+    recordAutomationTaskCompleted(task);
+  }
   if (statusChanged) {
     showToast(`已移至${targetLane === "done" ? "已完成" : targetLane === "unsubmitted" ? "未提交" : "待处理"}`, "success");
   }
@@ -8409,8 +8419,12 @@ async function updateTaskFields(id, fields) {
   if (Object.prototype.hasOwnProperty.call(next, "dueDate")) {
     next.dueDate = normalizeDueDate(next.dueDate);
   }
+  const wasCompleted = task.status === "completed";
   Object.assign(task, next);
   await persistWeeklyTasks();
+  if (!wasCompleted && task.status === "completed" && typeof recordAutomationTaskCompleted === "function") {
+    recordAutomationTaskCompleted(task);
+  }
   return weeklyTasks.find((candidate) => candidate.id === id) || null;
 }
 
@@ -11984,10 +11998,272 @@ function formatAutoRelativeTime(ts) {
   return `${Math.floor(diffMin / 60)} 小时前`;
 }
 
+const AUTOMATION_WEEKLY_REMIND_KEY = "workbench_automation_weekly_remind_v1";
+const automationNotifiedVarianceJobs = new Set();
+
+function recordAutomationTaskCompleted(task) {
+  if (!automationStore || !task) return;
+  const title = String(task.title || task.name || "").trim();
+  if (!title) return;
+  const meta = [task.school, task.course].filter(Boolean).join(" / ");
+  automationStore.appendWorklog({
+    source: "task",
+    session: meta || "本周任务",
+    summary: `完成任务「${title}」`
+  });
+  persistAutomationState();
+  updateAutomationRadarUi();
+  renderAutomationHubIfOpen();
+}
+
+function notifyAutomationInjectorFinished({ ok, payload, error = "" } = {}) {
+  if (!automationStore || !automationStore.isRuleEnabled("job-relay")) return;
+  const names = Array.isArray(payload?.sourceNames) && payload.sourceNames.length
+    ? payload.sourceNames.slice(0, 2).join("、")
+    : (payload?.name || "作业评分标准");
+  if (ok) {
+    automationStore.appendWorklog({
+      source: "homework-injector",
+      session: "作业注入",
+      summary: `完成评分标准注入「${names}」`
+    });
+    automationStore.pushPendingAction({
+      dedupeKey: `hi-done:${names}:${Math.floor(Date.now() / 10000)}`,
+      ruleId: "job-relay",
+      title: `作业注入已完成：${names}`,
+      detail: "建议点击前往任务中心或平台验收注入结果",
+      actionLabel: "前往作业注入查看",
+      targetModule: "homework-injector"
+    });
+    automationStore.appendLog({
+      ruleId: "job-relay",
+      level: "success",
+      title: `作业注入完成：${names}`,
+      detail: "已自动记入隐形工作日志"
+    });
+    persistAutomationState();
+    updateAutomationRadarUi();
+    renderAutomationHubIfOpen();
+    showToast(`✅ 作业注入完成：${names}（已自动记入工作日志）`, "success");
+  } else {
+    automationStore.appendLog({
+      ruleId: "job-relay",
+      level: "warn",
+      title: `作业注入失败：${names}`,
+      detail: String(error || "请检查 Cookie 或评分标准格式").slice(0, 100)
+    });
+    updateAutomationRadarUi();
+    renderAutomationHubIfOpen();
+  }
+}
+
+function notifyAutomationVarianceJobState(jobData) {
+  if (!automationStore || !automationStore.isRuleEnabled("job-relay") || !jobData?.job_id) return;
+  const status = String(jobData.status || "");
+  if (status !== "done" && status !== "error") return;
+  const key = `${jobData.job_id}:${status}`;
+  if (automationNotifiedVarianceJobs.has(key)) return;
+  automationNotifiedVarianceJobs.add(key);
+  const label = String(jobData.title || jobData.job_id);
+  if (status === "done") {
+    automationStore.appendWorklog({
+      source: "homework-variance",
+      session: "作业批阅",
+      summary: `完成作业批阅方差分析「${label}」`
+    });
+    automationStore.pushPendingAction({
+      dedupeKey: `hv-done:${jobData.job_id}`,
+      ruleId: "job-relay",
+      title: `批阅方差分析已完成：${label}`,
+      detail: "可一键直达查看分数方差分布或导出评分表 Excel",
+      actionLabel: "查看批阅结果",
+      targetModule: "homework-variance"
+    });
+    automationStore.appendLog({
+      ruleId: "job-relay",
+      level: "success",
+      title: `批阅方差完成：${label}`,
+      detail: "已自动记入隐形工作日志并生成验收接力卡"
+    });
+    persistAutomationState();
+    updateAutomationRadarUi();
+    renderAutomationHubIfOpen();
+    showToast(`✅ 批阅方差完成：${label}（Alt+A 查看接力）`, "success");
+  } else {
+    automationStore.appendLog({
+      ruleId: "job-relay",
+      level: "warn",
+      title: `批阅方差异常：${label}`,
+      detail: String(jobData.error || "后台批阅任务出错").slice(0, 100)
+    });
+    updateAutomationRadarUi();
+    renderAutomationHubIfOpen();
+  }
+}
+
+async function inspectTaskFolderForAutomation(folderPath) {
+  if (!automationStore || !automationStore.isRuleEnabled("folder-auto-notify") || !window.WorkbenchAutomation) return;
+  const folderName = String(folderPath || "").replace(/\\/g, "/").split("/").filter(Boolean).pop() || folderPath;
+  let newestFile = "";
+  try {
+    if (typeof window.workbench?.listTaskFiles === "function") {
+      const files = await window.workbench.listTaskFiles(folderPath);
+      if (Array.isArray(files) && files.length) {
+        const sorted = [...files].sort((a, b) => (Number(b?.mtimeMs) || 0) - (Number(a?.mtimeMs) || 0));
+        newestFile = String(sorted[0]?.name || sorted[0]?.path || "");
+      }
+    }
+  } catch {}
+  const classified = window.WorkbenchAutomation.classifyIncomingArtifact(newestFile);
+  automationStore.appendLog({
+    ruleId: "folder-auto-notify",
+    level: "info",
+    title: newestFile ? `入件识别：${newestFile}` : `任务文件夹变动：${folderName}`,
+    detail: classified.reason
+  });
+  if (newestFile) {
+    automationStore.pushPendingAction({
+      dedupeKey: `folder:${folderName}:${newestFile}`,
+      ruleId: "folder-auto-notify",
+      title: `检测到新材料：${newestFile}`,
+      detail: classified.reason,
+      actionLabel: classified.actionLabel,
+      targetModule: classified.targetModule
+    });
+  }
+  persistAutomationState();
+  updateAutomationRadarUi();
+  renderAutomationHubIfOpen();
+}
+
+function checkWeeklyReportAutopilot() {
+  if (!automationStore || !automationStore.isRuleEnabled("weekly-report-autopilot") || !window.WorkbenchAutomation) return;
+  const completedTasksCount = Array.isArray(weeklyTasks)
+    ? weeklyTasks.filter((t) => !t?.archived && t?.status === "completed").length
+    : 0;
+  const worklogCount = automationStore.getWorklog().length;
+  const lastKey = localStorage.getItem(AUTOMATION_WEEKLY_REMIND_KEY) || "";
+  const decision = window.WorkbenchAutomation.shouldSuggestWeeklyReportDraft({
+    now: Date.now(),
+    completedTasksCount,
+    worklogCount,
+    lastSuggestedWeekKey: lastKey
+  });
+  if (!decision.suggest) return;
+  localStorage.setItem(AUTOMATION_WEEKLY_REMIND_KEY, decision.weekKey);
+  automationStore.pushPendingAction({
+    dedupeKey: `weekly-report:${decision.weekKey}`,
+    ruleId: "weekly-report-autopilot",
+    title: `本周周报草稿已就绪（${completedTasksCount} 项完成任务 · ${worklogCount} 条日志）`,
+    detail: "点击一键复制本周成果要点并直达周报中心",
+    actionLabel: "复制要点并写周报",
+    targetModule: "weekly-report-sync"
+  });
+  updateAutomationRadarUi();
+  renderAutomationHubIfOpen();
+}
+
+function executeAutomationPendingAction(action) {
+  if (!action) return;
+  automationStore?.dismissPendingAction(action.id);
+  elements.automationHubDialog?.close();
+  if (action.targetModule === "homework-injector") {
+    activateTab(HOMEWORK_INJECTOR_ID);
+  } else if (action.targetModule === "homework-variance") {
+    activateTab(HOMEWORK_VARIANCE_ID);
+  } else if (action.targetModule === "weekly-report-sync") {
+    copyAutomationWorklog();
+    activateTab(WEEKLY_REPORT_ID);
+  } else {
+    activateTab(TASK_CENTER_ID);
+  }
+  updateAutomationRadarUi();
+}
+
+function renderDispatchPanel() {
+  if (!elements.autoDispatchSessions) return;
+  elements.autoDispatchSessions.innerHTML = "";
+  const webTabs = Array.isArray(tabs)
+    ? tabs.filter((t) => {
+        const type = t?.type || "web";
+        return type === "web" || type === "local-web";
+      })
+    : [];
+  if (!webTabs.length) {
+    const empty = document.createElement("div");
+    empty.className = "auto-radar-sub";
+    empty.textContent = "暂无可用的侧边栏网页会话，请先添加网页标签。";
+    elements.autoDispatchSessions.append(empty);
+    return;
+  }
+  webTabs.forEach((tab, idx) => {
+    const label = document.createElement("label");
+    label.className = "auto-dispatch-chip";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = tab.id;
+    checkbox.checked = idx < 5;
+    const span = document.createElement("span");
+    span.textContent = tab.name || tab.title || "网页会话";
+    label.append(checkbox, span);
+    elements.autoDispatchSessions.append(label);
+  });
+}
+
+function runAutomationBatchDispatch() {
+  if (!window.WorkbenchAutomation || !elements.autoDispatchSessions || !elements.autoDispatchUrls) return;
+  const sessionIds = [...elements.autoDispatchSessions.querySelectorAll('input[type="checkbox"]:checked')]
+    .map((el) => el.value)
+    .filter(Boolean);
+  const urls = String(elements.autoDispatchUrls.value || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const plan = window.WorkbenchAutomation.planBatchDispatch({ urls, sessionIds });
+  if (!plan.length) {
+    showToast("请至少选择 1 个会话并粘贴至少 1 条 http/https 链接", "error");
+    return;
+  }
+  let openedCount = 0;
+  for (const item of plan) {
+    const tab = tabs.find((candidate) => candidate.id === item.tabId);
+    if (!tab) continue;
+    const viewport = ensureTabViewportLoaded(tab.id);
+    if (!viewport || viewport.dataset.webDeferred === "true") continue;
+    ensureWebPages(tab);
+    const page = {
+      id: createStableTabId("page"),
+      name: item.url.replace(/^https?:\/\//i, "").slice(0, 32),
+      nameSource: "page",
+      url: item.url,
+      openedFrom: tab.activePageId || "home"
+    };
+    tab.pages.push(page);
+    mountWebPage(tab, page, viewport);
+    openedCount += 1;
+  }
+  if (openedCount > 0) {
+    saveTabs();
+    refreshVisiblePageTabRails();
+    updateTabLoadHud();
+    elements.autoDispatchUrls.value = "";
+    automationStore?.appendLog({
+      ruleId: "subpage-radar",
+      level: "success",
+      title: `批量派发 ${openedCount} 个子页面到 ${sessionIds.length} 个会话`,
+      detail: "子代理雷达已开始自动追踪所有派发页面的运行与完成状态"
+    });
+    updateAutomationRadarUi();
+    setAutomationHubPanel("radar");
+    showToast(`已并发派发 ${openedCount} 个子页面，雷达正在追踪结果`, "success");
+  }
+}
+
 function setAutomationHubPanel(panelKey) {
   automationActivePanel = panelKey;
   const pairs = [
     ["radar", elements.autoTabRadar, elements.autoPanelRadar],
+    ["dispatch", elements.autoTabDispatch, elements.autoPanelDispatch],
     ["rules", elements.autoTabRules, elements.autoPanelRules],
     ["log", elements.autoTabLog, elements.autoPanelLog]
   ];
@@ -11997,14 +12273,54 @@ function setAutomationHubPanel(panelKey) {
     tabEl?.setAttribute("aria-selected", String(active));
     if (panelEl) panelEl.hidden = !active;
   }
+  if (panelKey === "dispatch") renderDispatchPanel();
   renderAutomationHubContent();
 }
 
 function renderAutomationHubContent() {
   if (!automationStore) return;
   const summary = automationStore.getRadarSummary();
+  const pendingActions = automationStore.getPendingActions();
   if (elements.automationHubSub) {
-    elements.automationHubSub.textContent = `正在追踪 ${summary.totalTracked} 个页面 · ${summary.runningCount} 运行中 · ${summary.doneUnreadCount} 已出结果 · ${summary.attentionCount} 需介入`;
+    elements.automationHubSub.textContent = `正在追踪 ${summary.totalTracked} 个页面 · ${summary.runningCount} 运行中 · ${summary.doneUnreadCount} 已出结果 · ${pendingActions.length} 条待确认接力`;
+  }
+
+  if (elements.autoPendingActions) {
+    elements.autoPendingActions.innerHTML = "";
+    elements.autoPendingActions.hidden = pendingActions.length === 0;
+    for (const action of pendingActions) {
+      const card = document.createElement("div");
+      card.className = "auto-pending-item";
+      const meta = document.createElement("div");
+      meta.className = "auto-radar-meta";
+      const title = document.createElement("div");
+      title.className = "auto-radar-name";
+      title.textContent = `⚡ ${action.title}`;
+      const sub = document.createElement("div");
+      sub.className = "auto-radar-sub";
+      sub.textContent = action.detail || "点击一键接力执行";
+      meta.append(title, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "auto-radar-actions";
+      const goBtn = document.createElement("button");
+      goBtn.type = "button";
+      goBtn.className = "auto-mini-btn primary";
+      goBtn.textContent = action.actionLabel || "立即处理";
+      goBtn.addEventListener("click", () => executeAutomationPendingAction(action));
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "auto-mini-btn";
+      dismissBtn.textContent = "忽略";
+      dismissBtn.addEventListener("click", () => {
+        automationStore.dismissPendingAction(action.id);
+        updateAutomationRadarUi();
+        renderAutomationHubContent();
+      });
+      actions.append(goBtn, dismissBtn);
+      card.append(meta, actions);
+      elements.autoPendingActions.append(card);
+    }
   }
 
   if (elements.autoRadarList) {
@@ -12012,7 +12328,7 @@ function renderAutomationHubContent() {
     if (!summary.items.length) {
       const empty = document.createElement("div");
       empty.className = "auto-empty-state";
-      empty.textContent = "暂未监测到后台运行的网页子页面。打开侧边栏会话或子页面后，这里会自动追踪它们的运行与完成状态。";
+      empty.textContent = "暂未监测到后台运行的网页子页面。打开侧边栏会话或使用「批量派发」后，这里会自动追踪它们的运行与完成状态。";
       elements.autoRadarList.append(empty);
     } else {
       const chipText = { done: "已出结果", attention: "需介入", running: "运行中", idle: "已就绪" };
@@ -12110,7 +12426,7 @@ function renderAutomationHubContent() {
     if (!worklog.length && !logs.length) {
       const empty = document.createElement("div");
       empty.className = "auto-empty-state";
-      empty.textContent = "暂无记录。在雷达中点击「已阅并关闭」或触发文件夹/Token 哨兵时，这里会自动沉淀工作进展。";
+      empty.textContent = "暂无记录。完成本周任务、批阅/注入完结、或在雷达中点「已阅并关闭」时，这里会自动沉淀工作进展。";
       elements.autoWorklogList.append(empty);
     } else {
       for (const wl of worklog) {
@@ -12158,14 +12474,17 @@ function openAutomationHub(panelKey = "radar") {
 }
 
 function copyAutomationWorklog() {
-  if (!automationStore) return;
-  const text = automationStore.formatWorklogForWeeklyReport();
+  if (!automationStore || !window.WorkbenchAutomation) return;
+  const text = window.WorkbenchAutomation.buildAutomationReportDigest({
+    worklog: automationStore.getWorklog(),
+    weeklyTasks
+  });
   if (!text) {
-    showToast("当前还没有沉淀的工作日志要点", "error");
+    showToast("当前还没有已完成的任务或工作日志要点", "error");
     return;
   }
   navigator.clipboard?.writeText(text).then(() => {
-    showToast("已复制工作日志要点，可直接粘贴到周报中心", "success");
+    showToast("已复制本周成果要点（合并已完成任务 + 隐形日志），可直接粘贴到周报中心", "success");
   }).catch(() => {
     showToast("复制失败，请手动选中复制", "error");
   });
@@ -12178,9 +12497,15 @@ function setupAutomationHubUi() {
     if (event.target === elements.automationHubDialog) elements.automationHubDialog.close();
   });
   elements.autoTabRadar?.addEventListener("click", () => setAutomationHubPanel("radar"));
+  elements.autoTabDispatch?.addEventListener("click", () => setAutomationHubPanel("dispatch"));
   elements.autoTabRules?.addEventListener("click", () => setAutomationHubPanel("rules"));
   elements.autoTabLog?.addEventListener("click", () => setAutomationHubPanel("log"));
+  elements.autoDispatchRunBtn?.addEventListener("click", () => runAutomationBatchDispatch());
   elements.autoCopyWorklogBtn?.addEventListener("click", () => copyAutomationWorklog());
+  elements.autoOpenReportBtn?.addEventListener("click", () => {
+    elements.automationHubDialog?.close();
+    activateTab(WEEKLY_REPORT_ID);
+  });
   elements.autoClearLogBtn?.addEventListener("click", () => {
     if (!automationStore) return;
     automationStore.clearWorklog();
@@ -12191,6 +12516,7 @@ function setupAutomationHubUi() {
     showToast("已清空自动化工作日志与动态", "success");
   });
   updateAutomationRadarUi();
+  setTimeout(() => checkWeeklyReportAutopilot(), 2500);
 }
 
 setupAutomationHubUi();

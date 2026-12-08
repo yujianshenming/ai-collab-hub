@@ -49,6 +49,22 @@
       category: "report",
       defaultEnabled: true,
       mode: "auto"
+    }),
+    Object.freeze({
+      id: "job-relay",
+      name: "批阅/注入完结接力",
+      description: "作业注入或批阅方差后台任务完成时，自动沉淀工作日志并推送一键验收/导出卡片",
+      category: "pipeline",
+      defaultEnabled: true,
+      mode: "confirm"
+    }),
+    Object.freeze({
+      id: "weekly-report-autopilot",
+      name: "周五周报草稿提醒",
+      description: "每周五下午检测本周已完成任务与隐形日志，提醒一键合成周报要点并直达周报中心",
+      category: "report",
+      defaultEnabled: true,
+      mode: "confirm"
     })
   ]);
 
@@ -61,6 +77,119 @@
 
   const ATTENTION_TITLE_RE = /(报错|错误|失败|异常|超时|断开|登录已过期|请登录|验证|error|failed|timeout|502|503|504)/i;
   const DONE_TITLE_RE = /(已完成|完成|成功|生成完毕|评测完成|批阅完成|ready|completed|finished|done)/i;
+  const RUBRIC_FILE_RE = /(评分标准|评分细则|评分表|rubric|标准|打分表|量规)/i;
+  const HOMEWORK_BATCH_RE = /(作业|批阅|提交|学生|答卷|homework|submission|batch)/i;
+  const TRAINING_SCRIPT_RE = /(能力训练|实训|脚本|卡片|剧本|场景|对话|training|script|card)/i;
+
+  function classifyIncomingArtifact(fileName) {
+    const raw = String(fileName || "").trim();
+    const base = raw.replace(/\\/g, "/").split("/").pop() || raw;
+    const ext = (base.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
+    if (!base) {
+      return { kind: "generic", targetModule: "task-center", actionLabel: "前往任务中心查看", reason: "检测到新文件" };
+    }
+    if (RUBRIC_FILE_RE.test(base)) {
+      return {
+        kind: "rubric",
+        targetModule: "homework-injector",
+        actionLabel: "前往作业注入",
+        reason: `识别为评分标准文档（${base}），可直接导入作业注入`
+      };
+    }
+    if (ext === "zip" || ext === "rar" || ext === "7z" || HOMEWORK_BATCH_RE.test(base)) {
+      return {
+        kind: "homework-batch",
+        targetModule: "homework-variance",
+        actionLabel: "前往作业批阅",
+        reason: `识别为作业/提交包（${base}），可发起多轮批阅方差分析`
+      };
+    }
+    if (TRAINING_SCRIPT_RE.test(base)) {
+      return {
+        kind: "training-script",
+        targetModule: "task-center",
+        actionLabel: "打开任务舱生成卡片",
+        reason: `识别为能力训练/脚本材料（${base}），可在任务舱直接解析生成卡片`
+      };
+    }
+    return {
+      kind: "generic",
+      targetModule: "task-center",
+      actionLabel: "前往任务中心查看",
+      reason: `任务文件夹新增文件（${base}）`
+    };
+  }
+
+  function planBatchDispatch({ urls = [], sessionIds = [] } = {}) {
+    const cleanUrls = [];
+    for (const raw of Array.isArray(urls) ? urls : []) {
+      const text = String(raw || "").trim();
+      if (/^https?:\/\//i.test(text)) cleanUrls.push(text);
+    }
+    const cleanSessions = (Array.isArray(sessionIds) ? sessionIds : [])
+      .map((id) => String(id || "").trim())
+      .filter(Boolean);
+    if (!cleanUrls.length || !cleanSessions.length) return [];
+    return cleanUrls.map((url, idx) => ({
+      tabId: cleanSessions[idx % cleanSessions.length],
+      url,
+      index: idx
+    }));
+  }
+
+  function getIsoWeekKey(now = Date.now()) {
+    const d = new Date(now);
+    const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const dayNum = utc.getUTCDay() || 7;
+    utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
+    return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+  }
+
+  function shouldSuggestWeeklyReportDraft({
+    now = Date.now(),
+    completedTasksCount = 0,
+    worklogCount = 0,
+    lastSuggestedWeekKey = ""
+  } = {}) {
+    const d = new Date(now);
+    const day = d.getDay(); // 5 = Friday
+    const hour = d.getHours();
+    const totalItems = (Number(completedTasksCount) || 0) + (Number(worklogCount) || 0);
+    if (totalItems <= 0) return { suggest: false, weekKey: getIsoWeekKey(now) };
+    const weekKey = getIsoWeekKey(now);
+    if (lastSuggestedWeekKey === weekKey) return { suggest: false, weekKey };
+    const isFridayAfternoon = day === 5 && hour >= 14;
+    return { suggest: isFridayAfternoon, weekKey };
+  }
+
+  function buildAutomationReportDigest({ worklog = [], weeklyTasks = [] } = {}) {
+    const seen = new Set();
+    const lines = [];
+    const pushLine = (line) => {
+      const clean = String(line || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      lines.push(clean);
+    };
+
+    for (const task of Array.isArray(weeklyTasks) ? weeklyTasks : []) {
+      if (!task || task.archived || task.status !== "completed") continue;
+      const title = String(task.title || task.name || "").trim();
+      if (!title) continue;
+      const meta = [task.school, task.course].filter(Boolean).join(" / ");
+      pushLine(`- ${meta ? `[${meta}] ` : ""}${title}${task.note ? `（${String(task.note).trim()}）` : ""}`);
+    }
+
+    for (const item of Array.isArray(worklog) ? worklog : []) {
+      if (!item?.summary) continue;
+      const prefix = item.session ? `[${item.session}] ` : "";
+      pushLine(`- ${prefix}${String(item.summary).trim()}`);
+    }
+
+    return lines.join("\n");
+  }
 
   function makePageKey(tabId, pageId) {
     return `${String(tabId || "")}::${String(pageId || "")}`;
@@ -94,6 +223,7 @@
     const pages = new Map(); // pageKey -> { key, tabId, pageId, tabName, pageName, url, status, unread, detail, updatedAt, startedAt }
     const logs = Array.isArray(options.savedLogs) ? options.savedLogs.slice(0, maxLogs) : [];
     const worklog = Array.isArray(options.savedWorklog) ? options.savedWorklog.slice(0, maxWorklog) : [];
+    const pendingActions = []; // 待确认接力建议队列（安全护栏）
 
     function isRuleEnabled(ruleId) {
       return Boolean(rules[ruleId]?.enabled);
@@ -301,6 +431,34 @@
       logs.length = 0;
     }
 
+    function pushPendingAction(action) {
+      const title = String(action?.title || "").trim();
+      if (!title) return null;
+      const dedupeKey = String(action?.dedupeKey || "");
+      if (dedupeKey && pendingActions.some((item) => item.dedupeKey === dedupeKey)) return null;
+      const item = {
+        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        dedupeKey,
+        ruleId: String(action?.ruleId || "pipeline"),
+        title,
+        detail: String(action?.detail || "").trim(),
+        actionLabel: String(action?.actionLabel || "前往处理"),
+        targetModule: String(action?.targetModule || "task-center"),
+        payload: action?.payload && typeof action.payload === "object" ? action.payload : {},
+        timestamp: Number.isFinite(action?.timestamp) ? action.timestamp : Date.now()
+      };
+      pendingActions.unshift(item);
+      if (pendingActions.length > 12) pendingActions.length = 12;
+      return item;
+    }
+
+    function dismissPendingAction(actionId) {
+      const idx = pendingActions.findIndex((item) => item.id === actionId);
+      if (idx < 0) return false;
+      pendingActions.splice(idx, 1);
+      return true;
+    }
+
     return {
       isRuleEnabled,
       setRuleEnabled,
@@ -315,6 +473,9 @@
       removeTabPages,
       getRadarSummary,
       formatWorklogForWeeklyReport,
+      pushPendingAction,
+      dismissPendingAction,
+      getPendingActions: () => pendingActions.slice(),
       getLogs: () => logs.slice(),
       getWorklog: () => worklog.slice(),
       clearLogs,
@@ -420,6 +581,11 @@
     makePageKey,
     buildDefaultRuleState,
     classifyTitleSignal,
+    classifyIncomingArtifact,
+    planBatchDispatch,
+    getIsoWeekKey,
+    shouldSuggestWeeklyReportDraft,
+    buildAutomationReportDigest,
     createAutomationStore,
     SPA_STREAM_PROBE_SCRIPT,
     parseProbeConsoleMessage
