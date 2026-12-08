@@ -50,8 +50,8 @@ test("homework injector runs in-process through the workbench service layer", ()
   assert.match(index, /id="modelSettings"/);
   assert.match(index, /id="contentMode"/);
   assert.match(index, /id="downloadRubricBtn"/);
-  const injectorSection = index.slice(index.indexOf('id="homework-injector-view"'), index.indexOf('id="diagnostics-view"'));
-  assert.ok(injectorSection.length > 0 && index.indexOf('id="diagnostics-view"') > index.indexOf('id="homework-injector-view"'), "必须能定位注入器 section");
+  const injectorSection = index.slice(index.indexOf('id="homework-injector-view"'), index.indexOf('id="webview-stack"'));
+  assert.ok(injectorSection.length > 0 && index.indexOf('id="webview-stack"') > index.indexOf('id="homework-injector-view"'), "必须能定位注入器 section");
   assert.doesNotMatch(injectorSection, /homework-injector-frame|allow-downloads|sandbox=/, "注入器 section 不得再有 iframe 相关痕迹（批阅 iframe 的退役属 Step 4）");
 
   for (const retired of ["webui.js", "webui.html", "start-homework-injector.cmd", "package-share.ps1", "README-SHARE.md"]) {

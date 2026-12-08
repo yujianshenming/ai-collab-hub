@@ -245,7 +245,7 @@ test("chatCompletion 注入 retry policy 后只对 503 重试并返回成功", a
     res.end(chatPayload("retried"));
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
       getApiKey: () => FAKE_KEY,
@@ -274,7 +274,7 @@ test("streamChatCompletion 注入 retry policy 后只对 429 重试并保持流�
     res.end();
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
       getApiKey: () => FAKE_KEY,
@@ -297,7 +297,7 @@ test("streamChatCompletion 重试次数耗尽后不会递归重试", async () =>
     res.end(JSON.stringify({ error: "still temporary" }));
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
       getApiKey: () => FAKE_KEY,
@@ -654,7 +654,7 @@ test("streamChatCompletion 超时（timedOut）必须进入重试而不是直接
     res.end();
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
       getApiKey: () => FAKE_KEY,
@@ -681,7 +681,7 @@ test("streamChatCompletion 已输出增量后超时不得重试重发（防正�
     // 发完一段就静默，制造「已出内容后空闲超时」
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const deltas = [];
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
@@ -721,7 +721,7 @@ test("streamChatCompletion 传输中断必须透出错误码并进入重试", as
     res.end();
   });
   try {
-    const { createRetryPolicy } = require("../agent-retry-policy.js");
+    const { createRetryPolicy } = require("../llm-retry-policy.js");
     const client = createLlmClient({
       baseUrl: gateway.baseUrl,
       getApiKey: () => FAKE_KEY,
@@ -742,7 +742,7 @@ test("streamChatCompletion 传输中断必须透出错误码并进入重试", as
 // 这里用「已过截止时间」的 deadlineAt 来观察 —— 共享生效时第二次尝试的剩余总预算为负，
 // 空闲定时器立刻触发，整个调用会很快收口而不是每次尝试都重新等满 timeoutMs。
 test("streamChatCompletion 的总时长上限必须跨重试共享，而不是每次尝试重新计时", async () => {
-  const { createRetryPolicy } = require("../agent-retry-policy.js");
+  const { createRetryPolicy } = require("../llm-retry-policy.js");
   let requests = 0;
   const gateway = await startFakeGateway((req, res) => {
     requests += 1;

@@ -47,7 +47,7 @@ if (missingDomIds.length) {
 
 // 重点核查回归清单点名的几个 id（rightSidebarBody 前科、卡片舱新增）
 const criticalIds = [
-  "right-sidebar-body", "task-center-view", "nav-task-center", "sb-terminal",
+  "right-sidebar-body", "task-center-view", "nav-task-center",
   "rail-cards", "rail-cards-stream", "rail-cards-reparse"
 ];
 const criticalMissing = criticalIds.filter((id) => !htmlIds.has(id));

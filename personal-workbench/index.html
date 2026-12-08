@@ -8,9 +8,7 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>个人工作台</title>
-    <link rel="stylesheet" href="./node_modules/@xterm/xterm/css/xterm.css" />
     <link rel="stylesheet" href="./style.css" />
-    <link rel="stylesheet" href="./workflow-view.css" />
   </head>
   <body data-theme="morning">
     <div class="app-shell">
@@ -39,19 +37,6 @@
           <button id="nav-tokenbox" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/><path d="M18 6h2v2"/></svg>
             Token 统计
-          </button>
-          <button id="nav-diagnostics" class="nav-item" type="button" aria-label="打开日志大厅">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 8h10M7 12h6M7 16h8"/><circle cx="17" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
-            日志大厅
-            <span id="diagnostics-badge" class="badge-dot diagnostics-badge" hidden>0</span>
-          </button>
-          <button id="nav-workflow" class="nav-item" type="button" aria-label="打开工作流">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/><path d="M9 7h5a3 3 0 0 1 3 3v4"/><path d="m13 12 4 4 4-4"/></svg>
-            工作流
-          </button>
-          <button id="nav-agent-chat" class="nav-item" type="button" aria-label="打开对话">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>
-            对话
           </button>
           <button id="nav-homework-variance" class="nav-item" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h5M8 16h8"/><path d="m16 13 2 2 3-4"/></svg>
@@ -106,9 +91,6 @@
               <svg class="ic-stop" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
             <input id="address-input" type="url" aria-label="网址" />
-            <button id="page-find-replace-button" class="icon-button address-bar-action" type="button" title="查找并替换当前页面文字（Ctrl+H）" aria-label="查找并替换当前页面文字">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-            </button>
             <button id="go-button" class="go-button" type="button" aria-label="打开" title="打开">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -118,52 +100,18 @@
           </div>
           <div class="topbar-actions">
             <div id="extensions-bar" class="extensions-bar" aria-label="扩展工具栏"></div>
-            <button id="report-problem-button" class="btn btn-ghost btn-sm diagnostics-report-button" type="button" aria-label="采集当前工作台现场并准备共享给 Codex" title="先采集当前画面，再由你确认是否共享">给 Codex 看</button>
             <div id="menu-more" class="menu-more">
               <button id="menu-more-button" class="icon-button" type="button" aria-label="更多" title="更多" aria-expanded="false">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
               </button>
               <div id="menu-more-pop" class="menu-pop">
                 <button id="menu-prefs-button" type="button">设置</button>
-                <button id="menu-find-replace-button" type="button">查找并替换当前页面</button>
                 <button data-command="copy" type="button">复制</button>
                 <button data-command="paste" type="button">粘贴</button>
                 <button data-command="selectAll" type="button">全选</button>
                 <button id="menu-reload-button" type="button">重新加载页面</button>
               </div>
             </div>
-          </div>
-          <div id="page-find-replace-panel" class="page-find-replace-panel" role="dialog" aria-label="查找并替换当前页面文字" hidden>
-            <div class="page-find-replace-heading">
-              <strong>查找并替换</strong>
-              <button id="page-find-replace-close" class="icon-button" type="button" aria-label="关闭查找与替换" title="关闭">×</button>
-            </div>
-            <div class="page-find-replace-row">
-              <label class="page-find-replace-field">
-                <span>查找</span>
-                <input id="page-find-query" type="text" autocomplete="off" spellcheck="false" placeholder="输入要查找的文字" aria-label="查找文字" />
-              </label>
-              <div class="page-find-replace-nav" aria-label="匹配项导航">
-                <button id="page-find-previous" class="icon-button" type="button" aria-label="上一个匹配" title="上一个匹配">↑</button>
-                <button id="page-find-next" class="icon-button" type="button" aria-label="下一个匹配" title="下一个匹配">↓</button>
-              </div>
-            </div>
-            <div class="page-find-replace-row">
-              <label class="page-find-replace-field">
-                <span>替换为</span>
-                <input id="page-replace-value" type="text" autocomplete="off" spellcheck="false" placeholder="输入替换文字" aria-label="替换文字" />
-              </label>
-            </div>
-            <div class="page-find-role-row">
-              <button id="page-find-role-read" class="btn btn-ghost btn-sm" type="button">读取已复制角色</button>
-              <button id="page-find-role-clear" class="icon-button" type="button" aria-label="清除已读取角色" title="清除角色" hidden>×</button>
-              <span id="page-find-role-status" class="page-find-role-status" role="status" aria-live="polite">未读取角色</span>
-            </div>
-            <div class="page-find-replace-actions">
-              <button id="page-replace-one" class="btn btn-ghost btn-sm" type="button">替换当前</button>
-              <button id="page-replace-all" class="btn btn-cta btn-sm" type="button">全部替换</button>
-            </div>
-            <div id="page-find-replace-status" class="page-find-replace-status" role="status" aria-live="polite">输入要查找的文字</div>
           </div>
         </header>
 
@@ -949,113 +897,6 @@
           </div>
         </section>
 
-        <section id="diagnostics-view" class="diagnostics-view" aria-label="日志大厅">
-          <div class="diagnostics-page-head">
-            <div>
-              <span class="eyebrow">工作台诊断</span>
-              <h1>日志大厅与现场会诊</h1>
-              <p>查看本地事件，或把一次性现场快照限时共享给 Codex。</p>
-            </div>
-            <div class="diagnostics-page-actions">
-              <button id="diagnostics-capture-button" class="btn btn-teal" type="button" aria-label="重新采集当前工作台画面">重新采集当前画面</button>
-              <button id="diagnostics-clear-button" class="btn btn-ghost" type="button" aria-label="清理普通日志">清理普通日志</button>
-            </div>
-          </div>
-          <div class="diagnostics-summary-strip" aria-label="诊断概览">
-            <div class="diagnostics-summary-card"><span>当前状态</span><strong>按需采证</strong><small id="diagnostics-ai-status">正在读取 AI 配置…</small></div>
-            <div class="diagnostics-summary-card"><span>严重事件</span><strong>—</strong><small>等待主线接入实时统计</small></div>
-            <div class="diagnostics-summary-card"><span>证据范围</span><strong>15 分钟</strong><small>可在报告问题时调整</small></div>
-          </div>
-          <div class="diagnostics-layout">
-            <aside class="diagnostics-event-column" aria-label="日志时间线">
-              <form class="diagnostics-filter-bar" aria-label="日志筛选">
-                <label><span>级别</span><select id="diagnostics-filter-level" aria-label="按日志级别筛选"><option value="all">全部级别</option><option value="error">错误</option><option value="warn">警告</option><option value="info">信息</option><option value="debug">调试</option></select></label>
-                <label><span>来源</span><select id="diagnostics-filter-source" aria-label="按日志来源筛选"><option value="all">全部来源</option><option value="main">主进程</option><option value="renderer">工作台</option><option value="webview">网页标签</option><option value="system">系统</option></select></label>
-                <label><span>分类</span><select id="diagnostics-filter-category" aria-label="按日志分类筛选"><option value="all">全部分类</option><option value="runtime">运行时</option><option value="navigation">导航</option><option value="interaction">交互</option><option value="ai">AI</option><option value="storage">存储</option></select></label>
-                <label class="diagnostics-search-field"><span>搜索</span><input id="diagnostics-filter-search" type="search" placeholder="搜索事件、关联 ID" autocomplete="off" aria-label="搜索日志事件" /></label>
-              </form>
-              <div id="diagnostics-event-list" class="diagnostics-event-list" role="list" aria-live="polite"><div class="diagnostics-empty-state" role="status">暂无诊断事件。主线接入日志后将在此实时显示。</div></div>
-            </aside>
-            <div class="diagnostics-detail-column">
-              <article id="diagnostics-event-detail" class="diagnostics-panel diagnostics-event-detail" aria-label="日志事件详情">
-                <div class="diagnostics-panel-heading"><div><span class="eyebrow">事件详情</span><h2>选择一条事件</h2></div><span class="diagnostics-muted-label">只读</span></div>
-                <p class="diagnostics-placeholder-copy">从左侧时间线选择事件后，这里会显示时间、来源、关联信息和脱敏详情。</p>
-              </article>
-              <section class="diagnostics-panel diagnostics-incident-panel" aria-label="问题证据">
-                <div class="diagnostics-panel-heading"><div><span class="eyebrow">问题证据</span><h2>当前现场</h2></div><label class="diagnostics-lookback-control"><span>回看</span><select id="diagnostics-lookback" aria-label="选择日志回看时间"><option value="5">最近 5 分钟</option><option value="15" selected>最近 15 分钟</option><option value="30">最近 30 分钟</option></select></label></div>
-                <textarea id="diagnostics-incident-description" rows="3" maxlength="4000" placeholder="可选：描述你看到的现象和期望结果。不要粘贴密钥或隐私数据。" aria-label="现场问题描述（可选）"></textarea>
-                <div class="diagnostics-evidence-options"><label><input id="diagnostics-screenshot-toggle" type="checkbox" checked /> 共享截图</label><label><input id="diagnostics-source-toggle" type="checkbox" checked /> 共享相关源码片段</label><span class="diagnostics-privacy-note">共享前可预览；网页正文和表单值不会进入结构化证据</span></div>
-                <div class="diagnostics-share-row">
-                  <div><strong id="diagnostics-share-status" role="status" aria-live="polite">未共享给 Codex</strong><small>平时保持关闭；共享后 10 分钟自动失效，不允许远程控制。</small></div>
-                  <div class="diagnostics-share-actions"><button id="diagnostics-share-button" class="btn btn-teal" type="button" aria-label="把当前现场共享给 Codex 十分钟" disabled>共享给 Codex 10 分钟</button><button id="diagnostics-revoke-share-button" class="btn btn-ghost" type="button" aria-label="立即停止向 Codex 共享当前现场" disabled>停止共享</button></div>
-                </div>
-                <div class="diagnostics-incident-actions"><button id="diagnostics-analyze-button" class="btn btn-teal" type="button" aria-label="使用 AI 分析当前证据" disabled>请求 AI 分析</button><button id="diagnostics-cancel-button" class="btn btn-ghost" type="button" aria-label="取消 AI 分析" disabled>取消分析</button><button id="diagnostics-finalize-button" class="btn btn-ghost" type="button" aria-label="生成最终修复建议" disabled>生成修复建议</button></div>
-              </section>
-              <div class="diagnostics-evidence-grid">
-                <figure id="diagnostics-screenshot-preview" class="diagnostics-panel diagnostics-screenshot-preview" aria-label="截图预览"><div class="diagnostics-panel-heading"><h2>截图预览</h2><span class="diagnostics-muted-label">未采集</span></div><div class="diagnostics-screenshot-placeholder">采集问题后显示当前工作台画面</div></figure>
-                <section class="diagnostics-panel diagnostics-chat-panel" aria-label="AI 诊断对话"><div class="diagnostics-panel-heading"><h2>AI 诊断对话</h2><span class="diagnostics-muted-label">按需调用</span></div><div id="diagnostics-chat" class="diagnostics-chat" role="log" aria-live="polite">请先采集证据，再向 AI 描述问题。</div><div class="diagnostics-chat-compose"><textarea id="diagnostics-chat-input" rows="2" maxlength="12000" placeholder="补充你观察到的现象，或追问 AI…" aria-label="诊断追问"></textarea><button id="diagnostics-chat-send" class="btn btn-ghost btn-sm" type="button" aria-label="发送诊断追问">发送追问</button></div></section>
-              </div>
-              <article id="diagnostics-report" class="diagnostics-panel diagnostics-report" aria-label="修复建议报告"><div class="diagnostics-panel-heading"><h2>修复建议</h2><span class="diagnostics-muted-label">等待 AI 分析</span></div><div class="diagnostics-report-placeholder">报告会区分已确认事实、推断根因、复现步骤、最小修复方案和回归测试。</div><div class="diagnostics-report-actions"><button id="diagnostics-copy-json" class="btn btn-ghost btn-sm" type="button" aria-label="复制诊断证据 JSON">复制证据 JSON</button><button id="diagnostics-copy-report" class="btn btn-ghost btn-sm" type="button" aria-label="复制修复建议报告">复制修复建议</button><button id="diagnostics-export-button" class="btn btn-ghost btn-sm" type="button" aria-label="导出诊断证据包">导出诊断包</button></div></article>
-            </div>
-          </div>
-        </section>
-
-        <section id="workflow-view" class="workflow-view" aria-label="工作流">
-          <div class="workflow-page-head"><div><span class="eyebrow">自动化</span><h1>工作流</h1><p>保存、执行和调度本地工作流。调度仅在应用运行时生效，错过不补跑。</p></div><div class="workflow-actions"><button id="workflow-new" class="btn btn-teal" type="button">新建工作流</button><button id="workflow-refresh" class="btn btn-ghost" type="button">刷新</button></div></div>
-          <div class="workflow-layout"><aside class="workflow-list-panel"><label class="workflow-search"><span>搜索</span><input id="workflow-search" type="search" placeholder="名称或标签" aria-label="搜索工作流"></label><div id="workflow-list" role="list" class="workflow-list"></div></aside><main class="workflow-editor-panel"><div class="workflow-editor-meta"><input id="workflow-name" aria-label="工作流名称" placeholder="工作流名称"><span id="workflow-version" class="workflow-muted">未保存</span></div><textarea id="workflow-yaml" aria-label="工作流 YAML" spellcheck="false" placeholder="name: my-workflow&#10;steps:&#10;  - id: step1&#10;    tool: read_file&#10;    args: {path: example.txt}"></textarea><div id="workflow-validation" class="workflow-validation" role="status"></div><div class="workflow-editor-actions"><button id="workflow-validate" class="btn btn-ghost" type="button">校验</button><button id="workflow-save" class="btn btn-teal" type="button">保存</button><button id="workflow-delete" class="btn btn-danger" type="button">删除</button></div><section class="workflow-run-panel" aria-label="执行工作流"><h2>执行</h2><div id="workflow-inputs" class="workflow-inputs"></div><div class="workflow-run-actions"><button id="workflow-run" class="btn btn-teal" type="button">运行</button><button id="workflow-pause" class="btn btn-ghost" type="button">暂停</button><button id="workflow-resume" class="btn btn-ghost" type="button">恢复</button><button id="workflow-cancel" class="btn btn-danger" type="button">取消</button></div><pre id="workflow-run-status" class="workflow-run-status" role="status">尚未运行</pre><div id="workflow-run-detail" class="workflow-run-detail" aria-live="polite"></div></section><section class="workflow-history-panel" aria-label="执行历史"><h2>历史</h2><div id="workflow-history" class="workflow-history"></div></section><section class="workflow-schedule-panel" aria-label="调度"><h2>调度</h2><div class="workflow-schedule-form"><input id="workflow-schedule-cron" aria-label="Cron 表达式" placeholder="*/5 * * * *"><button id="workflow-schedule-create" class="btn btn-ghost" type="button">添加调度</button></div><div id="workflow-schedules" class="workflow-schedules"></div></section><section class="workflow-generate-panel" aria-label="AI 生成"><h2>AI 生成草稿</h2><textarea id="workflow-requirement" aria-label="工作流需求" rows="3" placeholder="描述要自动化的操作"></textarea><button id="workflow-generate" class="btn btn-ghost" type="button">生成 YAML 草稿</button></section></main></div>
-        </section>
-
-        <section id="agent-chat-view" class="agent-chat-view" aria-label="对话">
-          <div class="agent-chat-layout">
-            <aside class="agent-chat-sessions" aria-label="会话列表">
-              <div class="agent-chat-sessions-head">
-                <strong>会话</strong>
-                <button id="agent-new-session" class="icon-button" type="button" title="新建对话" aria-label="新建对话">＋</button>
-              </div>
-              <div id="agent-session-list" class="agent-session-list" role="list"></div>
-            </aside>
-            <div class="agent-chat-main">
-              <header class="agent-chat-head">
-                <div>
-                  <span class="eyebrow">工作台智能体</span>
-                  <h1 id="agent-chat-title">对话</h1>
-                </div>
-                <div class="agent-chat-head-actions">
-                  <button id="agent-context-button" class="agent-context-button" type="button" aria-haspopup="dialog" aria-expanded="false" title="上下文设置与压缩">
-                    <span id="agent-context-meter" class="agent-context-meter" title="上下文占用估算">≈ 0 / 256k</span>
-                  </button>
-                  <button id="agent-memory-button" class="btn btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-expanded="false">记忆</button>
-                  <button id="agent-ops-button" class="btn btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-expanded="false">运维</button>
-                  <button id="agent-resume" class="btn btn-ghost btn-sm" type="button" hidden title="从已完成的工具调用之后接着跑，不重开">续跑</button>
-                  <button id="agent-stop" class="btn btn-ghost btn-sm" type="button" hidden>停止</button>
-                </div>
-              </header>
-              <div id="agent-memory-panel" class="agent-memory-panel" hidden aria-label="跨会话记忆"></div>
-              <div id="agent-context-panel" class="agent-context-panel" hidden aria-label="上下文控制"></div>
-              <div id="agent-ops-panel" class="agent-ops-panel" hidden aria-label="Agent 运维与子代理"></div>
-              <div id="agent-messages" class="agent-messages" role="log" aria-live="polite"></div>
-              <div id="agent-chat-status" class="agent-chat-status" role="status" aria-live="polite"></div>
-              <div class="agent-compose">
-                <div class="agent-compose-tools">
-                  <div class="agent-picker">
-                    <button id="agent-model-button" class="agent-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">选择模型</button>
-                    <div id="agent-model-panel" class="agent-picker-panel" hidden></div>
-                  </div>
-                  <div class="agent-picker">
-                    <button id="agent-skills-button" class="agent-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">技能</button>
-                    <div id="agent-skills-panel" class="agent-picker-panel" hidden></div>
-                  </div>
-                  <span id="agent-compose-hint" class="helper-text"></span>
-                </div>
-                <textarea id="agent-input" rows="3" maxlength="20000" placeholder="输入消息，Enter 发送，Ctrl+Enter 换行" aria-label="对话输入"></textarea>
-                <div class="agent-compose-actions">
-                  <button id="agent-send" class="btn btn-teal" type="button">发送</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
         <section id="webview-stack" class="webview-stack" aria-label="网页工作区"></section>
 
         <aside id="bottom-sidebar" class="bottom-sidebar">
@@ -1069,27 +910,7 @@
           <div id="bottom-sidebar-body" class="bottom-sidebar-body"></div>
         </aside>
 
-        <section id="terminal-panel" class="terminal-panel" aria-label="命令提示符终端">
-          <div id="terminal-resizer" class="terminal-resizer" title="拖动调整终端高度"></div>
-          <header class="terminal-header">
-            <div>
-              <span class="terminal-indicator"></span>
-              <strong>命令提示符 (CMD)</strong>
-              <span>本地会话</span>
-            </div>
-            <button id="terminal-close" class="icon-button" type="button" aria-label="关闭终端">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-          </header>
-          <div id="terminal-container"></div>
-        </section>
-
         <footer class="statusbar">
-          <button id="sb-terminal" class="sb-btn" type="button">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            终端
-          </button>
-          <span class="sb-sep"></span>
           <button id="sb-task-chip" class="sb-task-chip" type="button" title="点击查看任务详情" hidden>
             <span class="dotting"></span>
             <span id="sb-task-chip-text"></span>
@@ -1200,24 +1021,6 @@
           <button id="finish-task-submitted" class="primary-button" type="button">已提交，标记完成</button>
         </div>
       </form>
-    </dialog>
-
-    <dialog id="page-find-replace-confirm-dialog" class="modal confirm-modal" aria-labelledby="page-find-replace-confirm-title" aria-describedby="page-find-replace-confirm-desc">
-      <div class="confirm-modal-body">
-        <div class="modal-heading">
-          <div>
-            <span class="eyebrow">查找并替换</span>
-            <h2 id="page-find-replace-confirm-title">确认全部替换</h2>
-          </div>
-          <button id="page-find-replace-confirm-x" class="icon-button" type="button" aria-label="取消">×</button>
-        </div>
-        <p id="page-find-replace-confirm-desc" class="confirm-modal-desc"></p>
-        <div class="modal-actions">
-          <span class="action-spacer"></span>
-          <button id="page-find-replace-confirm-cancel" class="secondary-button" type="button" autofocus>取消</button>
-          <button id="page-find-replace-confirm-ok" class="primary-button" type="button">全部替换</button>
-        </div>
-      </div>
     </dialog>
 
     <dialog id="delete-task-dialog" class="modal confirm-modal" aria-labelledby="delete-task-title" aria-describedby="delete-task-desc">
@@ -1547,7 +1350,6 @@
             <option value="web">在线网页</option>
             <option value="local-web">本地 Web 项目</option>
             <option value="desktop-app">本地可执行文件</option>
-            <option value="cli-app">命令行工具</option>
             <option value="builtin">内置扩展小工具</option>
           </select>
         </label>
@@ -1605,21 +1407,6 @@
           </label>
         </div>
 
-        <!-- CLI App specific fields -->
-        <div class="form-group-type" data-type="cli-app" style="display: none;">
-          <label>
-            启动命令
-            <input id="tab-cli-command" type="text" placeholder="例如：npm run dev 或 ping 127.0.0.1" />
-          </label>
-          <label style="margin-top: 10px; display: block;">
-            运行工作目录 (可选)
-            <div class="input-browse-group">
-              <input id="tab-cli-cwd" type="text" placeholder="例如：E:\codes\my-app" />
-              <button id="tab-cli-cwd-browse" class="secondary-button browse-btn" type="button">浏览...</button>
-            </div>
-          </label>
-        </div>
-
         <!-- Builtin specific fields -->
         <div class="form-group-type" data-type="builtin" style="display: none;">
           <label>
@@ -1645,17 +1432,9 @@
 
 
 
-    <script src="./node_modules/@xterm/xterm/lib/xterm.js"></script>
-    <script src="./node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
     <script src="./task-import-helpers.js"></script>
     <script src="./webview-navigation-helpers.js"></script>
-    <script src="./webview-find-replace-helpers.js"></script>
     <script src="./weekly-report-template.js"></script>
-    <script src="./node_modules/marked/lib/marked.umd.js"></script>
-    <script src="./node_modules/dompurify/dist/purify.min.js"></script>
-    <script src="./agent-context-helpers.js"></script>
-    <script src="./agent-tool-display-helpers.js"></script>
-    <script src="./agent-workflow-ui-helpers.js"></script>
     <script src="./model-picker-helpers.js"></script>
     <script src="./renderer.js"></script>
   </body>

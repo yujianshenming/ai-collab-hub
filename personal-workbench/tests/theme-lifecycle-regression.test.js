@@ -22,8 +22,8 @@ test("theme switching covers global chrome, terminal, and responsive layouts", (
   const renderer = read("renderer.js");
   const css = read("style.css");
 
-  assert.match(renderer, /const TERMINAL_THEMES = \{/);
-  assert.match(renderer, /terminal\.options\.theme = terminalThemeFor\(normalized\)/);
+  assert.match(renderer, /const VALID_WORKBENCH_THEMES = new Set\(/);
+  assert.match(renderer, /document\.body\.dataset\.theme = normalized/);
   assert.match(renderer, /theme: applyWorkbenchTheme\(elements\.prefTheme\.value\)/);
   for (const theme of ["sakura", "sky", "morning", "night"]) {
     assert.match(css, new RegExp(`body\\[data-theme="${theme}"\\]`));

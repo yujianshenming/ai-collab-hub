@@ -55,9 +55,7 @@ test("task transitions and delayed launches are cancellation-aware", () => {
   assert.match(rendererSrc, /transitionGeneration !== taskTransitionGeneration/);
   assert.match(rendererSrc, /activateTaskFolder/);
   assert.match(rendererSrc, /clearTimeout\(autoLaunchTimer\)/);
-  assert.match(rendererSrc, /clearTimeout\(cliStartTimer\)/);
   assert.match(mainSrc, /runningDesktopApps\.get\(tabId\) !== appInfo/);
-  assert.match(mainSrc, /tabPtyProcesses\.get\(tabId\) !== ptyProcess/);
   assert.match(mainSrc, /ipcMain\.handle\("task:active-update"/);
   assert.match(rendererSrc, /同步活动任务状态失败/);
 });

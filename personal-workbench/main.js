@@ -1,5 +1,4 @@
 const { app, BrowserWindow, ipcMain, session, shell, Menu, dialog, nativeImage, clipboard, Notification, safeStorage } = require("electron");
-const pty = require("node-pty");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -9,29 +8,11 @@ const crypto = require("node:crypto");
 const { spawn, exec } = require("node:child_process");
 const llmRegistry = require("./llm-model-registry.js");
 const { createLlmClient } = require("./llm-client.js");
+const { createRetryPolicy } = require("./llm-retry-policy.js");
 const modelCatalog = require("./model-catalog.js");
-const { createAgentStore } = require("./agent-store.js");
-const { createAgentRuntime } = require("./agent-runtime.js");
-const { ContextCompressor } = require("./agent-context-compressor.js");
-const { SkillLoader } = require("./agent-skill-loader.js");
-const { createSkillLibrary } = require("./agent-skill-library.js");
 const { createTokenboxCore } = require("./tokenbox-core.js");
 const { defaultHermesDbPath } = require("./tokenbox-hermes.js");
 const { aiParseTodoLines } = require("./llm-task-parser.js");
-const { ProjectSummarizer } = require("./agent-project-summarizer.js");
-const AgentToolExecutor = require("./agent-tool-executor.js");
-const { getToolDefinitions, getToolByName, requiresApproval, getApprovalScope } = require("./agent-tools.js");
-const { createSubagentManager } = require("./agent-subagent-manager.js");
-const { getSubagentProfile, listSubagentProfiles, filterToolsForProfile } = require("./agent-subagent-profile.js");
-const { createBudgetManager } = require("./agent-budget-manager.js");
-const { mergePriceTable } = require("./agent-price-catalog.js");
-const { createAgentAuditLog } = require("./agent-audit-log.js");
-const { createAgentSearch } = require("./agent-search.js");
-const { createToolRegistry } = require("./agent-tool-registry.js");
-const { createRetryPolicy } = require("./agent-retry-policy.js");
-const approvalCore = require("./agent-approval-core.js");
-const { MemoryManager } = require("./agent-memory-manager.js");
-const { createWorkflowService } = require("./agent-workflow-service.js");
 const {
   buildProAutopilotCommandScript,
   normalizeProAutopilotCommand
@@ -50,12 +31,7 @@ const {
   normalizeScriptHistory
 } = require("./cards-generation.js");
 const { normalizeWebviewPopupUrl } = require("./webview-navigation-helpers.js");
-const { parseRoleClipboard, serializeRoleMention } = require("./webview-find-replace-helpers.js");
 const { resolveContained } = require("./safe-paths");
-const diagnosticsCore = require("./diagnostics-core.js");
-const diagnosticsSource = require("./diagnostics-source.js");
-const diagnosticsAi = require("./diagnostics-ai.js");
-const { createDiagnosticsStore, MAX_SCREENSHOT_BYTES } = require("./diagnostics-store.js");
 const { parseTrainingUrl } = require("./training-platform.js");
 const tabSessions = require("./tab-sessions.js");
 const { createHomeworkInjectorService } = require("./homework-injector-service.js");
@@ -88,12 +64,6 @@ let tabSessionsPrepared = false;
 let tabSessionMigrationResult = null;
 let tabSessionFlushStarted = false;
 let tabSessionFlushPromise = null;
-let diagnosticsStore;
-let diagnosticsConsoleInstalled = false;
-const diagnosticsAnalysisControllers = new Map();
-const diagnosticsVisionSupport = new Map();
-let terminalProcess;
-let lastTerminalSize = { cols: 80, rows: 24 };
 let activeTabInfo = { url: "", title: "", webContentsId: 0 };
 let extensionResults = [];
 let localServer;
@@ -106,7 +76,6 @@ const localAppsMap = new Map();
 const localAppAccessTokens = new Map();
 const localAppTokensByTabId = new Map();
 const runningDesktopApps = new Map();
-const tabPtyProcesses = new Map();
 const embeddedWindows = new Map();
 const embeddedWindowRects = new Map();
 const embeddedWindowPendingRects = new Map();
@@ -116,47 +85,6 @@ const extensionCapabilities = new Map();
 const loadedExtensionTokens = new Map();
 const extensionResultsByTabId = new Map();
 let tokenboxCore;
-const projectSummarizer = new ProjectSummarizer();
-const projectSummaryCache = new Map();
-// P3 项目摘要注入（F8 收尾）：runtime 在每次 run 开始时同步取 getProjectSummary() 字符串，
-// 而 ProjectSummarizer.generateSummary/format 是异步实现——用「后台预热 + 文本缓存」接线：
-// 命中缓存则注入系统提示【项目信息】段；冷缓存（首次/根目录刚变更）触发后台刷新并返回空串，下一次 run 生效。
-const projectSummaryTextCache = new Map();
-const projectSummaryRefreshing = new Set();
-
-function firstWorkspaceRoot() {
-  const roots = loadWorkbenchPrefs().agentWorkspaceRoots;
-  return Array.isArray(roots) ? String(roots[0] || "").trim() : "";
-}
-
-function refreshProjectSummaryText(root) {
-  const clean = String(root || "").trim();
-  if (!clean || projectSummaryRefreshing.has(clean)) return;
-  projectSummaryRefreshing.add(clean);
-  projectSummarizer.generateSummary(clean)
-    .then(async (summary) => {
-      // 错误摘要不写缓存：目录恢复后允许重试（与 summarizer 内 buildErrorSummary 语义一致）
-      if (!summary || summary.error) return;
-      const text = await projectSummarizer.format(clean); // format 命中实例缓存，成本低
-      if (text) projectSummaryTextCache.set(clean, String(text));
-    })
-    .catch(() => {})
-    .finally(() => projectSummaryRefreshing.delete(clean));
-}
-
-// runtime 注入用：同步返回缓存的格式化摘要文本（冷缓存触发后台预热，本轮返回空串）
-function getInjectedProjectSummary() {
-  try {
-    const root = firstWorkspaceRoot();
-    if (!root) return "";
-    const cached = projectSummaryTextCache.get(root);
-    if (cached) return cached;
-    refreshProjectSummaryText(root);
-    return "";
-  } catch {
-    return "";
-  }
-}
 const homeworkVarianceService = {
   child: null,
   root: "",
@@ -180,100 +108,7 @@ const sseClients = [];
 const sharedStateMap = new Map();
 let heartbeatInterval = null;
 
-function isAttachConsoleError(error) {
-  return /AttachConsole failed/i.test(String(error?.message || error || ""));
-}
-
-function diagnosticArgumentSummary(args = []) {
-  const argumentTypes = args.map((value) => {
-    if (value === null) return "null";
-    if (Array.isArray(value)) return `array(${value.length})`;
-    if (typeof value === "object") return "object";
-    return typeof value;
-  });
-  const objectKeys = [...new Set(args
-    .filter((value) => value && typeof value === "object" && !Array.isArray(value))
-    .flatMap((value) => Object.keys(value).slice(0, 20)))].slice(0, 40);
-  return { argumentTypes, objectKeys };
-}
-
-function normalizeDiagnosticSource(value, fallback = "main") {
-  const candidate = String(value || "").trim().toLowerCase();
-  const aliases = { extension: "system", console: "system" };
-  const normalized = aliases[candidate] || candidate;
-  return diagnosticsCore.SOURCES?.has(normalized) ? normalized : fallback;
-}
-
-function normalizeDiagnosticCategory(value, fallback = "system") {
-  const candidate = String(value || "").trim().toLowerCase();
-  const aliases = { console: "system", extension: "system", process: "lifecycle", diagnostics: "system" };
-  const normalized = aliases[candidate] || candidate;
-  return diagnosticsCore.CATEGORIES?.has(normalized) ? normalized : fallback;
-}
-
-function recordDiagnostic(input = {}) {
-  if (!diagnosticsStore) return null;
-  try {
-    return diagnosticsStore.record({
-      ...input,
-      source: normalizeDiagnosticSource(input.source, "main"),
-      category: normalizeDiagnosticCategory(input.category, "system"),
-      context: {
-        activeTab: {
-          url: debugWebviewUrl(activeTabInfo.url),
-          type: activeTabInfo.tabId ? "web" : "builtin"
-        },
-        task: {
-          id: activeTaskId,
-          step: activeTaskStep
-        },
-        ...(input.context && typeof input.context === "object" ? input.context : {})
-      }
-    });
-  } catch {}
-  return null;
-}
-
-function installMainConsoleDiagnostics() {
-  if (diagnosticsConsoleInstalled) return;
-  diagnosticsConsoleInstalled = true;
-  for (const level of ["log", "warn", "error"]) {
-    const original = console[level].bind(console);
-    console[level] = (...args) => {
-      original(...args);
-      if (!diagnosticsStore) return;
-      recordDiagnostic({
-        level: level === "error" ? "error" : level === "warn" ? "warn" : "info",
-        category: "system",
-        name: `console.${level}`,
-        message: `console.${level}`,
-        details: diagnosticArgumentSummary(args)
-      });
-    };
-  }
-}
-
-function reportTerminalError(error, channel = "terminal:data") {
-  const message = error?.message || String(error);
-  recordDiagnostic({ level: "error", category: "terminal", name: "terminal-error", message });
-  console.warn("Terminal initialization failed:", message);
-  sendToRenderer(channel, `\r\n[启动终端失败: ${message}]\r\n`);
-}
-
-process.on("uncaughtException", (error) => {
-  if (isAttachConsoleError(error)) {
-    reportTerminalError(error);
-    return;
-  }
-  recordDiagnostic({
-    level: "fatal",
-    category: "lifecycle",
-    name: "uncaught-exception",
-    message: error?.message || "main process exception"
-  });
-  console.error("Unhandled main process exception:", error);
-  throw error;
-});
+function recordDiagnostic() { return null; }
 
 process.on("unhandledRejection", (reason) => {
   recordDiagnostic({
@@ -1090,11 +925,6 @@ function createWindow() {
 
   mainWindow.loadFile("index.html");
   mainWindow.setMenuBarVisibility(false);
-  mainWindow.webContents.on("before-input-event", (event, input) => {
-    if (!isFindReplaceShortcut(input)) return;
-    event.preventDefault();
-    notifyFindReplaceShortcut(mainWindow.webContents.id);
-  });
   mainWindow.on("unresponsive", () => {
     recordDiagnostic({ level: "error", category: "lifecycle", name: "window-unresponsive", message: "工作台窗口无响应" });
   });
@@ -1120,12 +950,7 @@ function createWindow() {
     });
   });
   mainWindow.on("closed", () => {
-    for (const [token, snapshot] of findReplaceClipboardSnapshots) {
-      restoreFindReplaceClipboard(snapshot);
-      findReplaceClipboardSnapshots.delete(token);
-    }
     mainWindow = null;
-    stopTerminal();
   });
 }
 
@@ -1133,51 +958,6 @@ function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
   }
-}
-
-function isFindReplaceShortcut(input = {}) {
-  const key = String(input.key || "").toLowerCase();
-  const modifiers = Array.isArray(input.modifiers) ? input.modifiers : [];
-  const modifier = Boolean(input.control || input.meta || modifiers.includes("control") || modifiers.includes("meta"));
-  const hasAlt = Boolean(input.alt || modifiers.includes("alt"));
-  const hasShift = Boolean(input.shift || modifiers.includes("shift"));
-  return input.type === "keyDown" && key === "h" && modifier && !hasAlt && !hasShift;
-}
-
-function notifyFindReplaceShortcut(webContentsId = 0) {
-  sendToRenderer("workbench:open-find-replace", { webContentsId: Number(webContentsId) || 0 });
-}
-
-function resolveDiagnosticSourceEvidence(input = {}) {
-  try {
-    const reader = diagnosticsSource.createSourceReader(__dirname);
-    const hints = input.hints && typeof input.hints === "object" ? input.hints : {};
-    const result = reader.read({
-      category: hints.category || "diagnostics",
-      categories: Array.isArray(hints.categories) ? hints.categories : undefined,
-      stack: typeof hints.stack === "string" ? hints.stack : "",
-      domIds: Array.isArray(hints.domIds) ? hints.domIds : []
-    });
-    return (result.files || [])
-      .filter((file) => file.status === "ok")
-      .map(({ fileName, snippet, bytesReturned, truncated }) => ({ fileName, snippet, bytesReturned, truncated }));
-  } catch {
-    return [{ fileName: "diagnostics-source", status: "error", error: "源码证据读取失败" }];
-  }
-}
-
-async function initializeDiagnostics() {
-  if (diagnosticsStore) return diagnosticsStore;
-  diagnosticsStore = createDiagnosticsStore({
-    userDataPath: app.getPath("userData"),
-    send: sendToRenderer,
-    sourceResolver: resolveDiagnosticSourceEvidence
-  });
-  diagnosticsStore.revokeShareSync();
-  await diagnosticsStore.loadEvents();
-  installMainConsoleDiagnostics();
-  recordDiagnostic({ level: "info", category: "lifecycle", name: "diagnostics-ready", message: "诊断采集已就绪" });
-  return diagnosticsStore;
 }
 
 function updateLocalServerStatus(patch = {}) {
@@ -1740,11 +1520,6 @@ function setAppMenu() {
       click: () => sendToRenderer("menu:toggle-tasks")
     },
     {
-      label: "终端",
-      accelerator: "CmdOrCtrl+`",
-      click: () => sendToRenderer("menu:toggle-terminal")
-    },
-    {
       label: "编辑",
       submenu: [
         { label: "撤销", role: "undo" },
@@ -1771,41 +1546,6 @@ function setAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function startTerminal(size = {}) {
-  if (terminalProcess) return;
-
-  updateTerminalSize(size);
-  try {
-    terminalProcess = pty.spawn("cmd.exe", ["/Q", "/K", "chcp 65001>nul"], {
-      cols: lastTerminalSize.cols,
-      rows: lastTerminalSize.rows,
-      cwd: os.homedir(),
-      env: { ...process.env, TERM: "xterm-256color" }
-    });
-  } catch (error) {
-    terminalProcess = null;
-    reportTerminalError(error);
-    return;
-  }
-
-  const startedTerminal = terminalProcess;
-  recordDiagnostic({ level: "info", category: "terminal", name: "terminal-started", message: "本地终端已启动" });
-  startedTerminal.onData((data) => sendToRenderer("terminal:data", data));
-  startedTerminal.onExit(({ exitCode }) => {
-    if (terminalProcess !== startedTerminal) return;
-    terminalProcess = null;
-    recordDiagnostic({ level: "info", category: "terminal", name: "terminal-exited", message: "本地终端已退出", details: { exitCode } });
-    sendToRenderer("terminal:data", `\r\n[命令提示符已退出，代码 ${exitCode ?? "未知"}]\r\n`);
-  });
-}
-
-function updateTerminalSize(size = {}) {
-  const cols = Number(size.cols);
-  const rows = Number(size.rows);
-  if (Number.isFinite(cols)) lastTerminalSize.cols = Math.max(20, cols);
-  if (Number.isFinite(rows)) lastTerminalSize.rows = Math.max(6, rows);
-}
-
 // ===== 上传拦截（缺陷 #2 重做）：CDP Page.setInterceptFileChooserDialog =====
 // 旧实现监听 webview 的 select-file-dialog 事件，该事件不在 Electron 36 官方事件列表中，从未触发。
 // 新机制：活动任务期间对所有 webview webContents attach debugger 并开启 fileChooser 拦截；
@@ -1814,11 +1554,6 @@ function updateTerminalSize(size = {}) {
 const webviewContentsSet = new Set();
 const pendingUploadRequests = new Map();
 const approvedUploadPaths = new Map();
-const findReplaceClipboardSnapshots = new Map();
-const FIND_REPLACE_CLIPBOARD_TTL_MS = 10 * 60 * 1000;
-const FIND_REPLACE_CLIPBOARD_MAX_HTML = 256 * 1024;
-const FIND_REPLACE_CLIPBOARD_MAX_TEXT = 64 * 1024;
-const FIND_REPLACE_CLIPBOARD_MAX_RTF = 256 * 1024;
 const debuggerMessageHandlers = new WeakMap();
 const debuggerDetachHandlers = new WeakMap();
 const appAttachedDebuggers = new WeakSet();
@@ -1827,114 +1562,6 @@ let uploadInterceptionEnabled = false;
 const UPLOAD_APPROVAL_TTL_MS = 2 * 60 * 1000;
 // debugger 被外部 detach 后的重接间隔
 const UPLOAD_INTERCEPTION_REATTACH_DELAY_MS = 250;
-
-function boundedClipboardValue(value, maxBytes) {
-  const text = String(value || "");
-  const encoded = Buffer.from(text, "utf8");
-  if (encoded.length <= maxBytes) return text;
-  // Truncate on a UTF-8 boundary so an oversized payload cannot smuggle an
-  // unbounded string through a character-count slice or leave broken text.
-  return encoded.subarray(0, Math.max(0, Number(maxBytes) || 0)).toString("utf8");
-}
-
-function readFindReplaceClipboardPayload() {
-  const read = (reader, maxBytes) => {
-    let raw = "";
-    try { raw = String(reader() || ""); } catch {}
-    return {
-      value: boundedClipboardValue(raw, maxBytes),
-      bytes: Buffer.byteLength(raw, "utf8"),
-      hash: crypto.createHash("sha256").update(raw, "utf8").digest("hex")
-    };
-  };
-  const html = read(() => clipboard.readHTML(), FIND_REPLACE_CLIPBOARD_MAX_HTML);
-  const text = read(() => clipboard.readText(), FIND_REPLACE_CLIPBOARD_MAX_TEXT);
-  const rtf = read(() => clipboard.readRTF(), FIND_REPLACE_CLIPBOARD_MAX_RTF);
-  return {
-    html: html.value,
-    text: text.value,
-    rtf: rtf.value,
-    htmlBytes: html.bytes,
-    textBytes: text.bytes,
-    rtfBytes: rtf.bytes,
-    htmlHash: html.hash,
-    textHash: text.hash,
-    rtfHash: rtf.hash
-  };
-}
-
-function clipboardFieldFingerprint(value, bytes, hash) {
-  const raw = String(value || "");
-  const size = Number.isFinite(Number(bytes)) ? Number(bytes) : Buffer.byteLength(raw, "utf8");
-  const digest = /^[a-f0-9]{64}$/i.test(String(hash || ""))
-    ? String(hash).toLowerCase()
-    : crypto.createHash("sha256").update(raw, "utf8").digest("hex");
-  return `${digest}:${size}`;
-}
-
-function findReplaceClipboardFingerprint(payload = {}) {
-  return crypto.createHash("sha256")
-    .update(clipboardFieldFingerprint(payload.html, payload.htmlBytes, payload.htmlHash), "utf8")
-    .update("\0")
-    .update(clipboardFieldFingerprint(payload.text, payload.textBytes, payload.textHash), "utf8")
-    .update("\0")
-    .update(clipboardFieldFingerprint(payload.rtf, payload.rtfBytes, payload.rtfHash), "utf8")
-    .digest("hex");
-}
-
-function pruneFindReplaceClipboardSnapshots() {
-  const now = Date.now();
-  for (const [token, snapshot] of findReplaceClipboardSnapshots) {
-    if (now - snapshot.createdAt > FIND_REPLACE_CLIPBOARD_TTL_MS) {
-      restoreFindReplaceClipboard(snapshot);
-      findReplaceClipboardSnapshots.delete(token);
-    }
-  }
-}
-
-function trustedFindReplaceSender(event) {
-  return Boolean(mainWindow && !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents);
-}
-
-function findReplaceSnapshotFor(event, token) {
-  pruneFindReplaceClipboardSnapshots();
-  const value = String(token || "");
-  const snapshot = findReplaceClipboardSnapshots.get(value);
-  if (!snapshot || snapshot.senderId !== event?.sender?.id) return null;
-  return snapshot;
-}
-
-function findReplaceTargetContents(webContentsId) {
-  const id = Number(webContentsId);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  const target = [...webviewContentsSet].find((contents) =>
-    !contents.isDestroyed?.() && Number(contents.id) === id
-  );
-  if (!target || !tabIdForWebContents(target)) return null;
-  return target;
-}
-
-function writeFindReplaceClipboard(snapshot) {
-  const data = { text: snapshot.text, html: snapshot.html };
-  if (snapshot.rtf) data.rtf = snapshot.rtf;
-  clipboard.write(data);
-  snapshot.lastWrittenFingerprint = findReplaceClipboardFingerprint(readFindReplaceClipboardPayload());
-  snapshot.wrote = true;
-}
-
-function restoreFindReplaceClipboard(snapshot) {
-  if (!snapshot?.wrote) return;
-  const current = readFindReplaceClipboardPayload();
-  if (findReplaceClipboardFingerprint(current) !== snapshot.lastWrittenFingerprint) return;
-  const original = snapshot.original;
-  if (!original?.html && !original?.text && !original?.rtf) {
-    try { clipboard.clear(); } catch {}
-    return;
-  }
-  const data = { text: original.text || "", html: original.html || "" };
-  if (original.rtf) data.rtf = original.rtf;
-  try { clipboard.write(data); } catch {}
-}
 
 function setWebviewFileChooserInterception(contents, enabled) {
   if (contents.isDestroyed()) return;
@@ -2017,19 +1644,9 @@ function registerWebviewContents(contents) {
     if (!WEBVIEW_USER_INPUT_TYPES.has(String(input?.type || ""))) return;
     sendToRenderer("webview:user-input", { webContentsId: Number(contents.id) || 0 });
   });
-  contents.on("before-input-event", (event, input) => {
-    if (!isFindReplaceShortcut(input)) return;
-    event.preventDefault();
-    notifyFindReplaceShortcut(contents.id);
-  });
   contents.once("destroyed", () => {
     webviewContentsSet.delete(contents);
     tabIdByWebContentsId.delete(Number(contents.id));
-    for (const [token, snapshot] of findReplaceClipboardSnapshots) {
-      if (Number(snapshot.targetWebContentsId) !== Number(contents.id)) continue;
-      restoreFindReplaceClipboard(snapshot);
-      findReplaceClipboardSnapshots.delete(token);
-    }
     if (Number(activeTabInfo.webContentsId) === Number(contents.id)) {
       activeTabInfo = { ...activeTabInfo, webContentsId: 0 };
       const activeId = tabSessions.normalizeTabId(activeTabInfo.tabId);
@@ -2705,13 +2322,6 @@ function stopLocalServer() {
 }
 
 
-function stopTerminal() {
-  if (terminalProcess) {
-    terminalProcess.kill();
-  }
-  terminalProcess = null;
-}
-
 function ensureJsonArrayFile(filePath) {
   if (!fs.existsSync(filePath)) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -2846,23 +2456,6 @@ function normalizeWeeklyReportDefaults(value = {}) {
   };
 }
 
-// ============ 对话/Agent 偏好字段（P1 落地；根目录字段供 P2/P3 使用） ============
-function defaultAgentWorkspaceRoots() {
-  const home = os.homedir();
-  return [path.join(home, "Documents", "ai-collab-hub"), path.join(home, "Desktop"), path.join(home, ".agents", "skills")];
-}
-
-function defaultAgentSkillRoots() {
-  const home = os.homedir();
-  return [path.join(home, ".agents", "skills"), path.join(home, ".qoder", "skills")];
-}
-
-function normalizeRootList(value, defaults) {
-  if (!Array.isArray(value)) return defaults;
-  const roots = value.map((item) => String(item || "").trim()).filter(Boolean).slice(0, 20);
-  return roots.length ? Array.from(new Set(roots)) : defaults;
-}
-
 // 仅接受 https，或本机回环 http；其余返回空串（表示使用默认公司网关）
 function normalizeLlmBaseUrl(value) {
   const raw = String(value || "").trim();
@@ -2887,14 +2480,9 @@ function normalizeWorkbenchPrefs(prefs = {}) {
   // 默认模型只存模型 ID（目录校验在 ai:set-default-model IPC 层做），API key 绝不入 prefs
   const llmDefaultModel = llmRegistry.normalizeDefaultModel(prefs.llmDefaultModel);
   const llmBaseUrl = normalizeLlmBaseUrl(prefs.llmBaseUrl);
-  const agentWorkspaceRoots = normalizeRootList(prefs.agentWorkspaceRoots, defaultAgentWorkspaceRoots());
-  const agentSkillRoots = normalizeRootList(prefs.agentSkillRoots, defaultAgentSkillRoots());
-  const agentContextBudget = Math.max(16000, Math.min(2000000, Math.round(Number(prefs.agentContextBudget) || 131072)));
-  const agentAutoMemory = prefs.agentAutoMemory !== false;
-  const agentAutoCompact = prefs.agentAutoCompact !== false;
   return {
     cropSide: side, cropPixels: pixels, todoFilePath, platformFieldMap, theme, weeklyReportDefaults, llmDefaultModel,
-    llmBaseUrl, agentWorkspaceRoots, agentSkillRoots, agentContextBudget, agentAutoMemory, agentAutoCompact
+    llmBaseUrl
   };
 }
 
@@ -3006,9 +2594,6 @@ const llmClient = createLlmClient({
   getBaseUrl: currentLlmBaseUrl,
   retryPolicy: createRetryPolicy({ maxAttempts: 3, baseDelayMs: 250 })
 });
-// F7：上下文压缩器单例（与 llmClient 并列）。自动压缩经 runtime 注入触发；
-// 手动压缩经 agent:compact-session IPC 触发（force 语义，跳过 70% 阈值检查）。
-const contextCompressor = new ContextCompressor({ client: llmClient });
 
 // renderer 只能看到 configured 布尔、baseUrl 与目录快照，拿不到 key/密文/密钥路径
 function llmConfigForRenderer() {
@@ -3061,485 +2646,6 @@ async function refreshModelCatalog() {
   applyCatalogKnownIds(catalog);
   recordDiagnostic({ level: "info", category: "ai", name: "model-catalog-refreshed", details: { total: catalog.total, families: catalog.families.length } });
   return { ok: true, catalog };
-}
-
-// ============ 对话会话与运行时（P1） ============
-let agentStoreInstance = null;
-let agentRuntimeInstance = null;
-let skillLoaderCache = { key: "", loader: null };
-let skillLibraryInstance = null;
-// F3：审批管道状态。pendingApprovals 记录等待用户决定的审批（resolver 由 runtime 等待）；
-// sessionApprovedDirs 记录「本会话此目录不再问」的目录；activeAgentSessionId 追踪当前 run 的会话。
-const pendingApprovals = new Map();      // approvalId -> { resolve, runId, sessionId, toolName, args }
-const sessionApprovedDirs = new Map();   // sessionId -> Set<dir>
-// 文件级授权：比目录级更紧的一档，只放行被批准过的那个文件。
-// 没有它，用户只能在"每次都问"和"整个目录都别问了"之间二选一。
-const sessionApprovedFiles = new Map();  // sessionId -> Set<absoluteFilePath>
-let activeAgentSessionId = "";
-let toolExecutorCache = { key: "", executor: null };
-
-// M1-F6：记忆管理器单例。显式传 app.getPath("userData")，与 agentStore 的 agent-sessions 同目录树，
-// 杜绝 MemoryManager 默认路径漂移到 %APPDATA%/personal-workbench。
-let memoryManagerInstance = null;
-let workflowServiceInstance = null;
-let subagentManagerInstance = null;
-let budgetManagerInstance = null;
-let agentAuditLogInstance = null;
-let agentSearchInstance = null;
-let agentToolRegistryInstance = null;
-function getAgentToolRegistry() {
-  if (!agentToolRegistryInstance) {
-    agentToolRegistryInstance = createToolRegistry({
-      baseDir: app.getPath("userData"),
-      builtins: getToolDefinitions().map((item) => ({
-        ...item.function,
-        source: "builtin",
-        requiresApproval: requiresApproval(item.function.name),
-        approvalScope: getApprovalScope(item.function.name),
-        timeoutMs: Number(item.function.parameters?.properties?.timeout_ms?.maximum) || 600000,
-        outputLimit: 256 * 1024,
-        supportsCancel: true,
-        capabilities: [requiresApproval(item.function.name) ? "write" : "read"]
-      })),
-      audit: getAgentAuditLog()
-    });
-  }
-  return agentToolRegistryInstance;
-}
-async function loadAgentProviderManifest() {
-  const manifestPath = path.join(app.getPath("userData"), "agent-tool-registry", "manifest.json");
-  let entries;
-  try {
-    entries = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  } catch {
-    return { ok: true, providers: [] };
-  }
-  if (!Array.isArray(entries)) return { ok: false, error: "provider manifest 必须是数组" };
-  const results = [];
-  for (const entry of entries.slice(0, 16)) {
-    if (!entry || typeof entry !== "object") continue;
-    const command = String(entry.command || "").trim();
-    const args = Array.isArray(entry.args) ? entry.args.slice(0, 32).map((item) => String(item).slice(0, 256)) : [];
-    if (!command || path.isAbsolute(command) || command.includes("\\") || command.includes("/")) continue;
-    const result = await getAgentToolRegistry().registerMcpManifest({
-      id: String(entry.id || "").slice(0, 120),
-      command,
-      args,
-      descriptor: entry.descriptor && typeof entry.descriptor === "object" ? entry.descriptor : {}
-    });
-    results.push({ id: String(entry.id || ""), ok: Boolean(result.ok), error: result.error || "", tools: result.tools || [] });
-  }
-  return { ok: true, providers: results };
-}
-function getAgentAuditLog() {
-  if (!agentAuditLogInstance) agentAuditLogInstance = createAgentAuditLog({ baseDir: app.getPath("userData") });
-  return agentAuditLogInstance;
-}
-function getBudgetManager() {
-  if (!budgetManagerInstance) {
-    budgetManagerInstance = createBudgetManager({
-      baseDir: app.getPath("userData"),
-      limits: loadWorkbenchPrefs().agentRunBudget || undefined,
-      // 价目表：内置各厂商官方价（每 token 微美元，等于"每百万 token 若干美元"的数值），
-      // 用户可在 prefs 的 agentPriceTable.models 下逐模型覆盖为公司网关的实际费率。
-      // 没有官方价的模型不预置价格，budget manager 会如实标为成本未知而不是谎报为 0。
-      priceTable: mergePriceTable(loadWorkbenchPrefs().agentPriceTable)
-    });
-  }
-  return budgetManagerInstance;
-}
-function getAgentSearch() {
-  if (!agentSearchInstance) {
-    agentSearchInstance = createAgentSearch({
-      store: agentStore(),
-      skillLoader: getSkillLoader(),
-      subagentManager: getSubagentManager(),
-      providers: () => getAgentToolRegistry().list({ includeDisabled: true }).filter((item) => item.kind !== "builtin"),
-      pendingApprovals: () => [...pendingApprovals.keys()].map((id) => ({ id })),
-      budgets: () => getBudgetManager().list(),
-      activeRuns: () => agentRuntimeInstance?.isRunning?.() ? [{ runId: "active" }] : []
-    });
-  }
-  return agentSearchInstance;
-}
-function getWorkflowService() {
-  if (!workflowServiceInstance) {
-    workflowServiceInstance = createWorkflowService({
-      baseDir: app.getPath("userData"),
-      tooling: {
-        needsApproval: (name, args) => Boolean(getToolByName(name) && requiresApproval(name)),
-        getScope: (name) => getApprovalScope(name),
-        execute: async ({ name, args, signal }) => {
-          const executor = getToolExecutor();
-          if (!executor) return { ok: false, error: "工作区根目录未配置" };
-          const result = await executor.execute({ name, parameters: args || {} }, { signal });
-          return { ok: Boolean(result?.success), output: result?.data, error: result?.error };
-        }
-      },
-      approval: { requestApproval: (payload) => new Promise((resolve) => {
-        const approvalId = crypto.randomUUID();
-        pendingApprovals.set(approvalId, { resolve, runId: String(payload.runId || ""), sessionId: "", toolName: String(payload.toolName || ""), args: payload.args || {}, source: "workflow" });
-        sendToRenderer("workflow:event", { type: "approval-request", approvalId, runId: payload.runId, workflowId: payload.workflowId, stepId: payload.stepId, toolName: payload.toolName, args: payload.args, scope: payload.scope || "always", summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args) });
-      }) },
-      client: llmClient,
-      getModel: () => loadWorkbenchPrefs().llmDefaultModel,
-      isModelAllowed: (model) => llmRegistry.isKnownModelId(model),
-      clearApprovals: (runId) => resolvePendingApprovalsForRun(String(runId || ""), { allow: false, cancelled: true }),
-      emit: (event) => sendToRenderer("workflow:event", event)
-    });
-    workflowServiceInstance.start();
-  }
-  return workflowServiceInstance;
-}
-function getSubagentManager() {
-  if (!subagentManagerInstance) {
-    subagentManagerInstance = createSubagentManager({
-      baseDir: app.getPath("userData"),
-      store: agentStore(),
-      getProfile: getSubagentProfile,
-      getModel: () => loadWorkbenchPrefs().llmDefaultModel,
-      emit: (payload) => sendToRenderer("agent:event", payload),
-      createRuntime: (context = {}) => createAgentRuntime({
-        client: llmClient,
-        store: agentStore(),
-        sendEvent: context.sendEvent,
-        getBudget: () => loadWorkbenchPrefs().agentContextBudget,
-        getUsageBudget: ({ rootRunId, systemPrompt }) => {
-          const estimate = getBudgetManager().estimateUsage({ promptTokens: Math.ceil(Buffer.byteLength(String(systemPrompt || ""), "utf8") / 4), toolSteps: 1 });
-          return getBudgetManager().canSpend(rootRunId, estimate);
-        },
-        recordUsage: (payload) => getBudgetManager().recordUsage(payload),
-        getWindowSize: (session) => Number(session?.contextConfig?.windowSize) || 256000,
-        maxToolSteps: context.maxToolSteps,
-        tooling: {
-          getDefinitions: () => filterToolsForProfile(getSubagentProfile(context.profile), getToolDefinitions()),
-          getScope: (name) => getApprovalScope(name),
-          needsApproval: (name, args, runContext) => {
-            if (!getToolByName(String(name)) || !requiresApproval(name)) return false;
-            return true;
-          },
-          execute: async ({ name, args, signal }, runContext = {}) => {
-            if (name === "delegate_task") return { ok: false, error: "子代理不能继续委派子代理" };
-            const profile = getSubagentProfile(context.profile);
-            if (!profile || !profile.allowedTools.includes(String(name))) return { ok: false, error: "当前 profile 不允许该工具" };
-            const executor = getToolExecutor();
-            if (!executor) return { ok: false, error: "工作区根目录未配置，工具不可用" };
-            const startedAt = Date.now();
-            const result = await executor.execute({ name, parameters: args || {} }, { signal });
-            const ok = Boolean(result?.success);
-            // 子 run 标识优先取每次调用的 runContext，再回落到 runtime 级上下文的两个字段名：
-            // manager 以 runId 建 runtime、以 childRunId 标记事件，任一缺失都会让留痕的 run 标识为空。
-            const childRunId = String(runContext?.childRunId || context.childRunId || context.runId || "");
-            // 子代理的每次工具调用同样进审计与预算，否则子代理做过什么在运维侧完全不可追溯。
-            try {
-              getAgentAuditLog().append({
-                rootRunId: context.rootRunId || context.parentRunId || "",
-                runId: childRunId,
-                sessionId: context.sessionId || "",
-                source: "subagent",
-                profile: profile.name,
-                parentRunId: context.parentRunId || "",
-                childRunId,
-                toolName: String(name),
-                args,
-                outcome: { ok, error: ok ? "" : String(result?.error || ""), output: ok ? result?.data : "" },
-                durationMs: Date.now() - startedAt,
-                provider: "builtin"
-              });
-              getBudgetManager().recordUsage({
-                rootRunId: context.rootRunId || context.parentRunId || "",
-                runId: childRunId,
-                toolSteps: 1,
-                outputBytes: Buffer.byteLength(JSON.stringify(result?.data ?? result?.error ?? ""), "utf8")
-              });
-            } catch { /* 运维记录失败不改变工具结果。 */ }
-            return {
-              ok,
-              output: result?.data,
-              error: ok ? undefined : String(result?.error || "工具执行失败")
-            };
-          }
-        },
-        approval: {
-          requestApproval: (payload = {}) => new Promise((resolve) => {
-            const approvalId = crypto.randomUUID();
-            pendingApprovals.set(approvalId, {
-              resolve,
-              runId: String(payload.runId || context.runId || ""),
-              sessionId: String(payload.sessionId || context.sessionId || ""),
-              toolName: String(payload.toolName || ""),
-              args: payload.args && typeof payload.args === "object" ? payload.args : {},
-              source: "subagent",
-              parentRunId: String(payload.parentRunId || context.parentRunId || ""),
-              childRunId: String(payload.childRunId || context.childRunId || context.runId || ""),
-              rootRunId: String(payload.rootRunId || context.rootRunId || ""),
-              profile: String(payload.profile || context.profile || "")
-            });
-            sendToRenderer("agent:event", {
-              type: "approval-request",
-              source: "subagent",
-              approvalId,
-              runId: payload.runId || context.runId,
-              sessionId: payload.sessionId || context.sessionId,
-              parentRunId: payload.parentRunId || context.parentRunId,
-              childRunId: payload.childRunId || context.childRunId,
-              rootRunId: payload.rootRunId || context.rootRunId,
-              profile: payload.profile || context.profile,
-              toolName: payload.toolName,
-              args: payload.args,
-              scope: "always",
-              summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args)
-            });
-          })
-        },
-        onRunCancelled: ({ runId }) => subagentManagerInstance?.cancelChildren(runId)
-      })
-    });
-  }
-  return subagentManagerInstance;
-}
-function getMemoryManager() {
-  if (!memoryManagerInstance) {
-    try { memoryManagerInstance = new MemoryManager(app.getPath("userData")); }
-    catch (error) { console.warn("初始化记忆管理器失败:", error?.message || String(error)); return null; }
-  }
-  return memoryManagerInstance;
-}
-
-function getToolExecutor() {
-  const roots = loadWorkbenchPrefs().agentWorkspaceRoots;
-  const key = Array.isArray(roots) ? roots.join("|") : "";
-  if (toolExecutorCache.key !== key || !toolExecutorCache.executor) {
-    // M1-F6：write_memory 工具与 IPC/会话注入共用同一 manager（同源 userData），
-    // 工具写记忆不再落入 executor 的 fallback 路径；manager 为 null 时保持旧行为。
-    try { toolExecutorCache = { key, executor: new AgentToolExecutor(roots, getMemoryManager()) }; }
-    catch (error) { console.warn("初始化工具执行器失败:", error?.message); toolExecutorCache = { key: "", executor: null }; }
-  }
-  return toolExecutorCache.executor;
-}
-
-// 取消/退出时的兜底：把等待中的审批全部按拒绝（cancelled）解开，绝不悬挂 runtime 的 await。
-// runId 为空串时处理全部悬挂审批；否则只处理该 run。
-function resolvePendingApprovalsForRun(runId, resolution) {
-  for (const [approvalId, entry] of pendingApprovals) {
-    if (runId && entry.runId !== runId) continue;
-    pendingApprovals.delete(approvalId);
-    entry.resolve(resolution);
-    sendToRenderer(entry.source === "workflow" ? "workflow:event" : "agent:event", { type: "approval-resolved", runId: entry.runId, sessionId: entry.sessionId, approvalId, allow: false, cancelled: Boolean(resolution?.cancelled) });
-  }
-}
-
-function agentStore() {
-  if (!agentStoreInstance) agentStoreInstance = createAgentStore({ baseDir: path.join(app.getPath("userData"), "agent-sessions") });
-  return agentStoreInstance;
-}
-function agentRuntime() {
-  if (!agentRuntimeInstance) {
-    agentRuntimeInstance = createAgentRuntime({
-      client: llmClient,
-      store: agentStore(),
-      sendEvent: (payload) => {
-        if (payload?.type === "run-started" && payload.sessionId) activeAgentSessionId = String(payload.sessionId);
-        sendToRenderer("agent:event", payload);
-      },
-      getBudget: () => loadWorkbenchPrefs().agentContextBudget,
-      getUsageBudget: ({ rootRunId, systemPrompt }) => getBudgetManager().canSpend(rootRunId, getBudgetManager().estimateUsage({ promptTokens: Math.ceil(Buffer.byteLength(String(systemPrompt || ""), "utf8") / 4), toolSteps: 1 })),
-      recordUsage: (payload) => getBudgetManager().recordUsage(payload),
-      // M1-F7 口径统一：会话窗口优先于全局预算——meter 的 budget、告警/压缩阈值、
-      // 压缩器 windowSize 全部来自 session.contextConfig.windowSize；未设置时单源默认 256000
-      // （与 renderer 基线 / ContextManager 预设一致），不再返回 0 回落 getBudget=131072 造成三源分裂。
-      getWindowSize: (session) => Number(session?.contextConfig?.windowSize) || 256000,
-      // M1-F7：自动压缩接线。compressor 透传 llmClient（总结走会话模型，缺省回落 sonnet）；
-      // prefs.agentAutoCompact=false 时 runtime 只发警告不压缩（在此消费该开关）
-      compressor: { compress: (messages, opts) => contextCompressor.compress(messages, opts) },
-      getAutoCompact: () => loadWorkbenchPrefs().agentAutoCompact !== false,
-      tooling: {
-        getDefinitions: (context = {}) => {
-          const profile = context.profile ? getSubagentProfile(context.profile) : null;
-          return getAgentToolRegistry().getDefinitions(profile ? { profile } : {});
-        },
-        getScope: (name) => getApprovalScope(name) || getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name))?.approvalScope || null,
-        needsApproval: (name, args, context = {}) => {
-          const registryTool = getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name));
-          if (registryTool && registryTool.source !== "builtin") return Boolean(registryTool.requiresApproval);
-          // 未注册工具与只读工具都不进入审批；子代理永远不继承聊天目录记忆。
-          if (!getToolByName(String(name)) || !requiresApproval(name)) return false;
-          if (context.source === "subagent" || context.source === "workflow") return true;
-          const scope = getApprovalScope(name);
-          const dir = approvalCore.deriveDirFromArgs(args);
-          const sessionId = String(context.sessionId || activeAgentSessionId || "");
-          const approved = sessionApprovedDirs.get(sessionId) || new Set();
-          const approvedFiles = sessionApprovedFiles.get(sessionId) || new Set();
-          const filePath = approvalCore.deriveFileFromArgs(args);
-          return approvalCore.decideApproval({ scope, dir, filePath, approvedDirs: approved, approvedFiles }).needsAsk;
-        },
-        execute: async ({ name, args, signal }, context = {}) => {
-          if (name === "delegate_task") {
-            const profile = getSubagentProfile(args?.profile);
-            if (!profile || !context.runId) return { ok: false, error: "子代理委派参数或父运行无效" };
-            const delegateStartedAt = Date.now();
-            // 委派本身也是一次需要留痕的运维动作：无论成功、失败还是子代理未完成，都写审计。
-            const auditDelegate = (outcome, childRunId) => {
-              try {
-                getAgentAuditLog().append({
-                  rootRunId: context.rootRunId || context.runId || "",
-                  runId: context.runId || "",
-                  sessionId: context.sessionId || "",
-                  source: context.source || "chat",
-                  toolName: "delegate_task",
-                  args: { profile: profile.name, task: args?.task, wait: args?.wait !== false },
-                  childRunId: childRunId || "",
-                  outcome,
-                  durationMs: Date.now() - delegateStartedAt,
-                  provider: "subagent"
-                });
-              } catch { /* 运维记录失败不改变委派结果。 */ }
-            };
-            const created = getSubagentManager().spawn({
-              parentRunId: context.runId,
-              parentSessionId: context.sessionId,
-              rootRunId: context.rootRunId || context.runId,
-              depth: Number(context.depth || 0) + 1,
-              profile: profile.name,
-              task: args.task,
-              model: context.model || ""
-            });
-            if (!created.ok) {
-              auditDelegate({ ok: false, error: String(created.error || "子代理创建失败"), output: "" }, "");
-              return created;
-            }
-            if (args.wait === false) {
-              auditDelegate({ ok: true, error: "", output: "running" }, created.childRunId);
-              return { ok: true, output: JSON.stringify({ childRunId: created.childRunId, status: "running" }) };
-            }
-            // 子代理已创建，等待期间抛错（如中断信号）必须先留痕再抛出，
-            // 否则运维侧看不到"有个子代理被创建后被放弃"。
-            let child;
-            try {
-              child = await getSubagentManager().wait(created.childRunId, { signal });
-            } catch (error) {
-              auditDelegate({ ok: false, error: String(error?.message || error), output: "abandoned" }, created.childRunId);
-              throw error;
-            }
-            const childOk = child.status === "completed";
-            auditDelegate({ ok: childOk, error: childOk ? "" : String(child.error || "子代理未完成"), output: child.status }, child.childRunId);
-            return {
-              ok: childOk,
-              output: JSON.stringify({ childRunId: child.childRunId, status: child.status, summary: child.summary || "" }),
-              error: childOk ? undefined : String(child.error || "子代理未完成")
-            };
-          }
-          const registryTool = getAgentToolRegistry().list({ includeDisabled: true }).find((item) => item.name === String(name));
-          if (registryTool && registryTool.source !== "builtin") {
-            const providerResult = await getAgentToolRegistry().execute(name, args, { signal, runId: context.runId, sessionId: context.sessionId, profile: context.profile || "" });
-            return providerResult;
-          }
-          const executor = getToolExecutor();
-          if (!executor) return { ok: false, error: "工作区根目录未配置，工具不可用" };
-          const startedAt = Date.now();
-          let result;
-          try { result = await executor.execute({ name, parameters: args || {} }, { signal }); }
-          catch (error) { result = { success: false, error: error?.message || "工具执行失败" }; }
-          const ok = Boolean(result && result.success);
-          const category = name === "execute_command" || String(name).startsWith("git") ? "terminal" : name === "write_memory" ? "ai" : "filesystem";
-          try {
-            getAgentAuditLog().append({
-              rootRunId: context.rootRunId || context.runId || "",
-              runId: context.runId || "",
-              sessionId: context.sessionId || "",
-              source: context.source || "chat",
-              toolName: String(name),
-              args,
-              outcome: { ok, error: ok ? "" : String(result?.error || ""), output: ok ? result?.data : "" },
-              durationMs: Date.now() - startedAt,
-              provider: "builtin"
-            });
-            getBudgetManager().recordUsage({
-              rootRunId: context.rootRunId || context.runId || "",
-              runId: context.runId || "",
-              toolSteps: 1,
-              outputBytes: Buffer.byteLength(JSON.stringify(result?.data ?? result?.error ?? ""), "utf8")
-            });
-          } catch { /* 运维记录失败不改变工具结果。 */ }
-          recordDiagnostic({ level: ok ? "info" : "warn", category, name: "agent-tool-call", details: {
-            tool: String(name).slice(0, 64), ok, durationMs: Date.now() - startedAt,
-            path: typeof args?.path === "string" ? args.path.slice(0, 260) : "",
-            command: typeof args?.command === "string" ? args.command.slice(0, 200) : ""
-          } });
-          return {
-            ok,
-            output: ok ? JSON.stringify(result.data ?? null) : undefined,
-            error: ok ? undefined : String(result.error || "工具执行失败"),
-            truncated: Boolean(result.data && result.data.truncated)
-          };
-        }
-      },
-      approval: {
-        requestApproval: (payload = {}) => new Promise((resolve) => {
-          const approvalId = crypto.randomUUID();
-          pendingApprovals.set(approvalId, { resolve, runId: String(payload.runId || ""), sessionId: String(payload.sessionId || ""), toolName: String(payload.toolName || ""), args: payload.args && typeof payload.args === "object" ? payload.args : {} });
-          sendToRenderer("agent:event", {
-            type: "approval-request", runId: payload.runId, sessionId: payload.sessionId, approvalId,
-            toolName: payload.toolName, args: payload.args, scope: payload.scope || null,
-            summary: approvalCore.formatApprovalSummary(payload.toolName, payload.args)
-          });
-        })
-      },
-      // M1-F5：会话启用的 Skills 每次 run 开始时加载并注入系统提示（runtime 封版，不在此处兜底）
-      skills: {
-        loadForSession: async (session) => {
-          const loader = getSkillLoader();
-          const names = Array.isArray(session?.skills) ? session.skills : [];
-          if (!loader || !names.length) return [];
-          try { return await loader.loadSkills(names); } catch { return []; }
-        }
-      },
-      // M1-F6：跨会话记忆每次 run 开始时加载并注入系统提示（【跨会话记忆】段）。
-      // prefs.agentAutoMemory=false 时跳过（在此消费该开关）；返回形状与 runtime 期望的 {name, content} 对齐。
-      memories: {
-        loadForSession: async () => {
-          if (loadWorkbenchPrefs().agentAutoMemory === false) return [];
-          const mgr = getMemoryManager();
-          if (!mgr) return [];
-          try {
-            const loaded = await mgr.loadRelevantMemories({});
-            return (Array.isArray(loaded) ? loaded : []).map((memory) => ({
-              name: String(memory?.name || ""),
-              content: String(memory?.content || "")
-            }));
-          } catch { return []; }
-        }
-      },
-      // P3 项目摘要注入：runtime 同步取字符串拼【项目信息】段（预热/冷缓存语义见 getInjectedProjectSummary）。
-      getProjectSummary: getInjectedProjectSummary
-    });
-  }
-  return agentRuntimeInstance;
-}
-// 技能加载器按 prefs 根目录缓存（同 getToolExecutor 的 key 模式）：prefs 变化时失效重建；
-// 非法根（空数组等）时不缓存失败态，下次调用重试。
-function getSkillLibrary() {
-  if (!skillLibraryInstance) {
-    try {
-      skillLibraryInstance = createSkillLibrary({ baseDir: path.join(app.getPath("userData"), "agent-skills") });
-    } catch (error) {
-      console.warn("初始化导入 Skill 库失败:", error?.message || String(error));
-      return null;
-    }
-  }
-  return skillLibraryInstance;
-}
-
-function getSkillLoader() {
-  const roots = loadWorkbenchPrefs().agentSkillRoots;
-  const importedRoot = getSkillLibrary()?.rootDir;
-  const allRoots = importedRoot ? [importedRoot, ...(Array.isArray(roots) ? roots : [])] : roots;
-  const key = Array.isArray(allRoots) ? allRoots.join("|") : "";
-  if (skillLoaderCache.key !== key || !skillLoaderCache.loader) {
-    try { skillLoaderCache = { key, loader: new SkillLoader(allRoots) }; }
-    catch (error) { console.warn("初始化技能加载器失败:", error?.message || String(error)); skillLoaderCache = { key: "", loader: null }; }
-  }
-  return skillLoaderCache.loader;
 }
 
 function resolveConfiguredPathCandidate(candidate) {
@@ -4142,157 +3248,7 @@ function requireExtensionCapability(event, capability) {
   return extensionId;
 }
 
-async function captureDiagnosticScreenshot() {
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "工作台窗口不可用" };
-  try {
-    let image = await mainWindow.webContents.capturePage();
-    let buffer = image.toPNG();
-    if (buffer.length > MAX_SCREENSHOT_BYTES) {
-      const size = image.getSize();
-      const width = Math.min(1920, Math.max(1, Number(size.width) || 1));
-      image = image.resize({ width });
-      buffer = image.toPNG();
-    }
-    if (buffer.length > MAX_SCREENSHOT_BYTES) return { ok: false, error: "截图超过大小上限" };
-    return { ok: true, buffer, dataUrl: `data:image/png;base64,${buffer.toString("base64")}` };
-  } catch (error) {
-    return { ok: false, error: `截图失败：${error?.message || String(error)}` };
-  }
-}
-
-function normalizeDiagnosticHistory(history) {
-  if (!Array.isArray(history)) return [];
-  return history.slice(-12).map((item) => {
-    const role = item?.role === "assistant" ? "assistant" : "user";
-    const content = diagnosticsAi.redactText(String(item?.content || "").slice(0, 12000));
-    return { role, content };
-  }).filter((item) => item.content.trim());
-}
-
-function diagnosticRequestKey(senderId, requestId) {
-  return `${Number(senderId) || 0}:${String(requestId || "").slice(0, 64)}`;
-}
-
-function diagnosticModelFromPayload(payload = {}) {
-  const raw = String(payload.model || loadWorkbenchPrefs().llmDefaultModel || "").trim();
-  const model = llmRegistry.sanitizeModelId(raw);
-  if (!model || !llmRegistry.isKnownModelId(model)) return { ok: false, error: "未注册的模型，已拒绝诊断请求" };
-  return { ok: true, model };
-}
-
-async function runDiagnosticAnalysis(event, payload = {}, { finalize = false } = {}) {
-  if (!diagnosticsStore) return { ok: false, error: "诊断服务尚未就绪" };
-  const incidentId = String(payload.incidentId || "").trim();
-  const requestId = String(payload.requestId || `diagnostics-${Date.now()}-${crypto.randomUUID()}`).slice(0, 64);
-  const incident = await diagnosticsStore.getIncident(incidentId);
-  if (!incident) return { ok: false, error: "事件包不存在" };
-  const modelResult = diagnosticModelFromPayload(payload);
-  if (!modelResult.ok) return modelResult;
-  const model = modelResult.model;
-  const includeScreenshot = payload.includeScreenshot !== false;
-  const includeSource = payload.includeSource !== false;
-  const imageUrl = includeScreenshot
-    ? incident.screenshotDataUrl || await diagnosticsStore.readScreenshotDataUrl(incidentId)
-    : "";
-  const key = diagnosticRequestKey(event.sender.id, requestId);
-  diagnosticsAnalysisControllers.get(key)?.controller.abort(new Error("replaced"));
-  const controller = new AbortController();
-  diagnosticsAnalysisControllers.set(key, { senderId: event.sender.id, controller });
-  const support = diagnosticsVisionSupport.get(model);
-  const useVision = Boolean(imageUrl) && support !== false;
-  const startedAt = Date.now();
-  recordDiagnostic({
-    level: "info",
-    category: "ai",
-    name: "diagnostics-analysis-start",
-    correlationId: requestId,
-    details: { incidentId, model, finalize, visionRequested: useVision }
-  });
-  const baseIncident = {
-    ...incident,
-    imageUrl,
-    sourceSnippets: includeSource ? incident.sourceEvidence || [] : [],
-    conversation: normalizeDiagnosticHistory(payload.history)
-  };
-  const question = diagnosticsAi.redactText(String(payload.message || "").slice(0, 12000));
-  const makeMessages = (vision, fallback) => {
-    const messages = diagnosticsAi.buildIncidentMessages(baseIncident, { vision, visionFallback: fallback });
-    if (question || finalize) {
-      messages.push({
-        role: "user",
-        content: finalize
-          ? "请基于以上证据生成最终固定结构的 Markdown 修复建议。只给建议，不要修改任何文件。"
-          : `用户补充问题：${question}`
-      });
-    }
-    return messages;
-  };
-  try {
-    let visionFallback = false;
-    let result = await llmClient.chatCompletion({
-      model,
-      messages: makeMessages(useVision, false),
-      temperature: 0.1,
-      maxTokens: finalize ? 4096 : 2048,
-      timeoutMs: 60000,
-      signal: controller.signal
-    });
-    if (!result.ok && useVision && diagnosticsAi.shouldFallbackToText(result)) {
-      diagnosticsVisionSupport.set(model, false);
-      visionFallback = true;
-      result = await llmClient.chatCompletion({
-        model,
-        messages: makeMessages(false, true),
-        temperature: 0.1,
-        maxTokens: finalize ? 4096 : 2048,
-        timeoutMs: 60000,
-        signal: controller.signal
-      });
-    } else if (result.ok && useVision) {
-      diagnosticsVisionSupport.set(model, true);
-    }
-    const current = diagnosticsAnalysisControllers.get(key);
-    if (!current || current.controller !== controller) {
-      recordDiagnostic({ level: "warn", category: "ai", name: "diagnostics-analysis-late-response", correlationId: requestId, details: { incidentId, model, durationMs: Date.now() - startedAt } });
-      return { ok: false, cancelled: true, error: "诊断响应已过期" };
-    }
-    if (!result.ok) {
-      recordDiagnostic({ level: result.cancelled ? "info" : "warn", category: "ai", name: result.cancelled ? "diagnostics-analysis-cancelled" : "diagnostics-analysis-failed", correlationId: requestId, details: { incidentId, model, status: result.status, code: result.code, durationMs: Date.now() - startedAt } });
-      return result;
-    }
-    const content = diagnosticsAi.redactText(String(result.content || "").slice(0, 64 * 1024));
-    if (!content.trim()) {
-      recordDiagnostic({ level: "warn", category: "ai", name: "diagnostics-analysis-empty", correlationId: requestId, details: { incidentId, model, durationMs: Date.now() - startedAt } });
-      return { ok: false, error: "模型未返回诊断内容" };
-    }
-    if (finalize) {
-      const validation = diagnosticsAi.validateReportText(content);
-      if (!validation.valid) {
-        recordDiagnostic({ level: "warn", category: "ai", name: "diagnostics-report-invalid", correlationId: requestId, details: { incidentId, model, missingSections: validation.missingSections.length, durationMs: Date.now() - startedAt } });
-        return { ok: false, error: "模型报告未包含完整的固定章节", content: validation.text, missingSections: validation.missingSections };
-      }
-      const saved = await diagnosticsStore.updateIncidentReport(incidentId, validation.text);
-      if (!saved.ok) return saved;
-    }
-    recordDiagnostic({ level: "info", category: "ai", name: "diagnostics-analysis-complete", correlationId: requestId, details: { incidentId, model, finalize, visionViewed: useVision && !visionFallback, visionFallback, durationMs: Date.now() - startedAt, status: "ok" } });
-    return { ok: true, requestId, incidentId, model, content, visionViewed: useVision && !visionFallback, visionFallback };
-  } finally {
-    const current = diagnosticsAnalysisControllers.get(key);
-    if (current?.controller === controller) diagnosticsAnalysisControllers.delete(key);
-  }
-}
-
 function registerIpc() {
-  ipcMain.on("terminal:start", (_event, size) => startTerminal(size));
-  ipcMain.on("terminal:input", (_event, data) => {
-    if (!terminalProcess) startTerminal();
-    terminalProcess?.write(data);
-  });
-  ipcMain.on("terminal:resize", (_event, size) => {
-    updateTerminalSize(size);
-    if (!terminalProcess) return;
-    terminalProcess.resize(lastTerminalSize.cols, lastTerminalSize.rows);
-  });
   ipcMain.on("tab:active-update", (event, info = {}) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     const requestedTabId = tabSessions.normalizeTabId(info.tabId);
@@ -4425,13 +3381,6 @@ function registerIpc() {
     tabInfoById.delete(localId);
     if (tabSessions.normalizeTabId(activeTabInfo.tabId) === localId) {
       activeTabInfo = { url: "", title: "", tabId: "", webContentsId: 0 };
-    }
-    const ptyProcess = tabPtyProcesses.get(tabId);
-    if (ptyProcess) {
-      try {
-        ptyProcess.kill();
-      } catch (e) {}
-      tabPtyProcesses.delete(tabId);
     }
     return { success: true };
   });
@@ -4635,138 +3584,6 @@ function registerIpc() {
       return { ok: false, error: `注入失败: ${error.message}` };
     }
   });
-  ipcMain.handle("find-replace:read-role-clipboard", (event, request = {}) => {
-    if (!trustedFindReplaceSender(event)) {
-      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
-    }
-    pruneFindReplaceClipboardSnapshots();
-    // There is only one active role source per trusted workbench window. If a
-    // renderer retries the read without reaching its normal release callback,
-    // retire the old bounded snapshot instead of accumulating clipboard data.
-    for (const [oldToken, oldSnapshot] of findReplaceClipboardSnapshots) {
-      if (oldSnapshot.senderId !== event.sender.id) continue;
-      restoreFindReplaceClipboard(oldSnapshot);
-      findReplaceClipboardSnapshots.delete(oldToken);
-    }
-    const requestedWebContentsId = Number(request?.webContentsId) || 0;
-    if (!requestedWebContentsId) {
-      return { ok: false, error: "未指定目标网页，无法读取角色剪贴板" };
-    }
-    const target = findReplaceTargetContents(requestedWebContentsId);
-    if (!target || Number(activeTabInfo.webContentsId) !== Number(target.id)) {
-      return { ok: false, error: "目标网页不是当前活动标签" };
-    }
-    const payload = readFindReplaceClipboardPayload();
-    const parsed = parseRoleClipboard(payload);
-    if (!parsed?.role || !parsed.html) {
-      return {
-        ok: false,
-        error: "剪贴板中没有可识别的真实蓝色角色，请先在平台正文复制一个角色"
-      };
-    }
-    const token = crypto.randomUUID();
-    findReplaceClipboardSnapshots.set(token, {
-      senderId: event.sender.id,
-      createdAt: Date.now(),
-      capturedFingerprint: findReplaceClipboardFingerprint(payload),
-      targetWebContentsId: target?.id || 0,
-      role: parsed.role,
-      html: boundedClipboardValue(parsed.html, FIND_REPLACE_CLIPBOARD_MAX_HTML),
-      text: boundedClipboardValue(parsed.text || serializeRoleMention(parsed.role), FIND_REPLACE_CLIPBOARD_MAX_TEXT),
-      rtf: boundedClipboardValue(payload.rtf, FIND_REPLACE_CLIPBOARD_MAX_RTF),
-      original: null,
-      lastWrittenFingerprint: "",
-      wrote: false,
-      nativePasteAttempts: new Set(),
-      preparedPasteAttempts: new Set()
-    });
-    return {
-      ok: true,
-      token,
-      role: {
-        id: parsed.role.id,
-        label: parsed.role.label,
-        text: parsed.role.text
-      },
-      preview: serializeRoleMention(parsed.role),
-      source: parsed.source
-    };
-  });
-  ipcMain.handle("find-replace:paste-role", (event, payload = {}) => {
-    if (!trustedFindReplaceSender(event)) {
-      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
-    }
-    const snapshot = findReplaceSnapshotFor(event, payload?.token);
-    if (!snapshot) return { ok: false, error: "角色剪贴板快照已失效，请重新读取角色" };
-    const target = findReplaceTargetContents(payload?.webContentsId);
-    if (!target) return { ok: false, error: "目标网页标签不存在或已切换" };
-    if (Number(activeTabInfo.webContentsId) !== Number(target.id)) {
-      return { ok: false, error: "目标网页不是当前活动标签" };
-    }
-    if (snapshot.targetWebContentsId && Number(snapshot.targetWebContentsId) !== Number(target.id)) {
-      return { ok: false, error: "角色快照不属于当前网页，请重新读取角色" };
-    }
-    const attemptId = String(payload?.attemptId || "").slice(0, 128);
-    if (attemptId && payload?.triggerInMain !== true) {
-      if (snapshot.preparedPasteAttempts?.has(attemptId)) {
-        return { ok: false, code: "duplicate-paste-attempt", error: "同一替换尝试已准备过原生粘贴，已阻止重复操作" };
-      }
-      snapshot.preparedPasteAttempts ||= new Set();
-      snapshot.preparedPasteAttempts.add(attemptId);
-      while (snapshot.preparedPasteAttempts.size > 2048) {
-        const first = snapshot.preparedPasteAttempts.values().next().value;
-        snapshot.preparedPasteAttempts.delete(first);
-      }
-    }
-    if (!snapshot.wrote) {
-      const current = readFindReplaceClipboardPayload();
-      if (findReplaceClipboardFingerprint(current) !== snapshot.capturedFingerprint) {
-        return { ok: false, code: "clipboard-changed", error: "检测到剪贴板已被用户更新，已停止替换" };
-      }
-      snapshot.targetWebContentsId = target.id;
-      snapshot.original = current;
-      try {
-        writeFindReplaceClipboard(snapshot);
-      } catch (error) {
-        return { ok: false, error: `角色剪贴板写入失败: ${error?.message || String(error)}` };
-      }
-    } else {
-      const currentFingerprint = findReplaceClipboardFingerprint(readFindReplaceClipboardPayload());
-      if (currentFingerprint !== snapshot.lastWrittenFingerprint) {
-        return { ok: false, code: "clipboard-changed", error: "检测到剪贴板已被用户更新，已停止替换" };
-      }
-    }
-    if (payload?.triggerInMain === true) {
-      if (attemptId && snapshot.nativePasteAttempts?.has(attemptId)) {
-        return { ok: false, code: "duplicate-paste-attempt", error: "同一替换尝试已发出原生粘贴，已阻止重复操作" };
-      }
-      try {
-        if (attemptId) {
-          snapshot.nativePasteAttempts ||= new Set();
-          snapshot.nativePasteAttempts.add(attemptId);
-          while (snapshot.nativePasteAttempts.size > 2048) {
-            const first = snapshot.nativePasteAttempts.values().next().value;
-            snapshot.nativePasteAttempts.delete(first);
-          }
-        }
-        target.paste();
-        return { ok: true, pasted: true, token: String(payload.token || ""), attemptId };
-      } catch (error) {
-        return { ok: false, error: `网页原生粘贴失败: ${error?.message || String(error)}` };
-      }
-    }
-    return { ok: true, clipboardReady: true, token: String(payload.token || "") };
-  });
-  ipcMain.handle("find-replace:release-role-clipboard", (event, token) => {
-    if (!trustedFindReplaceSender(event)) {
-      return { ok: false, error: "查找替换剪贴板仅允许可信工作台窗口调用" };
-    }
-    const snapshot = findReplaceSnapshotFor(event, token);
-    if (!snapshot) return { ok: true, released: false };
-    restoreFindReplaceClipboard(snapshot);
-    findReplaceClipboardSnapshots.delete(String(token || ""));
-    return { ok: true, released: true };
-  });
   // 读取任务文件夹内文本文件（卡片舱 cards.md 用）：限制在 temp/tasks 内 + 2MB 上限
   ipcMain.handle("tasks:read-text-file", (_event, filePath) => {
     const target = resolveTaskPath(filePath);
@@ -4959,131 +3776,6 @@ function registerIpc() {
   ipcMain.handle("tasks:read-weekly", () => readWeeklyTasks());
   ipcMain.handle("tasks:write-weekly", (_event, tasks) => writeWeeklyTasks(tasks));
 
-  // ===== 只读诊断中心：日志/证据/AI 均由主进程受限控制 =====
-  const isMainRendererEvent = (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
-  ipcMain.on("diagnostics:record", (event, payload = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return;
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    recordDiagnostic({
-      source: "renderer",
-      level: input.level,
-      category: input.category,
-      name: input.name,
-      message: input.message,
-      correlationId: input.correlationId,
-      context: input.context,
-      details: input.details
-    });
-  });
-  ipcMain.handle("diagnostics:query", async (event, filters = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    await diagnosticsStore.loadEvents();
-    const input = filters && typeof filters === "object" && !Array.isArray(filters) ? filters : {};
-    return { ok: true, events: diagnosticsStore.query({
-      level: input.level,
-      source: input.source,
-      category: input.category,
-      search: input.search,
-      query: input.search,
-      from: input.from,
-      to: input.to,
-      limit: input.limit
-    }) };
-  });
-  ipcMain.handle("diagnostics:create-incident", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    const screenshot = input.includeScreenshot === false ? { ok: false, error: "用户未选择截图" } : await captureDiagnosticScreenshot();
-    const incident = await diagnosticsStore.createIncident({
-      description: input.description,
-      lookbackMinutes: input.lookbackMinutes,
-      includeScreenshot: input.includeScreenshot !== false && screenshot.ok,
-      screenshotDataUrl: screenshot.ok ? screenshot.dataUrl : "",
-      screenshotBuffer: screenshot.ok ? screenshot.buffer : null,
-      stateSnapshot: input.stateSnapshot,
-      domSnapshot: input.domSnapshot,
-      webviewMeta: input.webviewMeta,
-      sourceHints: input.sourceHints,
-      includeSource: input.includeSource !== false
-    });
-    if (!incident) return { ok: false, error: "事件包创建失败" };
-    return {
-      ok: true,
-      incident: {
-        ...incident,
-        screenshotError: input.includeScreenshot === false ? "" : screenshot.ok ? "" : screenshot.error
-      }
-    };
-  });
-  ipcMain.handle("diagnostics:get-incident", async (event, incidentId) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    const incident = await diagnosticsStore.getIncident(incidentId);
-    if (!incident) return { ok: false, error: "事件包不存在" };
-    if (!incident.screenshotDataUrl && incident.screenshotIncluded) {
-      incident.screenshotDataUrl = await diagnosticsStore.readScreenshotDataUrl(incident.id);
-    }
-    return { ok: true, incident };
-  });
-  ipcMain.handle("diagnostics:update-incident-description", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return diagnosticsStore.updateIncidentDescription(
-      String(input.incidentId || "").slice(0, 80),
-      String(input.description || "").slice(0, 16000)
-    );
-  });
-  ipcMain.handle("diagnostics:share-incident", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    return diagnosticsStore.shareIncident(String(input.incidentId || "").slice(0, 80), {
-      description: String(input.description || "").slice(0, 16000),
-      includeScreenshot: input.includeScreenshot !== false,
-      includeSource: input.includeSource !== false
-    });
-  });
-  ipcMain.handle("diagnostics:share-status", async (event) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { active: false };
-    return diagnosticsStore.getShareStatus();
-  });
-  ipcMain.handle("diagnostics:revoke-share", async (event) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    return diagnosticsStore.revokeShare();
-  });
-  ipcMain.handle("diagnostics:analyze", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "诊断访问被拒绝" };
-    return runDiagnosticAnalysis(event, payload, { finalize: false });
-  });
-  ipcMain.handle("diagnostics:cancel-analysis", (event, requestId) => {
-    const key = diagnosticRequestKey(event.sender.id, requestId);
-    const entry = diagnosticsAnalysisControllers.get(key);
-    if (!entry || entry.senderId !== event.sender.id) return { ok: true, cancelled: false };
-    entry.controller.abort(new Error("cancelled"));
-    diagnosticsAnalysisControllers.delete(key);
-    return { ok: true, cancelled: true };
-  });
-  ipcMain.handle("diagnostics:finalize-report", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "诊断访问被拒绝" };
-    return runDiagnosticAnalysis(event, payload, { finalize: true });
-  });
-  ipcMain.handle("diagnostics:export-incident", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    const picker = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory", "createDirectory"] });
-    if (picker.canceled || !picker.filePaths[0]) return { ok: true, cancelled: true };
-    return diagnosticsStore.exportIncident(String(input.incidentId || "").slice(0, 80), picker.filePaths[0], {
-      includeScreenshot: input.includeScreenshot !== false,
-      includeSource: input.includeSource !== false
-    });
-  });
-  ipcMain.handle("diagnostics:delete-incident", async (event, incidentId) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    return diagnosticsStore.deleteIncident(incidentId);
-  });
-  ipcMain.handle("diagnostics:clear-events", async (event) => {
-    if (!isMainRendererEvent(event) || !diagnosticsStore) return { ok: false, error: "诊断访问被拒绝" };
-    return diagnosticsStore.clearEvents();
-  });
-
   // ===== 公司模型网关（M2）：白名单 IPC，参数逐字段归一，key 永不回传 renderer =====
   ipcMain.handle("ai:get-config", () => llmConfigForRenderer());
   ipcMain.handle("ai:set-secret", (_event, rawKey) => {
@@ -5183,462 +3875,6 @@ function registerIpc() {
       return { ok: true, cancelled: true };
     }
     return { ok: true, cancelled: false };
-  });
-
-  // ===== 工作流（P4）：定义/执行/历史/调度均由主进程统一校验 =====
-  const workflow = () => getWorkflowService();
-  const workflowSenderOk = (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
-  const workflowPayload = (payload) => payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-  ipcMain.handle("workflow:list", (event, filter) => workflowSenderOk(event) ? workflow().list(workflowPayload(filter)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:get", (event, id) => workflowSenderOk(event) ? workflow().get(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:validate", (event, yaml) => workflowSenderOk(event) ? workflow().validate(typeof yaml === "string" ? yaml : "") : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:create", (event, payload) => workflowSenderOk(event) ? workflow().create(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:update", (event, payload) => workflowSenderOk(event) ? workflow().update(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:delete", (event, id) => workflowSenderOk(event) ? workflow().delete(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:versions", (event, id) => workflowSenderOk(event) ? workflow().versions(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:revert", (event, id, version) => workflowSenderOk(event) ? workflow().revert(String(id || ""), Number(version)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:run", (event, payload) => workflowSenderOk(event) ? workflow().run(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:pause", (event, id) => workflowSenderOk(event) ? workflow().pause(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:resume", (event, id) => workflowSenderOk(event) ? workflow().resume(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:cancel", (event, id) => workflowSenderOk(event) ? workflow().cancel(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:progress", (event) => workflowSenderOk(event) ? workflow().progress() : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:history", (event, id) => workflowSenderOk(event) ? workflow().history(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:execution-details", (event, id) => workflowSenderOk(event) ? workflow().executionDetails(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:generate", (event, payload) => workflowSenderOk(event) ? workflow().generate(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:schedule-list", (event) => workflowSenderOk(event) ? workflow().scheduleList() : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:schedule-create", (event, payload) => workflowSenderOk(event) ? workflow().scheduleCreate(workflowPayload(payload)) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:schedule-delete", (event, id) => workflowSenderOk(event) ? workflow().scheduler.delete(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:schedule-enable", (event, id) => workflowSenderOk(event) ? workflow().scheduler.enable(String(id || "")) : { ok: false, error: "请求来源不可信" });
-  ipcMain.handle("workflow:schedule-disable", (event, id) => workflowSenderOk(event) ? workflow().scheduler.disable(String(id || "")) : { ok: false, error: "请求来源不可信" });
-
-  // ===== 对话（P1）：会话 CRUD 与消息发送；流式事件经 "agent:event" 推送 =====
-  ipcMain.handle("agent:list-sessions", () => ({ ok: true, sessions: agentStore().listSessions() }));
-  ipcMain.handle("agent:get-session", (_event, sessionId) => {
-    const session = agentStore().readSession(String(sessionId || ""));
-    return session ? { ok: true, session } : { ok: false, error: "会话不存在" };
-  });
-  ipcMain.handle("agent:create-session", (_event, model) => {
-    const clean = llmRegistry.sanitizeModelId(model) || loadWorkbenchPrefs().llmDefaultModel;
-    return { ok: true, session: agentStore().createSession({ model: clean }) };
-  });
-  ipcMain.handle("agent:delete-session", (_event, sessionId) => ({ ok: agentStore().deleteSession(String(sessionId || "")) }));
-  ipcMain.handle("agent:rename-session", (_event, sessionId, title) => {
-    const session = agentStore().renameSession(String(sessionId || ""), title);
-    return session ? { ok: true, session } : { ok: false, error: "会话不存在" };
-  });
-  ipcMain.handle("agent:send", (_event, payload = {}) => {
-    const clean = llmRegistry.sanitizeModelId(payload?.model) || loadWorkbenchPrefs().llmDefaultModel;
-    const model = llmRegistry.isKnownModelId(clean) ? clean : loadWorkbenchPrefs().llmDefaultModel;
-    return agentRuntime().startChat({
-      sessionId: String(payload?.sessionId || ""),
-      text: payload?.text,
-      model
-    });
-  });
-  // 失败/中断后的续跑：不需要新的用户输入，模型取会话落库值。
-  // renderer 不得指定模型 —— 续跑的语义是"接着原来那次跑"，换模型就不是续跑了。
-  ipcMain.handle("agent:resume", (event, sessionId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return agentRuntime().resumeChat({ sessionId: String(sessionId || "") });
-  });
-  ipcMain.handle("agent:list-subagents", (event, filter = {}) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const input = filter && typeof filter === "object" && !Array.isArray(filter) ? filter : {};
-    return { ok: true, subagents: getSubagentManager().list({
-      parentRunId: String(input.parentRunId || ""),
-      rootRunId: String(input.rootRunId || ""),
-      status: String(input.status || "")
-    }).slice(0, 100) };
-  });
-  ipcMain.handle("agent:get-subagent", (event, childRunId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const subagent = getSubagentManager().get(String(childRunId || ""));
-    return subagent ? { ok: true, subagent } : { ok: false, error: "子代理不存在" };
-  });
-  ipcMain.handle("agent:cancel-subagent", (event, childRunId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return getSubagentManager().cancel(String(childRunId || ""));
-  });
-  ipcMain.handle("agent:list-subagent-profiles", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return { ok: true, profiles: listSubagentProfiles() };
-  });
-  // 被 await 的 requestApproval 才会立刻以 cancelled 收口，run 不会带着半截工具结果继续。
-  ipcMain.handle("agent:cancel", (_event, runId) => {
-    const clean = String(runId || "");
-    const result = agentRuntime().cancel(clean);
-    getSubagentManager().cancelChildren(clean);
-    resolvePendingApprovalsForRun(clean, { allow: false, cancelled: true });
-    return result;
-  });
-  // F3：审批决定。目录由主进程从 pending args 推导，不接受 renderer 传入；
-  // editedContent 净化后按工具映射为 executor 参数名（write_file→content / edit_file→new_content）。
-  ipcMain.handle("agent:approval", (event, payload = {}) => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return { ok: false, error: "请求来源不可信" };
-    const approvalId = String(payload?.approvalId || "");
-    const entry = pendingApprovals.get(approvalId);
-    if (!entry) return { ok: false, error: "审批不存在或已处理" };
-    const decision = payload?.decision === "allow" ? "allow" : payload?.decision === "deny" ? "deny" : "";
-    if (!decision) return { ok: false, error: "审批决定不合法" };
-    const edited = approvalCore.buildEditedArgs(entry.toolName, payload?.editedContent);
-    if (!edited.ok) return { ok: false, error: edited.error };
-    pendingApprovals.delete(approvalId);
-    let rememberDir = false;
-    if (decision === "allow" && payload?.rememberDir === true && entry.sessionId && entry.source !== "workflow") {
-      const dir = approvalCore.deriveDirFromArgs(entry.args);   // 目录由主进程推导，不接受 renderer 传入
-      if (dir) {
-        const set = sessionApprovedDirs.get(entry.sessionId) || new Set();
-        set.add(dir);
-        sessionApprovedDirs.set(entry.sessionId, set);
-        rememberDir = true;
-      }
-    }
-    // 文件级授权：路径同样由主进程从落库参数推导，不接受 renderer 传入，
-    // 否则 renderer 可以把授权范围指到任意文件上。
-    let rememberFile = false;
-    if (decision === "allow" && payload?.rememberFile === true && entry.sessionId && entry.source !== "workflow") {
-      const filePath = approvalCore.deriveFileFromArgs(entry.args);
-      if (filePath) {
-        const set = sessionApprovedFiles.get(entry.sessionId) || new Set();
-        set.add(filePath);
-        sessionApprovedFiles.set(entry.sessionId, set);
-        rememberFile = true;
-      }
-    }
-    entry.resolve({ allow: decision === "allow", editedArgs: edited.editedArgs || undefined, rememberDir, rememberFile });
-    sendToRenderer(entry.source === "workflow" ? "workflow:event" : "agent:event", { type: "approval-resolved", runId: entry.runId, sessionId: entry.sessionId, approvalId, allow: decision === "allow" });
-    if (decision === "deny") recordDiagnostic({ level: "warn", category: "security", name: "agent-approval-denied", details: { tool: entry.toolName, source: entry.source || "agent" } });
-    return { ok: true };
-  });
-
-  ipcMain.handle("agent:search", async (event, payload = {}) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const input = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
-    try {
-      const results = await getAgentSearch().query({
-        query: String(input.query || "").slice(0, 200),
-        kinds: Array.isArray(input.kinds) ? input.kinds.slice(0, 4).map((item) => String(item).slice(0, 24)) : [],
-        limit: Math.max(1, Math.min(100, Number(input.limit) || 50))
-      });
-      return { ok: true, results };
-    } catch (error) {
-      return { ok: false, error: String(error?.message || "Agent 搜索失败") };
-    }
-  });
-  ipcMain.handle("agent:get-diagnostics", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return { ok: true, diagnostics: getAgentSearch().diagnostics() };
-  });
-  ipcMain.handle("agent:get-budget", (event, rootRunId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const budget = getBudgetManager().get(String(rootRunId || ""));
-    return budget ? { ok: true, budget } : { ok: false, error: "预算记录不存在" };
-  });
-  ipcMain.handle("agent:list-budgets", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return { ok: true, budgets: getBudgetManager().list().slice(-100) };
-  });
-  // 按本地日历日归集：回答"今天/这周花了多少"。只取最近 30 天，避免面板无界增长。
-  // 文件改动撤销：Agent 写坏文件后的唯一回退手段（本仓大量文件未被 git 跟踪）。
-  ipcMain.handle("agent:list-file-changes", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const executor = getToolExecutor();
-    if (!executor) return { ok: false, error: "工具执行器不可用" };
-    return { ok: true, changes: executor.listFileChanges() };
-  });
-  ipcMain.handle("agent:revert-file-change", async (event, changeId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const executor = getToolExecutor();
-    if (!executor) return { ok: false, error: "工具执行器不可用" };
-    const result = await executor.revertFileChange(String(changeId || ""));
-    return result?.success ? { ok: true, data: result.data } : { ok: false, error: result?.error || "撤销失败" };
-  });
-  ipcMain.handle("agent:list-daily-budgets", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return { ok: true, daily: getBudgetManager().listDaily().slice(0, 30) };
-  });
-  ipcMain.handle("agent:export-timeline", async (event, rootRunId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "窗口不可用" };
-    const picked = await dialog.showOpenDialog(mainWindow, { title: "选择 Agent 时间线导出目录", properties: ["openDirectory", "createDirectory"] });
-    if (picked.canceled || !picked.filePaths.length) return { ok: true, cancelled: true };
-    return getAgentAuditLog().exportTimeline({ rootRunId: String(rootRunId || ""), targetDir: picked.filePaths[0] });
-  });
-  ipcMain.handle("agent:list-providers", (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return { ok: true, providers: getAgentToolRegistry().list({ includeDisabled: true }).filter((item) => item.kind !== "builtin") };
-  });
-  ipcMain.handle("agent:set-provider-permission", (event, providerId, patch = {}) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const id = String(providerId || "").slice(0, 120);
-    const input = patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {};
-    return getAgentToolRegistry().setPermission(id, { enabled: input.enabled === true });
-  });
-  ipcMain.handle("agent:unregister-provider", (event, providerId) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    return getAgentToolRegistry().unregisterProvider(String(providerId || "").slice(0, 120));
-  });
-
-  // ===== 记忆系统 (P3/M1-F6)：跨会话记忆，统一走 getMemoryManager()（userData 同源，与工具执行器共用） =====
-  const memoryManagerUnavailable = () => ({ ok: false, error: "记忆目录不可用" });
-  // 类型白名单：IPC 边界守卫，拒绝 `..` 等路径片段（delete/load 不接受未知 type）
-  const isMemoryType = (value) => ["user", "project", "task"].includes(value);
-
-  ipcMain.handle("agent:write-memory", async (_event, memoryData = {}) => {
-    const mgr = getMemoryManager();
-    if (!mgr) return memoryManagerUnavailable();
-    try {
-      const { type, name, content, tags = [] } = memoryData;
-      const result = await mgr.writeMemory(
-        String(type || ""),
-        String(name || ""),
-        String(content || ""),
-        Array.isArray(tags) ? tags : []
-      );
-      return { ok: result.success, ...result };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "写入记忆失败") };
-    }
-  });
-
-  ipcMain.handle("agent:load-memories", async (_event, filters = {}) => {
-    const mgr = getMemoryManager();
-    if (!mgr) return memoryManagerUnavailable();
-    try {
-      const cleanFilters = filters && typeof filters === "object" && !Array.isArray(filters) ? { ...filters } : {};
-      if (cleanFilters.type !== undefined && !isMemoryType(String(cleanFilters.type))) delete cleanFilters.type;
-      const memories = await mgr.loadMemories(cleanFilters);
-      return { ok: true, memories };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "加载记忆失败") };
-    }
-  });
-
-  ipcMain.handle("agent:get-memories-stats", async () => {
-    const mgr = getMemoryManager();
-    if (!mgr) return memoryManagerUnavailable();
-    try {
-      const stats = await mgr.getMemoriesStats();
-      return { ok: true, stats };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "获取记忆统计失败") };
-    }
-  });
-
-  // M1-F6：删除记忆。deleteMemory 返回 {success, error?}；type 走白名单；
-  // name 拒绝路径分隔符/控制字符（拼接目标固定为 <userData>/agent-memory/<type>/<name>.md，防 `../` 穿越）。
-  ipcMain.handle("agent:delete-memory", async (_event, type, name) => {
-    const mgr = getMemoryManager();
-    if (!mgr) return memoryManagerUnavailable();
-    const cleanType = String(type || "");
-    const cleanName = String(name || "").trim();
-    if (!isMemoryType(cleanType)) return { ok: false, error: "记忆类型不合法" };
-    if (!cleanName || cleanName.length > 200 || /[/\\\u0000-\u001f]/.test(cleanName)) return { ok: false, error: "记忆名称不合法" };
-    try {
-      const result = await mgr.deleteMemory(cleanType, cleanName);
-      return result && result.success ? { ok: true } : { ok: false, error: String(result?.error || "删除失败") };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "删除失败") };
-    }
-  });
-
-  // ===== Skill 系统（P3/M1-F5）：加载领域知识；根目录来自 prefs.agentSkillRoots =====
-  ipcMain.handle("agent:load-skills", async (_event, skillNames) => {
-    const loader = getSkillLoader();
-    if (!loader) return { ok: false, error: "技能目录未配置或不可用" };
-    try {
-      const skills = await loader.loadSkills(Array.isArray(skillNames) ? skillNames : []);
-      return { ok: true, skills };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "加载 Skills 失败") };
-    }
-  });
-
-  ipcMain.handle("agent:get-available-skills", async () => {
-    const loader = getSkillLoader();
-    if (!loader) return { ok: false, error: "技能目录未配置或不可用" };
-    try {
-      const skills = await loader.listAvailableSkills();
-      return { ok: true, skills };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || "列出 Skills 失败") };
-    }
-  });
-
-  ipcMain.handle("agent:pick-skill", async (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "窗口不可用" };
-    const picked = await dialog.showOpenDialog(mainWindow, {
-      title: "选择 Skill 目录或 ZIP 文件",
-      properties: ["openFile", "openDirectory"],
-      filters: [{ name: "Skill 包", extensions: ["zip"] }]
-    });
-    if (picked.canceled || !picked.filePaths.length) return { ok: true, cancelled: true };
-    return { ok: true, path: picked.filePaths[0] };
-  });
-
-  ipcMain.handle("agent:import-skill", async (event, sourcePath) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const library = getSkillLibrary();
-    if (!library) return { ok: false, error: "Skill 存储不可用" };
-    return library.importSkill(String(sourcePath || ""));
-  });
-
-  ipcMain.handle("agent:list-imported-skills", async (event) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const library = getSkillLibrary();
-    if (!library) return { ok: false, error: "Skill 存储不可用" };
-    try { return { ok: true, skills: await library.listImportedSkills() }; }
-    catch (err) { return { ok: false, error: String(err?.message || "列出已导入 Skills 失败") }; }
-  });
-
-  ipcMain.handle("agent:remove-skill", async (event, name) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    const library = getSkillLibrary();
-    if (!library) return { ok: false, error: "Skill 存储不可用" };
-    const result = await library.removeSkill(String(name || ""));
-    if (result.ok) skillLoaderCache = { key: "", loader: null };
-    return result;
-  });
-
-  // M1-F5：设置会话启用的 Skills（以当前可用列表过滤 + 上限 16，形状与 agent-store 净化一致）
-  ipcMain.handle("agent:set-session-skills", async (_event, sessionId, skills) => {
-    const session = agentStore().readSession(String(sessionId || ""));
-    if (!session) return { ok: false, error: "会话不存在" };
-    const loader = getSkillLoader();
-    const available = new Set(loader ? (await loader.listAvailableSkills()).map((s) => s.name) : []);
-    const clean = Array.isArray(skills) ? skills.map((s) => String(s || "").trim()).filter((s) => available.has(s)).slice(0, 16) : [];
-    session.skills = clean;
-    const saved = agentStore().saveSession(session);
-    return saved ? { ok: true, skills: saved.skills } : { ok: false, error: "保存失败" };
-  });
-
-  // P3 项目摘要：生成或获取缓存的项目信息（用于 Agent 系统提示）
-  ipcMain.handle("agent:generate-project-summary", async (_event, workspaceRoot = "") => {
-    try {
-      const root = String(workspaceRoot || "").trim();
-      if (!root) return { ok: false, error: "未指定工作目录" };
-
-      const cacheKey = `summary:${root}`;
-      if (projectSummaryCache.has(cacheKey)) {
-        return { ok: true, summary: projectSummaryCache.get(cacheKey), cached: true };
-      }
-
-      const summary = await projectSummarizer.generateSummary(root);
-      // F8：错误摘要不写缓存——目录恢复后重试仍可生成（与 summarizer 内 buildErrorSummary 语义一致）
-      if (summary && !summary.error) {
-        projectSummaryCache.set(cacheKey, summary);
-        // 注入用文本缓存同步刷新（format 命中实例缓存，避免 run 时冷启动）
-        try {
-          const text = await projectSummarizer.format(root);
-          if (text) projectSummaryTextCache.set(root, String(text));
-        } catch {}
-      }
-      return { ok: true, summary, cached: false };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle("agent:get-cached-summary", (_event, workspaceRoot = "") => {
-    try {
-      const root = String(workspaceRoot || "").trim();
-      if (!root) return { ok: false, summary: null };
-
-      const cacheKey = `summary:${root}`;
-      const summary = projectSummaryCache.get(cacheKey);
-      return { ok: Boolean(summary), summary: summary || null };
-    } catch (error) {
-      return { ok: false, summary: null, error: error?.message || String(error) };
-    }
-  });
-
-  // P3：上下文窗口管理
-  ipcMain.handle("agent:set-context-window", (event, sessionId, windowSize) => {
-    if (!isMainRendererEvent(event)) return { ok: false, error: "请求来源不可信" };
-    try {
-      const store = agentStore();
-      const session = store.readSession(String(sessionId || ""));
-      if (!session) return { ok: false, error: "会话不存在" };
-
-      const size = Number(windowSize);
-      if (![128000, 256000, 512000, 1000000].includes(size)) {
-        return { ok: false, error: "无效的窗口大小" };
-      }
-
-      session.contextConfig = { windowSize: size };
-      // saveSession 写盘失败只会 console.warn 并返回 null，必须据此回报失败，
-      // 否则渲染端提示「已切换」而设置在重启后丢失（与同级 set-session-skills 对齐）
-      const saved = store.saveSession(session);
-      if (!saved) return { ok: false, error: "保存失败" };
-      return { ok: true, windowSize: size };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle("agent:get-context-stats", (_event, sessionId) => {
-    try {
-      const { ContextManager } = require("./agent-context-manager.js");
-      const { estimateMessagesTokens } = require("./agent-context-helpers.js");
-      const store = agentStore();
-      const session = store.readSession(String(sessionId || ""));
-      if (!session) return { ok: false, error: "会话不存在" };
-
-      const windowSize = session.contextConfig?.windowSize || 256000;
-      const manager = new ContextManager(windowSize);
-      const currentTokens = estimateMessagesTokens(session.messages);
-
-      return {
-        ok: true,
-        stats: {
-          windowSize,
-          totalBudget: manager.totalTokens,
-          currentUsage: currentTokens,
-          utilization: manager.getUtilization(currentTokens),
-          remaining: manager.getRemainingBudget(currentTokens),
-          warningThreshold: manager.warningThreshold,
-          compressionThreshold: manager.compressionThreshold,
-          shouldWarn: manager.shouldWarn(currentTokens),
-          shouldCompress: manager.shouldCompress(currentTokens)
-        }
-      };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle("agent:get-context-presets", () => {
-    try {
-      const { ContextManager } = require("./agent-context-manager.js");
-      return { ok: true, presets: ContextManager.getPresets() };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  // M1-F7：手动强制压缩（force 跳过 70% 阈值检查）。成功后写回并保存会话；
-  // 失败/保存失败一律保持原历史不变，仅返回错误文案（renderer toast）。
-  ipcMain.handle("agent:compact-session", async (_event, sessionId) => {
-    const session = agentStore().readSession(String(sessionId || ""));
-    if (!session) return { ok: false, error: "会话不存在" };
-    try {
-      const result = await contextCompressor.compress(session.messages, {
-        windowSize: session.contextConfig?.windowSize || 256000,
-        model: session.model || undefined,
-        force: true
-      });
-      if (!result?.compressed) {
-        // 历史条数不足以压缩（如低于最低保留量）：视为成功但无事发生
-        return { ok: true, compressed: false, stats: null, messageCount: session.messages.length };
-      }
-      session.messages = result.messages;
-      const saved = agentStore().saveSession(session);
-      if (!saved) return { ok: false, error: "保存失败" };
-      return { ok: true, compressed: true, stats: result.stats || null, messageCount: saved.messages.length };
-    } catch (error) {
-      return { ok: false, error: "压缩失败，历史保持不变" };
-    }
   });
 
   // 能力训练卡片生成：只允许写入当前活动任务的 cards.md；脚本由用户主动选择，
@@ -6270,76 +4506,12 @@ function registerIpc() {
     return true;
   });
 
-  ipcMain.on("cli-terminal:start", (event, tabId, command, cwd, size = {}) => {
-    if (tabPtyProcesses.has(tabId)) {
-      return;
-    }
-
-    const cols = Number(size.cols) || 80;
-    const rows = Number(size.rows) || 24;
-    const finalCwd = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
-
-    let ptyProcess;
-    try {
-      const args = ["/Q"];
-      if (command) {
-        args.push("/K", `chcp 65001>nul && ${command}`);
-      } else {
-        args.push("/K", "chcp 65001>nul");
-      }
-
-      ptyProcess = pty.spawn("cmd.exe", args, {
-        cols: Math.max(20, cols),
-        rows: Math.max(6, rows),
-        cwd: finalCwd,
-        env: { ...process.env, TERM: "xterm-256color" }
-      });
-    } catch (err) {
-      event.sender.send(`cli-terminal:data:${tabId}`, `\r\n[启动终端失败: ${err.message}]\r\n`);
-      return;
-    }
-
-    tabPtyProcesses.set(tabId, ptyProcess);
-
-    ptyProcess.onData((data) => {
-      event.sender.send(`cli-terminal:data:${tabId}`, data);
-    });
-
-    ptyProcess.onExit(({ exitCode }) => {
-      if (tabPtyProcesses.get(tabId) !== ptyProcess) return;
-      tabPtyProcesses.delete(tabId);
-      event.sender.send(`cli-terminal:data:${tabId}`, `\r\n[终端会话已退出，代码 ${exitCode ?? "未知"}]\r\n`);
-    });
-  });
-
-  ipcMain.on("cli-terminal:input", (_event, tabId, data) => {
-    const ptyProcess = tabPtyProcesses.get(tabId);
-    if (ptyProcess) {
-      ptyProcess.write(data);
-    }
-  });
-
-  ipcMain.on("cli-terminal:resize", (_event, tabId, size = {}) => {
-    const ptyProcess = tabPtyProcesses.get(tabId);
-    if (ptyProcess) {
-      const cols = Math.max(20, Number(size.cols) || 80);
-      const rows = Math.max(6, Number(size.rows) || 24);
-      try {
-        ptyProcess.resize(cols, rows);
-      } catch {}
-    }
-  });
 }
 
 app.whenReady().then(async () => {
-  await initializeDiagnostics();
   loadDesktopAppAllowlist();
   setAppMenu();
   registerIpc();
-
-  // P3：预热项目摘要文本缓存——agent run 开始时 runtime 同步取用（见 getInjectedProjectSummary），
-  // 在窗口加载/用户发首条消息前完成，避免首个 run 注入缺失。
-  refreshProjectSummaryText(firstWorkspaceRoot());
 
   app.on("second-instance", (event, commandLine) => {
     if (mainWindow) {
@@ -6381,8 +4553,6 @@ app.whenReady().then(async () => {
 
   startLocalServer();
   createWindow();
-  getWorkflowService();
-  await loadAgentProviderManifest();
 
   // Check if dragged onto icon on cold startup
   setTimeout(() => {
@@ -6395,7 +4565,6 @@ app.whenReady().then(async () => {
 });
 
 let tabSessionQuitFlushed = false;
-let workflowQuitFlushed = false;
 app.on("before-quit", (event) => {
   if (!tabSessionQuitFlushed) {
     event.preventDefault();
@@ -6408,25 +4577,10 @@ app.on("before-quit", (event) => {
     }
     return;
   }
-  if (!workflowQuitFlushed) {
-    event.preventDefault();
-    workflowQuitFlushed = true;
-    Promise.resolve(workflowServiceInstance?.shutdown?.()).catch(() => {}).finally(() => {
-      app.quit();
-    });
-    Promise.resolve(subagentManagerInstance?.shutdown?.()).catch(() => {});
-    return;
-  }
-  diagnosticsStore?.revokeShareSync?.();
-  getAgentToolRegistry()?.close?.();
   stopHomeworkVariance();
-  agentRuntimeInstance?.shutdown?.();
-  // F3：退出兜底——把仍悬挂的审批全部按 cancelled 解开，避免 runtime 的 await 悬挂泄漏
-  resolvePendingApprovalsForRun("", { allow: false, cancelled: true });
 });
 
 app.on("window-all-closed", () => {
-  stopTerminal();
   stopHomeworkVariance();
   stopLocalServer();
   for (const appInfo of runningDesktopApps.values()) {
@@ -6439,9 +4593,5 @@ app.on("window-all-closed", () => {
     }
   }
   runningDesktopApps.clear();
-  for (const ptyProc of tabPtyProcesses.values()) {
-    try { ptyProc.kill(); } catch {}
-  }
-  tabPtyProcesses.clear();
   if (process.platform !== "darwin") app.quit();
 });
