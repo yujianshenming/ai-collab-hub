@@ -2322,6 +2322,31 @@ function stopLocalServer() {
 }
 
 
+const jsonFileCache = new Map();
+function statSignatureSync(filePath) {
+  try {
+    const st = fs.statSync(filePath, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return "ENOENT";
+    return null;
+  }
+}
+function readCachedJsonSync(filePath, loader) {
+  const sig = statSignatureSync(filePath);
+  const hit = jsonFileCache.get(filePath);
+  if (hit && sig !== null && sig === hit.sig) return structuredClone(hit.value);
+  const value = loader();
+  const afterSig = statSignatureSync(filePath);
+  if (afterSig !== null) jsonFileCache.set(filePath, { sig: afterSig, value: structuredClone(value) });
+  return value;
+}
+function updateCachedJsonSync(filePath, value) {
+  const sig = statSignatureSync(filePath);
+  if (sig !== null) jsonFileCache.set(filePath, { sig, value: structuredClone(value) });
+  else jsonFileCache.delete(filePath);
+}
+
 function ensureJsonArrayFile(filePath) {
   if (!fs.existsSync(filePath)) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -2330,10 +2355,12 @@ function ensureJsonArrayFile(filePath) {
 }
 
 function readWeeklyTasks() {
-  ensureJsonArrayFile(weeklyTasksPath);
-  const parsed = JSON.parse(fs.readFileSync(weeklyTasksPath, "utf8"));
-  if (!Array.isArray(parsed)) throw new Error("Weekly tasks file must contain a JSON array");
-  return parsed;
+  return readCachedJsonSync(weeklyTasksPath, () => {
+    ensureJsonArrayFile(weeklyTasksPath);
+    const parsed = JSON.parse(fs.readFileSync(weeklyTasksPath, "utf8"));
+    if (!Array.isArray(parsed)) throw new Error("Weekly tasks file must contain a JSON array");
+    return parsed;
+  });
 }
 
 function writeWeeklyTasks(tasks) {
@@ -2350,6 +2377,7 @@ function writeWeeklyTasks(tasks) {
   try {
     fs.writeFileSync(tempPath, JSON.stringify(tasks, null, 2), "utf8");
     fs.renameSync(tempPath, weeklyTasksPath);
+    updateCachedJsonSync(weeklyTasksPath, tasks);
   } finally {
     if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
   }
@@ -2358,10 +2386,12 @@ function writeWeeklyTasks(tasks) {
 
 function readWeeklyReports() {
   const filePath = weeklyReportsPath();
-  if (!fs.existsSync(filePath)) return [];
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  if (!Array.isArray(parsed)) throw new Error("Weekly reports file must contain a JSON array");
-  return parsed;
+  return readCachedJsonSync(filePath, () => {
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (!Array.isArray(parsed)) throw new Error("Weekly reports file must contain a JSON array");
+    return parsed;
+  });
 }
 
 function writeWeeklyReports(reports) {
@@ -2379,6 +2409,7 @@ function writeWeeklyReports(reports) {
   try {
     fs.writeFileSync(tempPath, JSON.stringify(reports, null, 2), "utf8");
     fs.renameSync(tempPath, filePath);
+    updateCachedJsonSync(filePath, reports);
   } finally {
     if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
   }
@@ -2509,8 +2540,10 @@ function normalizeWorkbenchPrefs(prefs = {}) {
 
 function saveWorkbenchPrefs(prefs) {
   const normalized = normalizeWorkbenchPrefs(prefs);
+  const filePath = workbenchPrefsPath();
   try {
-    fs.writeFileSync(workbenchPrefsPath(), JSON.stringify(normalized, null, 2));
+    fs.writeFileSync(filePath, JSON.stringify(normalized, null, 2));
+    updateCachedJsonSync(filePath, normalized);
   } catch (error) {
     console.warn("保存工作台偏好失败:", error);
     throw error;
@@ -2519,11 +2552,14 @@ function saveWorkbenchPrefs(prefs) {
 }
 
 function loadWorkbenchPrefs() {
-  try {
-    return normalizeWorkbenchPrefs(JSON.parse(fs.readFileSync(workbenchPrefsPath(), "utf8")));
-  } catch {
-    return normalizeWorkbenchPrefs();
-  }
+  const filePath = workbenchPrefsPath();
+  return readCachedJsonSync(filePath, () => {
+    try {
+      return normalizeWorkbenchPrefs(JSON.parse(fs.readFileSync(filePath, "utf8")));
+    } catch {
+      return normalizeWorkbenchPrefs();
+    }
+  });
 }
 
 function trainingScriptHistoryPath() {

@@ -56,6 +56,9 @@ function applyWorkbenchTheme(theme) {
   const normalized = normalizeWorkbenchTheme(theme);
   document.body.dataset.theme = normalized;
   localStorage.setItem(themeStorageKey, normalized);
+  document.querySelectorAll("[data-quick-theme]").forEach((dot) => {
+    dot.classList.toggle("is-active", dot.dataset.quickTheme === normalized);
+  });
   return normalized;
 }
 
@@ -196,6 +199,18 @@ const elements = {
   navTokenbox: document.querySelector("#nav-tokenbox"),
   navHomeworkVariance: document.querySelector("#nav-homework-variance"),
   navHomeworkInjector: document.querySelector("#nav-homework-injector"),
+  navQuickSettings: document.querySelector("#nav-quick-settings"),
+  cmdPaletteTrigger: document.querySelector("#cmd-palette-trigger"),
+  arcThemeDots: document.querySelector("#arc-theme-dots"),
+  tcPulseBar: document.querySelector("#tc-pulse-bar"),
+  tcPulseToken: document.querySelector("#tc-pulse-token"),
+  tcPulseTokenText: document.querySelector("#tc-pulse-token-text"),
+  tcPulseReport: document.querySelector("#tc-pulse-report"),
+  tcPulseReportText: document.querySelector("#tc-pulse-report-text"),
+  tcPulseCmd: document.querySelector("#tc-pulse-cmd"),
+  cmdPaletteDialog: document.querySelector("#cmd-palette-dialog"),
+  cmdPaletteInput: document.querySelector("#cmd-palette-input"),
+  cmdPaletteList: document.querySelector("#cmd-palette-list"),
   taskCenterBadge: document.querySelector("#task-center-badge"),
   taskCenterView: document.querySelector("#task-center-view"),
   weeklyReportView: document.querySelector("#weekly-report-view"),
@@ -11302,3 +11317,229 @@ loadWeeklyTasks().then(() => loadWeeklyReports());
 window.workbench.onDownloadCompleted(handleDownloadCompleted);
 window.workbench.onUploadChooseFiles(handleUploadChooseFiles);
 window.workbench.onTaskFolderChanged(handleTaskFolderChanged);
+
+// ===== Arc 快捷体验层：主题点切换 + 全局命令面板 (Ctrl+K) + 跨模块速览条 =====
+let cmdPaletteItems = [];
+let cmdPaletteSelected = 0;
+
+function updateTaskCenterPulseBar() {
+  if (elements.tcPulseReportText) {
+    const completed = Array.isArray(weeklyTasks) ? weeklyTasks.filter((t) => t?.status === "completed").length : 0;
+    const total = Array.isArray(weeklyTasks) ? weeklyTasks.length : 0;
+    const reportsCount = Array.isArray(weeklyReports) ? weeklyReports.length : 0;
+    elements.tcPulseReportText.textContent = total
+      ? `周报中心 · 本周已完成 ${completed}/${total} · 历史 ${reportsCount} 份`
+      : `周报中心 · 历史 ${reportsCount} 份`;
+  }
+}
+
+async function refreshTaskCenterTokenPulse() {
+  if (!elements.tcPulseTokenText || !window.workbench?.refreshTokenbox) return;
+  try {
+    const res = await window.workbench.refreshTokenbox({}, { cachedOnly: true });
+    if (!res?.success || !res.dashboard?.totals) return;
+    const t = res.dashboard.totals;
+    const saved = Number(t.cache_saved_estimate) || 0;
+    const savedPart = saved >= 0.01 ? ` · 缓存省 $${saved >= 100 ? saved.toFixed(0) : saved.toFixed(2)}` : "";
+    elements.tcPulseTokenText.textContent = `Token 账本 · ${formatTokenboxCompact(t.total_tokens)} · 命中 ${t.cache_hit_rate || "0%"}${savedPart}`;
+  } catch {
+    if (elements.tcPulseTokenText) elements.tcPulseTokenText.textContent = "Token 账本 · 点击查看";
+  }
+}
+
+function buildCommandPaletteEntries(rawQuery) {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  const entries = [];
+  const push = (group, title, sub, hint, run, keywords = "") => {
+    const hay = `${group} ${title} ${sub} ${hint} ${keywords}`.toLowerCase();
+    if (!query || hay.includes(query)) entries.push({ group, title, sub, hint, run });
+  };
+
+  push("内置模块", "任务中心", "本周任务管理与右侧任务舱", "Alt+1", () => activateTab(TASK_CENTER_ID), "task renwu");
+  push("内置模块", "周报中心", "自动归集本周成果并导出 DOCX", "Alt+2", () => activateTab(WEEKLY_REPORT_ID), "report zhoubao");
+  push("内置模块", "Token 统计", "本机 AI 用量、缓存效率与成本诊断", "Alt+3", () => activateTab(TOKENBOX_ID), "token cost");
+  push("内置模块", "作业批阅", "多次独立 AI 批阅与方差分析", "Alt+4", () => activateTab(HOMEWORK_VARIANCE_ID), "variance piyue");
+  push("内置模块", "作业注入", "解析评分标准并注入到平台", "Alt+5", () => activateTab(HOMEWORK_INJECTOR_ID), "injector zhuru");
+
+  if (Array.isArray(tabs)) {
+    for (const tab of tabs) {
+      if (!tab?.id) continue;
+      push("工作空间网页", tab.title || tab.url || "未命名标签", tab.url || "", "网页", () => activateTab(tab.id), "web tab");
+    }
+  }
+
+  if (Array.isArray(weeklyTasks)) {
+    const statusLabel = { running: "进行中", paused: "已暂停", unsubmitted: "未提交", completed: "已完成", pending: "待处理" };
+    for (const task of weeklyTasks.slice(0, 40)) {
+      if (!task?.id) continue;
+      push(
+        "本周任务",
+        task.title || task.name || "未命名任务",
+        task.note || task.folderPath || "",
+        statusLabel[task.status] || "任务",
+        () => {
+          activateTab(TASK_CENTER_ID);
+          if (typeof focusTaskInCenter === "function") focusTaskInCenter(task.id);
+        },
+        task.status || ""
+      );
+    }
+  }
+
+  push("快捷操作", "+ 新建本周任务", "快速记录新任务并创建任务目录", "任务", () => {
+    activateTab(TASK_CENTER_ID);
+    document.querySelector("#btn-add-new-task")?.click();
+  }, "add new");
+  push("快捷操作", "从待做任务导入", "读取配置的待做任务.txt 并智能解析", "导入", () => {
+    activateTab(TASK_CENTER_ID);
+    document.querySelector("#btn-import-todo")?.click();
+  }, "import todo");
+  push("快捷操作", "刷新 Token 统计", "扫描本机最新日志并更新 OLAP 账本", "刷新", () => {
+    activateTab(TOKENBOX_ID);
+    void refreshTokenbox({ cachedOnly: false });
+  }, "refresh token");
+  push("快捷操作", "切换侧边栏显示 / 隐藏", "沉浸全宽画布模式", "Ctrl+B", () => {
+    document.querySelector("#sidebar-toggle")?.click();
+  }, "sidebar toggle");
+  push("快捷操作", "打开工作台设置", "外观、AI 模型、周报模板、扩展配置", "设置", () => {
+    void openSettings("appearance");
+  }, "settings prefs");
+
+  const themeMeta = [
+    ["morning", "晨雾鼠尾草（Morning）", "莫兰迪灰绿外壳 + 浮起纯白画布"],
+    ["sky", "晴空雾蓝（Sky）", "北欧雾蓝外壳 + 纯白画布"],
+    ["sakura", "暖樱石英（Sakura）", "柔粉石英外壳 + 纯白画布"],
+    ["night", "极夜深炭（Night）", "护眼深炭外壳 + 暗黑 Bento 画布"]
+  ];
+  for (const [key, label, desc] of themeMeta) {
+    push("外观主题", `切换主题：${label}`, desc, key, () => {
+      applyWorkbenchTheme(key);
+      void window.workbench.setWorkbenchPrefs({ theme: key }).catch(() => {});
+    }, "theme zhuti dark light");
+  }
+  return entries.slice(0, 32);
+}
+
+function renderCommandPaletteList() {
+  const list = elements.cmdPaletteList;
+  if (!list) return;
+  if (!cmdPaletteItems.length) {
+    list.innerHTML = '<div class="cmd-palette-empty">未找到匹配的命令、任务或标签</div>';
+    return;
+  }
+  let lastGroup = "";
+  const html = [];
+  cmdPaletteItems.forEach((item, idx) => {
+    if (item.group !== lastGroup) {
+      lastGroup = item.group;
+      html.push(`<div class="cmd-palette-group">${escapeHtml(item.group)}</div>`);
+    }
+    html.push(`<button class="cmd-palette-item${idx === cmdPaletteSelected ? " is-selected" : ""}" type="button" role="option" data-cmd-idx="${idx}">
+      <span class="cmd-palette-item-main">
+        <span class="cmd-palette-item-title">${escapeHtml(item.title)}</span>
+        ${item.sub ? `<span class="cmd-palette-item-sub">${escapeHtml(item.sub)}</span>` : ""}
+      </span>
+      <span class="cmd-palette-item-hint">${escapeHtml(item.hint)}</span>
+    </button>`);
+  });
+  list.innerHTML = html.join("");
+  list.querySelector(".cmd-palette-item.is-selected")?.scrollIntoView({ block: "nearest" });
+}
+
+function openCommandPalette() {
+  const dialog = elements.cmdPaletteDialog;
+  if (!dialog) return;
+  if (elements.cmdPaletteInput) elements.cmdPaletteInput.value = "";
+  cmdPaletteSelected = 0;
+  cmdPaletteItems = buildCommandPaletteEntries("");
+  renderCommandPaletteList();
+  if (!dialog.open) dialog.showModal();
+  elements.cmdPaletteInput?.focus();
+}
+
+function executeCommandPaletteItem(index) {
+  const item = cmdPaletteItems[index];
+  if (!item) return;
+  if (elements.cmdPaletteDialog?.open) elements.cmdPaletteDialog.close();
+  try { item.run(); } catch (error) { console.warn("命令执行失败:", error); }
+}
+
+function setupArcEnhancements() {
+  applyWorkbenchTheme(document.body.dataset.theme || "morning");
+  elements.navQuickSettings?.addEventListener("click", () => { void openSettings("appearance"); });
+  elements.cmdPaletteTrigger?.addEventListener("click", () => openCommandPalette());
+  elements.tcPulseCmd?.addEventListener("click", () => openCommandPalette());
+  elements.tcPulseToken?.addEventListener("click", () => activateTab(TOKENBOX_ID));
+  elements.tcPulseReport?.addEventListener("click", () => activateTab(WEEKLY_REPORT_ID));
+
+  elements.arcThemeDots?.addEventListener("click", (event) => {
+    const dot = event.target.closest?.("[data-quick-theme]");
+    const next = dot?.dataset.quickTheme;
+    if (!next || !VALID_WORKBENCH_THEMES.has(next)) return;
+    applyWorkbenchTheme(next);
+    void window.workbench.setWorkbenchPrefs({ theme: next }).catch(() => {});
+  });
+
+  elements.cmdPaletteInput?.addEventListener("input", () => {
+    cmdPaletteSelected = 0;
+    cmdPaletteItems = buildCommandPaletteEntries(elements.cmdPaletteInput.value);
+    renderCommandPaletteList();
+  });
+  elements.cmdPaletteInput?.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (cmdPaletteItems.length) {
+        cmdPaletteSelected = (cmdPaletteSelected + 1) % cmdPaletteItems.length;
+        renderCommandPaletteList();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (cmdPaletteItems.length) {
+        cmdPaletteSelected = (cmdPaletteSelected - 1 + cmdPaletteItems.length) % cmdPaletteItems.length;
+        renderCommandPaletteList();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      executeCommandPaletteItem(cmdPaletteSelected);
+    }
+  });
+  elements.cmdPaletteList?.addEventListener("click", (event) => {
+    const btn = event.target.closest?.("[data-cmd-idx]");
+    if (btn) executeCommandPaletteItem(Number(btn.dataset.cmdIdx));
+  });
+  elements.cmdPaletteDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.cmdPaletteDialog) elements.cmdPaletteDialog.close();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if (elements.cmdPaletteDialog?.open) elements.cmdPaletteDialog.close();
+      else openCommandPalette();
+      return;
+    }
+    const target = event.target;
+    const inEditable = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+    if (inEditable) return;
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      document.querySelector("#sidebar-toggle")?.click();
+      return;
+    }
+    if (event.altKey && !mod && !event.shiftKey) {
+      const map = { "1": TASK_CENTER_ID, "2": WEEKLY_REPORT_ID, "3": TOKENBOX_ID, "4": HOMEWORK_VARIANCE_ID, "5": HOMEWORK_INJECTOR_ID };
+      if (map[event.key]) {
+        event.preventDefault();
+        activateTab(map[event.key]);
+      }
+    }
+  });
+
+  setTimeout(() => {
+    updateTaskCenterPulseBar();
+    void refreshTaskCenterTokenPulse();
+  }, 600);
+}
+
+setupArcEnhancements();

@@ -18,33 +18,38 @@
             <img id="brand-logo" src="./assets/icons/brand-cat.png" alt="工作台标识" />
           </button>
           <input id="brand-logo-input" type="file" accept="image/*" hidden />
-          <div>
+          <div class="brand-copy">
             <strong>个人工作台</strong>
-            <span>Task-First Workbench</span>
+            <span>Arc Studio</span>
           </div>
+          <button id="cmd-palette-trigger" class="arc-cmd-btn" type="button" title="全局命令面板 (Ctrl+K)" aria-label="打开全局命令面板">⌘K</button>
         </header>
 
-        <div class="nav-group">
-          <button id="nav-task-center" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-            任务中心
+        <div class="nav-group arc-favorites-grid" aria-label="核心工具宫格">
+          <button id="nav-task-center" class="nav-item" type="button" title="任务中心 (Alt+1)">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
+            <span class="nav-tile-label">任务中心</span>
             <span id="task-center-badge" class="badge-dot" hidden>0</span>
           </button>
-          <button id="nav-weekly-report" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M7 7h10M7 11h10M7 15h6"/></svg>
-            周报中心
+          <button id="nav-weekly-report" class="nav-item" type="button" title="周报中心 (Alt+2)">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M7 7h10M7 11h10M7 15h6"/></svg></span>
+            <span class="nav-tile-label">周报中心</span>
           </button>
-          <button id="nav-tokenbox" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/><path d="M18 6h2v2"/></svg>
-            Token 统计
+          <button id="nav-tokenbox" class="nav-item" type="button" title="Token 统计 (Alt+3)">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/><path d="M18 6h2v2"/></svg></span>
+            <span class="nav-tile-label">Token 统计</span>
           </button>
-          <button id="nav-homework-variance" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h5M8 16h8"/><path d="m16 13 2 2 3-4"/></svg>
-            作业批阅
+          <button id="nav-homework-variance" class="nav-item" type="button" title="作业批阅 (Alt+4)">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h5M8 16h8"/><path d="m16 13 2 2 3-4"/></svg></span>
+            <span class="nav-tile-label">作业批阅</span>
           </button>
-          <button id="nav-homework-injector" class="nav-item" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/><path d="m16 11 2 2 3-3"/></svg>
-            作业注入
+          <button id="nav-homework-injector" class="nav-item" type="button" title="作业注入 (Alt+5)">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/><path d="m16 11 2 2 3-3"/></svg></span>
+            <span class="nav-tile-label">作业注入</span>
+          </button>
+          <button id="nav-quick-settings" class="nav-item" type="button" title="打开工作台设置">
+            <span class="nav-tile-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
+            <span class="nav-tile-label">外观设置</span>
           </button>
         </div>
 
@@ -57,9 +62,17 @@
         <nav id="tab-list" class="tab-list" aria-label="工作台标签"></nav>
 
         <footer class="sidebar-footer">
-          <div class="connection-status">
-            <span class="status-dot"></span>
-            本地工作台已就绪
+          <div class="arc-theme-strip" role="group" aria-label="快速切换主题壳">
+            <div class="connection-status">
+              <span class="status-dot"></span>
+              <span>就绪</span>
+            </div>
+            <div id="arc-theme-dots" class="arc-theme-dots">
+              <button class="arc-theme-dot" type="button" data-quick-theme="morning" title="晨雾鼠尾草（默认）" aria-label="切换晨雾鼠尾草主题"></button>
+              <button class="arc-theme-dot" type="button" data-quick-theme="sky" title="晴空雾蓝" aria-label="切换晴空雾蓝主题"></button>
+              <button class="arc-theme-dot" type="button" data-quick-theme="sakura" title="暖樱石英" aria-label="切换暖樱石英主题"></button>
+              <button class="arc-theme-dot" type="button" data-quick-theme="night" title="极夜深炭" aria-label="切换极夜深炭主题"></button>
+            </div>
           </div>
         </footer>
       </aside>
@@ -168,6 +181,20 @@
               </div>
               <div><div id="stat-completed" class="num">0</div><div class="lbl">已完成</div></div>
             </div>
+          </div>
+
+          <div id="tc-pulse-bar" class="tc-pulse-bar" aria-label="跨模块状态速览">
+            <button id="tc-pulse-token" class="tc-pulse-pill" type="button" title="点击进入 Token 统计">
+              <span class="tc-pulse-dot is-teal"></span>
+              <span id="tc-pulse-token-text">Token 账本 · 读取中…</span>
+            </button>
+            <button id="tc-pulse-report" class="tc-pulse-pill" type="button" title="点击进入周报中心">
+              <span class="tc-pulse-dot is-amber"></span>
+              <span id="tc-pulse-report-text">周报中心 · 待同步</span>
+            </button>
+            <button id="tc-pulse-cmd" class="tc-pulse-pill is-quiet" type="button" title="打开全局命令面板 (Ctrl+K)">
+              <span>⌘K 快速跳转任务 / 网页 / 工具</span>
+            </button>
           </div>
 
           <div class="task-view-row">
@@ -1553,6 +1580,20 @@
 
 
 
+
+    <dialog id="cmd-palette-dialog" class="cmd-palette-dialog" aria-label="全局命令面板">
+      <div class="cmd-palette-box">
+        <div class="cmd-palette-head">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="cmd-palette-input" type="search" placeholder="搜索任务、网页标签、内置工具、快捷操作或切换主题…" autocomplete="off" spellcheck="false" />
+          <kbd class="cmd-palette-kbd">ESC</kbd>
+        </div>
+        <div id="cmd-palette-list" class="cmd-palette-list" role="listbox"></div>
+        <div class="cmd-palette-foot">
+          <span>↑↓ 选择 · Enter 执行 · Ctrl+B 折展侧栏 · Alt+1~5 切模块</span>
+        </div>
+      </div>
+    </dialog>
 
     <script src="./task-import-helpers.js"></script>
     <script src="./webview-navigation-helpers.js"></script>
