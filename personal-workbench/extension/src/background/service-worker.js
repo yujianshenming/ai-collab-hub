@@ -65,7 +65,10 @@ importScripts(
       await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] },
         world: "MAIN",
-        files: ["src/content/page-bridge.js"]
+        files: [
+          "src/core/prosemirror-engine.js",
+          "src/content/page-bridge.js"
+        ]
       });
       await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] },
@@ -77,6 +80,7 @@ importScripts(
           "src/diagnostics/diagnostic-log.js",
           "src/platform/polymas-adapter.js",
           "src/content/overlay.js",
+          "src/content/floating-bar.js",
           "src/content/content-script.js"
         ]
       });
@@ -267,4 +271,15 @@ importScripts(
     if (!operations.has(tabId)) return;
     clearOperation(tabId).catch(() => {});
   });
+
+  if (chrome.action && chrome.action.onClicked) {
+    chrome.action.onClicked.addListener(async (tab) => {
+      if (!tab || !validTabId(tab.id)) return;
+      const toggled = await sendToTab(tab.id, { type: "bar:toggle" });
+      if (toggled && toggled.ok) return;
+      const injected = await injectContent(tab.id);
+      if (!injected.ok) return;
+      await sendToTab(tab.id, { type: "bar:open" });
+    });
+  }
 })();

@@ -16,7 +16,7 @@
     "test:subagent:e2e": "node tests/agent-subagent.e2e.js",
     "test:agent:ops:e2e": "node tests/agent-tool-ecosystem.e2e.js && node tests/agent-ops.e2e.js && node tests/agent-recovery.e2e.js",
     "test:skill:e2e": "node tests/agent-skill-integration.e2e.js && node tests/agent-skill-management.e2e.js",
-    "test:extension": "node --test tests/extension-core.test.js tests/extension-tabs-query.test.js",
+    "test:extension": "node --test tests/extension-core.test.js tests/extension-prosemirror-engine.test.js tests/extension-tabs-query.test.js",
     "test:all": "npm test && npm run test:extension && npm run test:e2e",
     "mcp:observer": "node workbench-observer-mcp.js",
     "runtime:build": "node scripts/build-python-runtime.mjs",

@@ -8,6 +8,7 @@
   const Verification = root.BlueRoleVerification;
   const Adapter = root.BlueRolePolymasAdapter;
   const OverlayApi = root.BlueRoleOverlay;
+  const FloatingBarApi = root.BlueRoleFloatingBar;
   const Diagnostics = root.BlueRoleDiagnostics;
   const PHASES = StateApi && StateApi.PHASES;
   const DOCUMENT_ID = randomId("document");
@@ -15,6 +16,7 @@
   const BRIDGE_RESPONSE = "blue-role-extension:inspect:result";
   const pendingBridge = new Map();
   let operation = null;
+  let floatingBar = null;
 
   function randomId(prefix) {
     const bytes = new Uint8Array(12);
@@ -161,13 +163,13 @@
     return result;
   }
 
-  async function inspectBridge() {
+  async function requestBridge(action, params, timeoutMs) {
     const nonce = randomId("nonce");
     return new Promise((resolve) => {
       const timer = root.setTimeout(() => {
         pendingBridge.delete(nonce);
         resolve({ ok: false, code: "bridge-timeout", roles: [] });
-      }, 600);
+      }, Number(timeoutMs || 1500));
       pendingBridge.set(nonce, {
         timer,
         resolve
@@ -175,7 +177,8 @@
       try {
         root.postMessage({
           kind: BRIDGE_REQUEST,
-          action: "inspectRoles",
+          action: stringValue(action, 48),
+          params: params && typeof params === "object" ? params : undefined,
           nonce,
           operationId: operation && operation.operationId || "",
           documentId: DOCUMENT_ID
@@ -186,6 +189,19 @@
         resolve({ ok: false, code: "bridge-error", roles: [] });
       }
     });
+  }
+
+  async function inspectBridge() {
+    return requestBridge("inspectRoles", null, 600);
+  }
+
+  function ensureFloatingBar() {
+    if (floatingBar) return floatingBar;
+    if (!FloatingBarApi || typeof FloatingBarApi.createFloatingBar !== "function") return null;
+    floatingBar = FloatingBarApi.createFloatingBar({
+      requestBridge: (action, params) => requestBridge(action, params, 2000)
+    });
+    return floatingBar;
   }
 
   function mergeBridgeRoles(entries, bridgeRoles) {
@@ -632,6 +648,23 @@
 
   root.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
+    if (message.type === "bar:toggle" || message.type === "bar:open" || message.type === "bar:close") {
+      const bar = ensureFloatingBar();
+      if (!bar) {
+        sendResponse({ ok: false, code: "floating-bar-unavailable" });
+        return false;
+      }
+      if (message.type === "bar:close") {
+        bar.hide();
+        sendResponse({ ok: true, visible: false });
+        return false;
+      }
+      const action = message.type === "bar:open" ? bar.show() : bar.toggle();
+      Promise.resolve(action)
+        .then(() => sendResponse({ ok: true, visible: bar.isVisible() }))
+        .catch(() => sendResponse({ ok: false, code: "bar-error" }));
+      return true;
+    }
     if (message.type === "operation:start") {
       start(message).then(sendResponse).catch((error) => sendResponse({
         ok: false,

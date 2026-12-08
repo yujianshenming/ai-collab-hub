@@ -1,11 +1,19 @@
 {
   "manifest_version": 3,
   "name": "蓝色角色替换助手",
-  "version": "0.1.0",
-  "description": "在受支持的工作台正文中，将普通文字通过用户原生粘贴替换为真实蓝色角色。",
+  "version": "0.2.0",
+  "description": "在 Polymas 富文本编辑器中直接查找与一键替换蓝色角色（支持文字↔角色、角色↔角色，原生 Ctrl+Z 撤销）。",
   "action": {
-    "default_title": "蓝色角色替换助手",
-    "default_popup": "src/popup/popup.html"
+    "default_title": "打开/收起蓝色角色替换条 (Alt+Shift+H)"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+H",
+        "mac": "Alt+Shift+H"
+      },
+      "description": "打开或收起蓝色角色替换悬浮条"
+    }
   },
   "background": {
     "service_worker": "src/background/service-worker.js"

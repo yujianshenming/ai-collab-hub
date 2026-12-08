@@ -14,7 +14,7 @@ function requireValue(condition, message) {
 
 requireValue(manifest.manifest_version === 3, "manifest_version must be 3");
 requireValue(manifest.background && manifest.background.service_worker, "service worker is missing");
-requireValue(manifest.action && manifest.action.default_popup, "popup is missing");
+requireValue(manifest.action && typeof manifest.action === "object", "action entry is missing");
 requireValue(Array.isArray(manifest.permissions), "permissions must be an array");
 requireValue(!manifest.permissions.includes("<all_urls>"), "broad <all_urls> permission is forbidden");
 requireValue(!manifest.permissions.includes("debugger"), "debugger permission is forbidden in MVP");
@@ -31,9 +31,7 @@ requireValue(
 
 const files = [
   manifest.background.service_worker,
-  manifest.action.default_popup,
-  "src/popup/popup.js",
-  "src/popup/popup.css",
+  "src/core/prosemirror-engine.js",
   "src/core/role-clipboard.js",
   "src/core/replace-state-machine.js",
   "src/core/verification.js",
@@ -42,6 +40,7 @@ const files = [
   "src/platform/polymas-adapter.js",
   "src/content/page-bridge.js",
   "src/content/overlay.js",
+  "src/content/floating-bar.js",
   "src/content/content-script.js"
 ];
 
