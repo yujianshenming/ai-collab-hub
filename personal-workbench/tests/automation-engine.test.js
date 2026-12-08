@@ -1,0 +1,78 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const {
+  DEFAULT_RULES,
+  classifyTitleSignal,
+  createAutomationStore,
+  parseProbeConsoleMessage
+} = require("../automation-engine.js");
+
+test("tracks multiple sessions and sub-pages with priority sorting and sidebar aggregation", () => {
+  const store = createAutomationStore();
+  store.updatePageState({ tabId: "s1", pageId: "p1", tabName: "公司主页1", pageName: "AI教学中心", status: "running", isVisible: false, now: 1000 });
+  store.updatePageState({ tabId: "s3", pageId: "p2", tabName: "公司主页3", pageName: "能力训练", status: "done", isVisible: false, detail: "生成完毕", now: 2000 });
+  store.updatePageState({ tabId: "s3", pageId: "p3", tabName: "公司主页3", pageName: "课程资源库", status: "attention", isVisible: false, detail: "请求超时", now: 1500 });
+
+  const summary = store.getRadarSummary();
+  assert.equal(summary.totalTracked, 3);
+  assert.equal(summary.runningCount, 1);
+  assert.equal(summary.doneUnreadCount, 1);
+  assert.equal(summary.attentionCount, 1);
+  assert.equal(summary.actionableCount, 2);
+
+  // attention ranks before done, which ranks before running
+  assert.equal(summary.items[0].pageId, "p3");
+  assert.equal(summary.items[1].pageId, "p2");
+  assert.equal(summary.items[2].pageId, "p1");
+
+  const s3Bucket = summary.byTab.get("s3");
+  assert.equal(s3Bucket.total, 2);
+  assert.equal(s3Bucket.doneUnread, 1);
+  assert.equal(s3Bucket.attention, 1);
+});
+
+test("marking a sub-page seen clears unread done count without deleting tracking", () => {
+  const store = createAutomationStore();
+  store.updatePageState({ tabId: "s3", pageId: "p2", tabName: "公司主页3", pageName: "能力训练", status: "done", isVisible: false, now: 1000 });
+  assert.equal(store.getRadarSummary().doneUnreadCount, 1);
+
+  assert.equal(store.markPageSeen("s3", "p2", 2000), true);
+  assert.equal(store.getRadarSummary().doneUnreadCount, 0);
+  assert.equal(store.getRadarSummary().totalTracked, 1);
+
+  assert.equal(store.removePage("s3", "p2"), true);
+  assert.equal(store.getRadarSummary().totalTracked, 0);
+});
+
+test("parses passive SPA stream probe messages and rejects non-signal console noise", () => {
+  assert.equal(parseProbeConsoleMessage("normal console log"), null);
+  assert.equal(parseProbeConsoleMessage("__WB_AUTO_SIGNAL__:not-json"), null);
+  assert.deepEqual(
+    parseProbeConsoleMessage('__WB_AUTO_SIGNAL__:{"status":"done","detail":"内容更新完毕"}'),
+    { status: "done", detail: "内容更新完毕" }
+  );
+  assert.equal(classifyTitleSignal("能力训练 - 批阅完成"), "done");
+  assert.equal(classifyTitleSignal("502 Bad Gateway - 服务报错"), "attention");
+  assert.equal(classifyTitleSignal("AI教学中心"), null);
+});
+
+test("persists rule toggles and formats invisible worklog for weekly report", () => {
+  const store = createAutomationStore();
+  assert.equal(DEFAULT_RULES.length >= 5, true);
+  assert.equal(store.isRuleEnabled("auto-worklog"), true);
+
+  store.appendWorklog({ session: "公司主页3", summary: "完成并验收「能力训练-AI教学中心」", timestamp: 1000 });
+  store.appendWorklog({ session: "公司主页1", summary: "完成并验收「课程资源库」", timestamp: 2000 });
+
+  const markdown = store.formatWorklogForWeeklyReport();
+  assert.match(markdown, /- \[公司主页1\] 完成并验收「课程资源库」/);
+  assert.match(markdown, /- \[公司主页3\] 完成并验收「能力训练-AI教学中心」/);
+
+  assert.equal(store.toggleRule("auto-worklog"), false);
+  assert.equal(store.appendWorklog({ session: "公司主页2", summary: "不应写入" }), null);
+  const exported = store.exportRuleState();
+  assert.equal(exported["auto-worklog"].enabled, false);
+});

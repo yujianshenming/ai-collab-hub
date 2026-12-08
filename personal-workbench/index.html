@@ -118,6 +118,10 @@
             </button>
           </div>
           <div class="topbar-actions">
+            <button id="automation-radar-btn" class="automation-radar-btn" type="button" title="子代理雷达与自动化中心 (Alt+A)" aria-label="子代理雷达与自动化中心">
+              <span class="radar-dot" aria-hidden="true"></span>
+              <span id="automation-radar-text">雷达 · 就绪</span>
+            </button>
             <div id="extensions-bar" class="extensions-bar" aria-label="扩展工具栏"></div>
             <div id="menu-more" class="menu-more">
               <button id="menu-more-button" class="icon-button" type="button" aria-label="更多" title="更多" aria-expanded="false">
@@ -1601,9 +1605,43 @@
       </div>
     </dialog>
 
+    <dialog id="automation-hub-dialog" class="automation-hub-dialog" aria-label="子代理雷达与自动化中心">
+      <div class="automation-hub-box">
+        <header class="automation-hub-head">
+          <div>
+            <h2>子代理雷达与自动化中心</h2>
+            <p id="automation-hub-sub" class="automation-hub-sub">实时追踪所有会话与子页面状态，结果就绪自动提醒</p>
+          </div>
+          <button id="automation-hub-close" class="icon-button" type="button" aria-label="关闭" title="关闭 (ESC)">×</button>
+        </header>
+        <div class="automation-hub-tabs" role="tablist" aria-label="自动化视图">
+          <button id="auto-tab-radar" class="automation-hub-tab is-active" type="button" role="tab" aria-selected="true" data-auto-panel="radar">子代理雷达 <span id="auto-tab-radar-count" class="auto-tab-pill">0</span></button>
+          <button id="auto-tab-rules" class="automation-hub-tab" type="button" role="tab" aria-selected="false" data-auto-panel="rules">自动化规则</button>
+          <button id="auto-tab-log" class="automation-hub-tab" type="button" role="tab" aria-selected="false" data-auto-panel="log">工作日志与动态 <span id="auto-tab-log-count" class="auto-tab-pill">0</span></button>
+        </div>
+        <section id="auto-panel-radar" class="automation-hub-panel">
+          <div id="auto-radar-list" class="auto-radar-list"></div>
+        </section>
+        <section id="auto-panel-rules" class="automation-hub-panel" hidden>
+          <div id="auto-rules-list" class="auto-rules-list"></div>
+        </section>
+        <section id="auto-panel-log" class="automation-hub-panel" hidden>
+          <div class="auto-log-toolbar">
+            <button id="auto-copy-worklog-btn" class="btn btn-cta" type="button">一键复制周报要点</button>
+            <button id="auto-clear-log-btn" class="btn btn-ghost" type="button">清空记录</button>
+          </div>
+          <div id="auto-worklog-list" class="auto-log-list"></div>
+        </section>
+        <footer class="automation-hub-foot">
+          <span>快捷键 Alt+A 打开 · 写操作默认安全护栏 · 所有后台子页面无损降频运行</span>
+        </footer>
+      </div>
+    </dialog>
+
     <script src="./task-import-helpers.js"></script>
     <script src="./webview-navigation-helpers.js"></script>
     <script src="./tab-hibernation.js"></script>
+    <script src="./automation-engine.js"></script>
     <script src="./weekly-report-template.js"></script>
     <script src="./model-picker-helpers.js"></script>
     <script src="./renderer.js"></script>
