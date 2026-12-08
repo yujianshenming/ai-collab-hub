@@ -3064,6 +3064,46 @@ function homeworkVarianceBaseName(filePath) {
   return parts[parts.length - 1] || String(filePath);
 }
 
+// 答卷文件扩展名白名单，与主进程 homework-variance:pick-files 对话框的 filters 一致
+// （main.js 的 showOpenDialog），拖入链路必须做同等校验，否则等于绕过对话框过滤。
+const HOMEWORK_VARIANCE_ALLOWED_EXTENSIONS = new Set([
+  ".doc", ".docx", ".pdf", ".ppt", ".pptx", ".txt", ".png", ".jpg", ".jpeg"
+]);
+
+function homeworkVarianceIsAllowedFile(filePath) {
+  const match = /\.[^.\/]+$/.exec(String(filePath || ""));
+  return Boolean(match) && HOMEWORK_VARIANCE_ALLOWED_EXTENSIONS.has(match[0].toLowerCase());
+}
+
+// 处理拖入的文件：取本地绝对路径，按白名单筛选后并入待批阅列表。
+// 拿不到路径的（如浏览器内存文件、目录）与扩展名不合规的都要给出明确提示，
+// 不能静默丢弃，否则用户以为拖成功了。
+function homeworkVarianceHandleDroppedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const accepted = [];
+  const rejectedByType = [];
+  let unresolvedCount = 0;
+  for (const file of files) {
+    const filePath = window.workbench.getDroppedFilePath(file);
+    if (!filePath) {
+      unresolvedCount += 1;
+      continue;
+    }
+    if (!homeworkVarianceIsAllowedFile(filePath)) {
+      rejectedByType.push(homeworkVarianceBaseName(filePath));
+      continue;
+    }
+    accepted.push(filePath);
+  }
+  if (accepted.length) homeworkVarianceAddFiles(accepted);
+  const notes = [];
+  if (accepted.length) notes.push(`已添加 ${accepted.length} 份答卷`);
+  if (rejectedByType.length) notes.push(`已跳过不支持的格式：${rejectedByType.slice(0, 3).join("、")}${rejectedByType.length > 3 ? " 等" : ""}`);
+  if (unresolvedCount) notes.push(`${unresolvedCount} 项无法识别为本地文件，请改用点击选择`);
+  if (notes.length) homeworkVarianceToast(notes.join("；"));
+}
+
 function homeworkVarianceAddFiles(paths) {
   for (const filePath of paths) homeworkVarianceSelectedFiles.push({ path: filePath });
   homeworkVarianceRenderFiles();
@@ -3441,8 +3481,11 @@ function homeworkVarianceBindEvents() {
       elements.hvDrop.classList.remove("hv-drag");
     });
   });
-  // Electron 渲染层拿不到拖入文件的本地路径，拖放提示改走原生文件对话框
-  elements.hvDrop?.addEventListener("drop", () => homeworkVarianceToast("请点击拖拽区，通过系统文件对话框选择答卷"));
+  // 拖入文件的本地绝对路径经 preload 的 webUtils.getPathForFile 取得（Electron 32+），
+  // 与「点击选择」汇入同一条 homeworkVarianceAddFiles 链路
+  elements.hvDrop?.addEventListener("drop", (event) => {
+    homeworkVarianceHandleDroppedFiles(event.dataTransfer?.files);
+  });
 
   elements.hvBtnCreate?.addEventListener("click", () => void homeworkVarianceCreateJob(true));
   elements.hvBtnCreateOnly?.addEventListener("click", () => void homeworkVarianceCreateJob(false));

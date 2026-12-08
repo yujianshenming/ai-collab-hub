@@ -605,16 +605,59 @@ function sessionForLocalServerToken(token) {
   return extensionTokenContext(token)?.session || null;
 }
 
+function tabInfoForExtensionSession(extensionId, targetSession) {
+  const empty = { url: "", title: "", tabId: "", webContentsId: 0 };
+  if (!extensionId || !targetSession) return empty;
+  const context = [...extensionAccessTokens.values()].find((entry) =>
+    entry.extensionId === extensionId && entry.session === targetSession && entry.tabId
+  );
+  if (!context) return empty;
+  const known = tabInfoById.get(context.tabId) || {};
+  const liveUrl = liveUrlForTabId(context.tabId);
+  if (liveUrl) return { ...known, url: liveUrl, tabId: context.tabId };
+  return { ...empty, ...known, tabId: context.tabId };
+}
+
 function tabInfoForLocalServerToken(token) {
   if (String(token || "") === sessionToken) return activeTabInfo;
   const context = extensionTokenContext(token);
   if (!context?.tabId) return { url: "", title: "", tabId: "", webContentsId: 0 };
-  return tabInfoById.get(context.tabId) || {
+  // tabInfoById 记的是标签创建/上报那一刻的地址，非活动标签不会随导航刷新，
+  // 而插件靠 URL 里的 trainTaskId 认训练页，读旧地址会把它当成「换了页面」而重置。
+  const known = tabInfoById.get(context.tabId) || {};
+  const liveUrl = liveUrlForTabId(context.tabId);
+  if (liveUrl) return { ...known, url: liveUrl, tabId: context.tabId };
+  return known || {
     url: "",
     title: "",
     tabId: context.tabId,
     webContentsId: 0
   };
+}
+
+// 扩展侧 chrome.tabs.query 的数据源。
+// 插件 background 解析目标标签时会三级回退：先当前活动标签，再同窗口找，最后全局找。
+// 早先这里只回一个全局活动标签，切到别的公司页面后插件就找不到训练页，表现为重启一遍。
+// 取某个标签 webview 当前的实时地址。
+// tabInfoById 里记的是标签创建/上报那一刻的 URL，之后页面内导航不会回写，
+// 而插件靠 URL 里的 trainTaskId 认训练页，必须拿到导航后的真实地址。
+function liveUrlForTabId(tabId) {
+  const id = tabSessions.normalizeTabId(tabId);
+  if (!id) return "";
+  // 一个公司主页可含多个页面（入口页 + 从入口页打开的训练页），各有自己的 webContents。
+  // 必须优先取该标签「当前活动页」，不能取遇到的第一个，否则会读到入口页地址而认不出训练页。
+  const preferredId = Number(tabInfoById.get(id)?.webContentsId) || 0;
+  let fallbackUrl = "";
+  for (const contents of webviewContentsSet) {
+    if (!contents || contents.isDestroyed?.()) continue;
+    if (tabIdByWebContentsId.get(Number(contents.id)) !== id) continue;
+    let url = "";
+    try { url = String(contents.getURL?.() || ""); } catch { url = ""; }
+    if (preferredId && Number(contents.id) === preferredId) return url;
+    if (!fallbackUrl) fallbackUrl = url;
+  }
+  return fallbackUrl;
+  return "";
 }
 
 function tabIdForWebContents(contents) {
@@ -3868,12 +3911,29 @@ function extensionStoragePolyfillSource(token, capabilities = {}) {
   };
   if (${Boolean(capabilities.tabs)}) {
   chromeApi.tabs = chromeApi.tabs || {};
-  chromeApi.tabs.query = asChromeAsync(async () => {
+  // 按 filter 过滤：插件 background 用 {active:true} 拿当前页，用 {} 兜底找训练页。
+  // 旧实现无视所有 filter 恒回一条，且 id 写死 9999，会把「换页面」误报成「换标签」。
+  const matchTabFilter = (tab, filter = {}) => {
+    if (filter.active === true && !tab.active) return false;
+    if (filter.currentWindow === true && !tab.currentWindow) return false;
+    if (filter.url != null) {
+      const pattern = filter.url instanceof RegExp ? filter.url : new RegExp(String(filter.url));
+      if (!pattern.test(tab.url)) return false;
+    }
+    return true;
+  };
+  chromeApi.tabs.query = asChromeAsync(async (filter = {}) => {
+    // 每个网页标签是独立 partition、独立登录态，插件按标签各加载一份，
+    // 所以只回自己那一页：把别的账号的页面递过去既越权也会让它切换目标。
     const tab = await workbenchFetchJson("/active-tab");
-    const result = tab && tab.url
-      ? [{ id: 9999, url: tab.url, title: tab.title || "", active: true, currentWindow: true }]
+    // /active-tab 只回 url/title/tabId 这些业务字段，active/currentWindow 由这里补齐：
+    // 插件有调用点只查 {active:true} 且没有回退分支，缺这两个字段会直接取不到页面。
+    // /active-tab 的业务字段叫 tabId，Chrome 的 tab 对象叫 id，这里做一次改名
+    const list = tab && tab.url
+      ? [{ ...tab, id: tab.tabId, active: true, currentWindow: true }]
       : [];
-    workbenchDebugLog("background-polyfill:tabs-query", { hasUrl: Boolean(tab && tab.url), count: result.length });
+    const result = list.filter((item) => matchTabFilter(item, filter));
+    workbenchDebugLog("background-polyfill:tabs-query", { count: result.length });
     return result;
   });
   chromeApi.tabs.onUpdated = chromeApi.tabs.onUpdated || {
@@ -4831,8 +4891,11 @@ function registerIpc() {
     return { ok: false, error: "未知操作" };
   });
   ipcMain.handle("workbench:get-active-tab-info", (event) => {
-    requireExtensionCapability(event, "tabs");
-    return activeTabInfo;
+    const extensionId = requireExtensionCapability(event, "tabs");
+    // 侧边面板属于某个标签的会话：只返回它自己标签的实时地址。
+    // 以前这里直接回全局 activeTabInfo，切到别的公司主页后，后台面板轮询到的
+    // 就是别的标签的地址，插件把它当成「换了训练页」而重置。
+    return tabInfoForExtensionSession(extensionId, event.sender.session);
   });
   ipcMain.handle("workbench:get-cookies", async (event, details = {}) => {
     const extensionId = requireExtensionCapability(event, "cookies");

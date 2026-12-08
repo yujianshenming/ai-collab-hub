@@ -2,9 +2,12 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { extractDocxRich } = require('./docxAssets');
+const { extractDocxRich, DOCX_IMAGE_SCHEME, escapeHtml } = require('./docxAssets');
 
-const EXT_TEXT = new Set(['.txt', '.md', '.markdown', '.csv', '.log', '.json', '.html', '.htm']);
+const EXT_TEXT = new Set(['.txt', '.csv', '.log', '.json', '.html', '.htm']);
+// Markdown 单独一类：它的 ![alt](path) 图片引用要提取成图片资产，
+// 走和 DOCX 相同的「上传平台 → HTTPS 回填题干」链路，不能当纯文本原样注入。
+const EXT_MARKDOWN = new Set(['.md', '.markdown']);
 const EXT_DOCX = new Set(['.docx']);
 const EXT_PDF = new Set(['.pdf']);
 
@@ -29,6 +32,137 @@ function decodeBuffer(buf) {
 async function parseTxt(filePath) {
   const buf = fs.readFileSync(filePath);
   return decodeBuffer(buf);
+}
+
+const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+const MARKDOWN_IMAGE_EXT = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.bmp', 'image/bmp']
+]);
+
+// 解析 Markdown 里一条图片引用的目标路径。
+// 只接受指向 md 同目录或其子目录的相对路径：注入链路会把文件内容读出来上传，
+// 必须和 safe-paths 的 fail-closed 思路一致，不能让 ../ 或绝对路径读到任意文件。
+function resolveMarkdownImagePath(rawTarget, baseDir) {
+  const target = String(rawTarget || '').trim().replace(/^<|>$/g, '');
+  if (!target) return { ok: false, reason: 'empty' };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    // data: / http: / https: 等协议引用：本轮不下载外部资源
+    return { ok: false, reason: 'remote', target };
+  }
+  if (path.isAbsolute(target)) return { ok: false, reason: 'outside', target };
+  let decoded = target;
+  try { decoded = decodeURIComponent(target); } catch (e) { decoded = target; }
+  const resolvedBase = path.resolve(baseDir);
+  const resolved = path.resolve(resolvedBase, decoded);
+  const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
+  if (resolved !== resolvedBase && !resolved.startsWith(prefix)) {
+    return { ok: false, reason: 'outside', target: decoded };
+  }
+  return { ok: true, absPath: resolved, target: decoded };
+}
+
+// 去掉 Markdown 的行内标记，保留文字与题号结构
+function stripMarkdownInline(md) {
+  return String(md || '')
+    // 保留一级标题的 # 前缀：core.js 的 extractDocumentTitle 依赖 ^#␠ 识别文档标题，
+    // 剥掉会让批阅描述丢掉书名而回退成文件名。其余层级标题的井号照常去掉。
+    .replace(/^\s{0,3}#{2,6}\s*/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/^\s{0,3}(?:---+|\*\*\*+|___+)\s*$/gm, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function parseMarkdown(filePath) {
+  const text = decodeBuffer(fs.readFileSync(filePath));
+  const baseDir = path.dirname(path.resolve(filePath));
+  const prefix = path.basename(filePath).replace(/\.[^.]+$/, '').replace(/[^\w一-鿿-]+/g, '-').slice(0, 24) || 'md';
+  const assets = [];
+  const missing = [];
+  const outside = [];
+  const remote = [];
+  let imageIndex = 0;
+
+  // 先把图片语法替换成 docx-image:// 占位，正文其余部分保持原样
+  const replaced = text.replace(MARKDOWN_IMAGE_RE, (match, altRaw, targetRaw) => {
+    const located = resolveMarkdownImagePath(targetRaw, baseDir);
+    if (!located.ok) {
+      if (located.reason === 'outside') outside.push(located.target || String(targetRaw));
+      else if (located.reason === 'remote') remote.push(located.target || String(targetRaw));
+      return match;
+    }
+    if (!fs.existsSync(located.absPath) || !fs.statSync(located.absPath).isFile()) {
+      missing.push(located.target);
+      return match;
+    }
+    const ext = path.extname(located.absPath).toLowerCase();
+    const contentType = MARKDOWN_IMAGE_EXT.get(ext);
+    if (!contentType) {
+      missing.push(located.target + '（不支持的图片格式 ' + (ext || '无扩展名') + '）');
+      return match;
+    }
+    imageIndex += 1;
+    const id = 'md-' + prefix + '-' + imageIndex;
+    const altText = String(altRaw || '').trim() || ('文档图片' + imageIndex);
+    assets.push({
+      id,
+      bytes: fs.readFileSync(located.absPath),
+      contentType,
+      ext: ext.replace(/^\./, ''),
+      altText,
+      widthPx: null,
+      heightPx: null
+    });
+    return '<img src="' + DOCX_IMAGE_SCHEME + id + '" alt="' + escapeHtml(altText) + '" data-docx-asset="' + id + '" />';
+  });
+
+  // 缺图/越界/远程引用都要明确报错中止，不能静默丢图：
+  // 注入是一次性写入平台的动作，悄悄少几张图比直接失败更难发现。
+  const problems = [];
+  if (missing.length) problems.push('找不到图片文件：' + missing.join('、'));
+  if (outside.length) problems.push('图片路径超出文档所在目录，已拒绝：' + outside.join('、'));
+  if (remote.length) problems.push('暂不支持网络或内嵌图片引用：' + remote.join('、'));
+  if (problems.length) {
+    throw new Error(path.basename(filePath) + ' 的图片无法全部解析，已中止注入。' + problems.join('；') + '。请确认图片文件与 Markdown 放在同一目录（或其子目录）后重试。');
+  }
+
+  // 按空行切块，产出与 DOCX 同形的 richBlocks（html + text + assetIds）
+  const richBlocks = [];
+  for (const chunk of replaced.split(/\n{2,}/)) {
+    const block = chunk.trim();
+    if (!block) continue;
+    const assetIds = [];
+    for (const m of block.matchAll(/data-docx-asset="([^"]+)"/g)) assetIds.push(m[1]);
+    const plain = stripMarkdownInline(block.replace(/<img\b[^>]*>/gi, '').trim());
+    if (!assetIds.length && !plain) continue;
+    richBlocks.push({
+      html: assetIds.length && !plain ? block : '<p>' + block.replace(/\n/g, '<br />') + '</p>',
+      text: plain,
+      assetIds
+    });
+  }
+
+  // 题干纯文本里不保留图片语法，避免把 Markdown 图片语法注入成可见文字
+  const plainText = stripMarkdownInline(replaced.replace(/<img\b[^>]*>/gi, ''));
+  return {
+    text: normalizeQuestionMarkers(plainText),
+    assets,
+    imageCount: assets.length,
+    mediaCount: assets.length,
+    extractor: 'markdown',
+    richBlocks,
+    richHtml: richBlocks.map((block) => block.html).join('\n'),
+    warnings: []
+  };
 }
 
 function looksNumbered(text) {
@@ -577,7 +711,11 @@ async function parseFile(filePath, options = {}) {
   const name = normalizeDisplayName(options.displayName, path.basename(abs));
   let text;
   let metadata = {};
-  if (EXT_TEXT.has(ext)) {
+  if (EXT_MARKDOWN.has(ext)) {
+    const parsed = await parseMarkdown(abs);
+    text = parsed.text;
+    metadata = parsed;
+  } else if (EXT_TEXT.has(ext)) {
     text = await parseTxt(abs);
   } else if (EXT_DOCX.has(ext)) {
     const parsed = await parseDocx(abs);
@@ -617,7 +755,7 @@ async function parseFiles(filePaths, options = {}) {
 }
 
 module.exports = {
-  parseFile, parseFiles, htmlToNumberedText,
+  parseFile, parseFiles, htmlToNumberedText, parseMarkdown, resolveMarkdownImagePath,
   scanQuestionMarkers, selectQuestionMarkers, normalizeQuestionMarkers,
   assignOcrImageRefs, ensurePdfRuntime
 };

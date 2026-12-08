@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("workbench", {
   startTerminal: (size) => ipcRenderer.send("terminal:start", size),
@@ -301,6 +301,15 @@ contextBridge.exposeInMainWorld("workbench", {
   getHomeworkVarianceBreakdown: (payload) => ipcRenderer.invoke("homework-variance:score-breakdown", payload),
   getHomeworkVarianceSummary: (jobId) => ipcRenderer.invoke("homework-variance:summary", jobId),
   pickHomeworkVarianceFiles: () => ipcRenderer.invoke("homework-variance:pick-files"),
+  // 拖入的 File 对象在渲染层只有文件名，本地绝对路径必须经 webUtils 取得；
+  // 内存构造的 File（非真实文件）会返回空串，调用方需按空串处理。
+  getDroppedFilePath: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
   createHomeworkVarianceJob: (payload) => ipcRenderer.invoke("homework-variance:jobs:create", payload),
   downloadHomeworkVarianceReport: (payload) => ipcRenderer.invoke("homework-variance:report:download", payload),
   downloadHomeworkVarianceExcel: (jobId) => ipcRenderer.invoke("homework-variance:excel:download", jobId),

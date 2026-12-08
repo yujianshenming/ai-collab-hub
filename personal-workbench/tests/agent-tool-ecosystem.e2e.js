@@ -82,7 +82,7 @@ function handle(message) {
     const timer = setTimeout(() => {
       pending.delete(String(message.id));
       if (name === "provider_slow") send({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "slow completed" }] } });
-    }, 4000);
+    }, 12000);
     pending.set(String(message.id), timer);
   }
 }
@@ -178,8 +178,8 @@ function removeTempDirectory(directory) {
   fs.writeFileSync(counterPath, "{}", "utf8");
   fs.mkdirSync(path.join(userData, "agent-tool-registry"), { recursive: true });
   fs.writeFileSync(path.join(userData, "agent-tool-registry", "manifest.json"), JSON.stringify([
-    { id: "e2e-provider", command: "node", args: [providerPath, counterPath], descriptor: { requiresApproval: true, approvalScope: "always", timeoutMs: 1500, outputLimit: 64, capabilities: ["read"] } },
-    { id: "e2e-observer", command: "node", args: [providerPath, counterPath], descriptor: { source: "observer-mcp", timeoutMs: 1500, outputLimit: 64, capabilities: ["read"] } }
+    { id: "e2e-provider", command: "node", args: [providerPath, counterPath], descriptor: { requiresApproval: true, approvalScope: "always", timeoutMs: 3000, outputLimit: 64, capabilities: ["read"] } },
+    { id: "e2e-observer", command: "node", args: [providerPath, counterPath], descriptor: { source: "observer-mcp", timeoutMs: 3000, outputLimit: 64, capabilities: ["read"] } }
   ], null, 2), "utf8");
   const gateway = createGateway();
   let app;
@@ -204,7 +204,13 @@ function removeTempDirectory(directory) {
       });
     });
 
-    const listed = await page.evaluate(() => window.workbench.agentListProviders());
+    // MCP provider 注册是异步的，并行跑测试时 CPU 被抢会超过固定等待窗口，
+    // 这里轮询到 provider_echo 出现为止，而不是靠上面那个固定 1200ms。
+    let listed = { ok: false, providers: [] };
+    await waitFor(async () => {
+      listed = await page.evaluate(() => window.workbench.agentListProviders());
+      return Boolean(listed?.ok && listed.providers?.some((item) => item.name === "provider_echo"));
+    }, 30000, "MCP provider 注册");
     console.log("provider-e2e: listed", JSON.stringify(listed));
     try { console.log("provider-e2e: providers-file", fs.readFileSync(path.join(userData, "agent-tool-registry", "providers.json"), "utf8")); } catch (error) { console.log("provider-e2e: providers-file-error", String(error?.message || error)); }
     try { console.log("provider-e2e: provider-counter", fs.readFileSync(counterPath, "utf8")); } catch (error) { console.log("provider-e2e: counter-error", String(error?.message || error)); }

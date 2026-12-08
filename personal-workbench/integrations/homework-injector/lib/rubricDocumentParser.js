@@ -121,12 +121,28 @@ function parseHeadingLine(line) {
   if (!clean) return null;
 
   // 标准格式为“标题（N分）”；同时兼容 Word/纯文本导出的“标题 N分”。
-  const scoreMatch = clean.match(/(?:（|\()\s*(\d+(?:\.\d+)?)\s*分\s*(?:）|\))\s*$/u)
-    || clean.match(/\s+(\d+(?:\.\d+)?)\s*分\s*$/u);
+  const bracketScore = clean.match(/(?:（|\()\s*(\d+(?:\.\d+)?)\s*分\s*(?:）|\))\s*$/u);
+  const scoreMatch = bracketScore || clean.match(/\s+(\d+(?:\.\d+)?)\s*分\s*$/u);
   if (!scoreMatch) return null;
   const prefix = clean.slice(0, scoreMatch.index).replace(/[：:]\s*$/u, '').trim();
   const parsed = parseHeadingPrefix(prefix);
-  if (!parsed) return null;
+  // 文档作者常用“单选题”“计算题第1题”这类自由标题，只要是带分值的二级及以下
+  // Markdown 标题就当一道题，题号由 findQuestionHeadings 按出现顺序补。
+  // 一级标题排除在外：core.js 的 extractDocumentTitle 把它当文档标题。
+  if (!parsed) {
+    // 文档作者常用“单选题”“计算题第1题”这类自由标题，这里按标题收下，题号由
+    // findQuestionHeadings 按出现顺序补。Markdown 图标不能当判据：走 fileParser 的
+    // markdown 链路时井号已被剥掉，所以用下面的结构特征区分标题和正文行：
+    // 只收“（N分）”括号形式（排除“全卷 100 分”这类叙述）、非列表项（排除得分点）、
+    // 不带句末标点且标题文字不过长。一级标题排除在外：它是文档标题。
+    if (!bracketScore) return null;
+    if (markdown && /^\s*#\s+/u.test(raw)) return null;
+    if (/^\s*(?:[-*+•]|\d{1,3}\s*[.、）)])\s+/u.test(raw.replace(/^\s*#{1,6}\s+/u, ''))) return null;
+    if (/^\s*>/u.test(raw)) return null;
+    if (!prefix || prefix.length > 30) return null;
+    if (/[。！？；,;!?]/u.test(prefix)) return null;
+    return { no: null, name: prefix, kind: 'free', score: Number(scoreMatch[1]), markdown, raw };
+  }
   return {
     ...parsed,
     score: Number(scoreMatch[1]),
@@ -138,14 +154,27 @@ function parseHeadingLine(line) {
 function findQuestionHeadings(text) {
   const source = String(text || '').replace(/\r\n?/gu, '\n');
   const lines = source.split('\n');
-  const headings = [];
+  const collected = [];
   let offset = 0;
   lines.forEach((line, index) => {
     const parsed = parseHeadingLine(line);
     if (parsed) {
-      headings.push({ ...parsed, index, start: offset, end: offset + line.length });
+      collected.push({ ...parsed, index, start: offset, end: offset + line.length });
     }
     offset += line.length + 1;
+  });
+
+  // 自由标题没有题号，按出现顺序从 1 开始补，并跳过显式题号已占用的号，
+  // 否则会在 parseRubricDocument 里触发“题号重复”。
+  const takenNos = new Set(collected.filter(item => item.no).map(item => item.no));
+  let nextNo = 1;
+  const headings = collected.map(item => {
+    if (item.no) return item;
+    while (takenNos.has(String(nextNo))) nextNo += 1;
+    const no = String(nextNo);
+    takenNos.add(no);
+    nextNo += 1;
+    return { ...item, no };
   });
   return { source, lines, headings };
 }
@@ -293,7 +322,7 @@ function formatRubricDescription(question, options = {}) {
 function parseRubricDocument(text, options = {}) {
   const { source, headings } = findQuestionHeadings(text);
   if (!headings.length) {
-    throw makeParseError('未找到评分细则题目标题；支持“### 第1题（10分）”或“第1题（10分）”。');
+    throw makeParseError('未找到评分细则题目标题；每道题需要一个带分值的标题，如“### 单选题（20分）”“### 计算题第1题（12分）”或“第1题（10分）”。');
   }
 
   const seen = new Set();
