@@ -3608,18 +3608,47 @@ function registerIpc() {
     saveWorkbenchPrefs({ ...loadWorkbenchPrefs(), todoFilePath: resolved });
     return resolved;
   });
-  // 读取待做任务.txt：只允许读偏好中登记的这一个路径；UTF-8 + BOM 兼容；
-  // 出现替换字符（U+FFFD）视为非 UTF-8 编码，提示用户转存，不做 GBK 转码（范围外）
+  // 读取待做任务.txt：只允许读偏好中登记的这一个路径；自动兼容 UTF-8 / UTF-8 BOM / UTF-16 / GB18030(GBK)。
   ipcMain.handle("tasks:read-todo-file", () => {
     const resolved = resolveConfiguredTodoFilePath();
     const todoPath = resolved.path;
     if (!todoPath) return { ok: false, error: resolved.error };
-    let text;
+    let buf;
     try {
-      text = fs.readFileSync(todoPath, "utf8");
+      buf = fs.readFileSync(todoPath);
     } catch (error) {
       return { ok: false, error: `读取失败: ${error.message}`, path: todoPath };
     }
+    let text = "";
+    let decoded = false;
+    // 1. UTF-16LE / UTF-16BE BOM
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      text = buf.slice(2).toString("utf16le");
+      decoded = true;
+    } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+      const swapped = Buffer.allocUnsafe(buf.length - 2);
+      for (let i = 2; i + 1 < buf.length; i += 2) {
+        swapped[i - 2] = buf[i + 1];
+        swapped[i - 1] = buf[i];
+      }
+      text = swapped.toString("utf16le");
+      decoded = true;
+    }
+    // 2. 严格 UTF-8（支持 BOM）
+    if (!decoded) {
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+        decoded = true;
+      } catch {}
+    }
+    // 3. 回退 GB18030 / GBK（Windows 记事本、微信、钉钉常见导出编码）
+    if (!decoded) {
+      try {
+        text = new TextDecoder("gb18030", { fatal: true }).decode(buf);
+        decoded = true;
+      } catch {}
+    }
+    if (!decoded) return { ok: false, error: "encoding", path: todoPath };
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     if (text.includes("\uFFFD")) return { ok: false, error: "encoding", path: todoPath };
     return { ok: true, text, path: todoPath };

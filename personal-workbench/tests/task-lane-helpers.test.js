@@ -111,3 +111,21 @@ test("isTaskDueOverdue ignores completed tasks", () => {
   assert.equal(helpers.isTaskDueOverdue({ status: "completed", dueDate: "2026-07-01" }, "2026-07-17"), false);
   assert.equal(helpers.isTaskDueOverdue({ status: "pending", dueDate: "2026-07-20" }, "2026-07-17"), false);
 });
+
+test("purgeExpiredOverdueTasks cleans stale overdue tasks with graceDays and all overdue when graceDays=0", () => {
+  const tasks = [
+    { id: "stale", status: "pending", dueDate: "2026-12-01", archived: false },
+    { id: "recent-overdue", status: "pending", dueDate: "2026-12-06", archived: false },
+    { id: "today", status: "pending", dueDate: "2026-12-08", archived: false },
+    { id: "archived-old", status: "pending", dueDate: "2026-11-01", archived: true },
+    { id: "completed-old", status: "completed", dueDate: "2026-11-01", archived: false }
+  ];
+
+  const autoRes = helpers.purgeExpiredOverdueTasks(tasks, { todayYmd: "2026-12-08", graceDays: 7 });
+  assert.deepEqual(Array.from(autoRes.removed.map((t) => String(t.id))), ["stale"]);
+  assert.deepEqual(Array.from(autoRes.kept.map((t) => String(t.id))), ["recent-overdue", "today", "archived-old", "completed-old"]);
+
+  const manualRes = helpers.purgeExpiredOverdueTasks(tasks, { todayYmd: "2026-12-08", graceDays: 0 });
+  assert.deepEqual(Array.from(manualRes.removed.map((t) => String(t.id))), ["stale", "recent-overdue"]);
+  assert.deepEqual(Array.from(manualRes.kept.map((t) => String(t.id))), ["today", "archived-old", "completed-old"]);
+});

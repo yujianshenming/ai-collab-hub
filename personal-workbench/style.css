@@ -4570,3 +4570,13 @@ body[data-theme] .task-rail {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+.btn-purge-expired {
+  border-color: rgba(239, 68, 68, 0.36);
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+}
+.btn-purge-expired:hover {
+  border-color: rgba(239, 68, 68, 0.56);
+  background: rgba(239, 68, 68, 0.14);
+}
+.btn-purge-expired[hidden] { display: none; }

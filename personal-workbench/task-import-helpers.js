@@ -8,13 +8,43 @@
 (() => {
   const TODO_TYPE_MAP = [
     ["能力训练搭建", "capability-setup"],
+    ["搭建能力训练", "capability-setup"],
+    ["能力卡片搭建", "capability-setup"],
+    ["搭建能力卡片", "capability-setup"],
+    ["实训搭建", "capability-setup"],
+    ["卡片搭建", "capability-setup"],
     ["能力训练修改", "capability-edit"],
+    ["修改能力训练", "capability-edit"],
+    ["能力训练优化", "capability-edit"],
+    ["能力卡片修改", "capability-edit"],
+    ["实训修改", "capability-edit"],
+    ["实训优化", "capability-edit"],
+    ["卡片修改", "capability-edit"],
     ["能力训练验收", "capability-acceptance"],
+    ["验收能力训练", "capability-acceptance"],
+    ["能力训练测试", "capability-acceptance"],
+    ["能力卡片验收", "capability-acceptance"],
+    ["实训验收", "capability-acceptance"],
+    ["卡片验收", "capability-acceptance"],
     ["作业批阅搭建", "grading-setup"],
+    ["搭建作业批阅", "grading-setup"],
+    ["作业批改搭建", "grading-setup"],
+    ["批阅搭建", "grading-setup"],
+    ["批改搭建", "grading-setup"],
+    ["评分搭建", "grading-setup"],
     ["作业批阅验收", "grading-acceptance"],
-    ["作业批阅修改", "grading-edit"]
+    ["验收作业批阅", "grading-acceptance"],
+    ["作业批改验收", "grading-acceptance"],
+    ["批阅验收", "grading-acceptance"],
+    ["批改验收", "grading-acceptance"],
+    ["作业批阅修改", "grading-edit"],
+    ["修改作业批阅", "grading-edit"],
+    ["作业批改修改", "grading-edit"],
+    ["批阅修改", "grading-edit"],
+    ["批阅优化", "grading-edit"],
+    ["批改修改", "grading-edit"]
   ];
-  const TODO_TYPE_VALUES = TODO_TYPE_MAP.map(([, value]) => value);
+  const TODO_TYPE_VALUES = [...new Set(TODO_TYPE_MAP.map(([, value]) => value))];
   const TODO_WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
   const TODO_IMPORT_FIELDS = ["quantity", "status", "owner", "weekday", "subtasks", "note"];
   const TODO_IMPORT_FIELD_LABELS = {
@@ -88,14 +118,82 @@
     return false;
   }
 
-  // 单行解析 → 契约 item：字段按明确语义顺序消费（学校课程 → 类型 → 数量 → 状态 → 星期 → 负责人 → 剩余进备注）
+  // 跳过明显的分隔线、Markdown 标题、纯日期/星期分组标题行（不把章节标题报成无法解析）
+  function isIgnorableSectionLine(line) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return true;
+    if (/^[-=*_~—─]{3,}$/.test(trimmed)) return true;
+    if (/^#{1,6}\s+/.test(trimmed)) return true;
+    if (/^(\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d{1,2}[-/.月]\d{1,2}日?|周[一二三四五六日天]|星期[一二三四五六日天]|本周任务|待做任务|待办事项|已完成|未完成)\s*[:：]?\s*$/.test(trimmed)) {
+      return true;
+    }
+    return false;
+  }
+
+  // 去除常见列表前缀（1. / 1、 / (1) / - / • / - [ ] / - [x] / ✅），并提取勾选状态提示
+  function stripListPrefix(rawLine) {
+    let text = String(rawLine || "").trim();
+    let checkboxDone = false;
+    const checkboxMatch = text.match(/^(?:[-*•]\s*)?\[([ xX✓√])\]\s+/);
+    if (checkboxMatch) {
+      checkboxDone = checkboxMatch[1] !== " ";
+      text = text.slice(checkboxMatch[0].length).trim();
+    } else if (/^(?:✅|☑|✔)\s*/.test(text)) {
+      checkboxDone = true;
+      text = text.replace(/^(?:✅|☑|✔)\s*/, "").trim();
+    } else if (/^(?:⬜|☐|□)\s*/.test(text)) {
+      text = text.replace(/^(?:⬜|☐|□)\s*/, "").trim();
+    }
+    text = text.replace(/^(?:\(?\d{1,3}\)?[.)、:：]\s*|[-*•·]\s+)/, "").trim();
+    return { text, checkboxDone };
+  }
+
+  function extractDueDateFromRest(rest, referenceDate = new Date()) {
+    const refYear = referenceDate.getFullYear();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    // 1. 完整 YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
+    const fullMatch = rest.match(/(?:截止[:：]?\s*)?(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/);
+    if (fullMatch) {
+      const y = Number(fullMatch[1]);
+      const m = Number(fullMatch[2]);
+      const d = Number(fullMatch[3]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { dueDate: `${y}-${pad2(m)}-${pad2(d)}`, matched: fullMatch[0] };
+      }
+    }
+    // 2. M月D日 或 截止MM-DD / 截止MM/DD
+    const mdCnMatch = rest.match(/(?:截止[:：]?\s*)?(\d{1,2})月(\d{1,2})[日号]?/);
+    if (mdCnMatch) {
+      const m = Number(mdCnMatch[1]);
+      const d = Number(mdCnMatch[2]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { dueDate: `${refYear}-${pad2(m)}-${pad2(d)}`, matched: mdCnMatch[0] };
+      }
+    }
+    const mdExplicitMatch = rest.match(/截止[:：]?\s*(\d{1,2})[-/.](\d{1,2})/);
+    if (mdExplicitMatch) {
+      const m = Number(mdExplicitMatch[1]);
+      const d = Number(mdExplicitMatch[2]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { dueDate: `${refYear}-${pad2(m)}-${pad2(d)}`, matched: mdExplicitMatch[0] };
+      }
+    }
+    return { dueDate: "", matched: "" };
+  }
+
+  // 单行解析 → 契约 item：字段按明确语义顺序消费（学校课程 → 类型 → 数量 → 状态 → 日期/星期 → 负责人 → 剩余进备注）
   // 每个字段附带来源证据 {kind: "source"|"derived"|"default", text}
   function parseTodoLineItem(line, sourceLine) {
     const warnings = [];
     const fieldEvidence = {};
     let confidence = 1;
 
-    const head = line.match(/^(.+?)《([^》]+)》(.*)$/);
+    const { text: cleanedLine, checkboxDone } = stripListPrefix(line);
+    // 兼容 《课程》、〈课程〉、<课程>、【课程】 四种常见书名号/括弧写法
+    const head = cleanedLine.match(/^(.+?)《([^》]+)》(.*)$/)
+      || cleanedLine.match(/^(.+?)〈([^〉]+)〉(.*)$/)
+      || cleanedLine.match(/^(.+?)<([^<>]+)>(.*)$/)
+      || cleanedLine.match(/^(.+?)【([^】]+)】(.*)$/);
     if (!head) return null;
 
     let school = clampText(head[1], TODO_IMPORT_LIMITS.school);
@@ -128,7 +226,7 @@
     }
 
     let quantity = 1;
-    const quantityMatch = rest.match(/(\d+)个/);
+    const quantityMatch = rest.match(/(\d+)\s*(?:个|套|题|份|次|门|章|节)/) || rest.match(/[x×*]\s*(\d+)\b/i);
     if (quantityMatch) {
       const rawQuantity = Number(quantityMatch[1]);
       quantity = Math.min(TODO_IMPORT_LIMITS.quantityMax, Math.max(TODO_IMPORT_LIMITS.quantityMin, rawQuantity));
@@ -142,7 +240,7 @@
       fieldEvidence.quantity = { kind: "default", text: "1" };
     }
 
-    let status = "pending";
+    let status = checkboxDone ? "completed" : "pending";
     let parenNote = "";
     let subtaskMarks = null;
     const statusMatch = rest.match(/(已完成|未完成|未提交)\s*(（[^）]*）|\([^)]*\))?/);
@@ -156,15 +254,25 @@
         else parenNote = inner;
       }
       rest = rest.replace(statusMatch[0], " ");
+    } else if (checkboxDone) {
+      fieldEvidence.status = { kind: "derived", text: "勾选已完成" };
     } else {
       fieldEvidence.status = { kind: "default", text: "未完成" };
     }
     if (!fieldEvidence.subtasks) fieldEvidence.subtasks = { kind: "default", text: "按数量与状态推导" };
 
+    // 提取显式截止日期（如 2026-12-10 / 12月10日 / 截止12-10）
+    const extractedDue = extractDueDateFromRest(rest);
+    const dueDate = extractedDue.dueDate;
+    if (extractedDue.matched) {
+      rest = rest.replace(extractedDue.matched, " ");
+    }
+
     let weekday = "";
-    const weekdayMatch = rest.match(/周[一二三四五六日]/);
+    const weekdayMatch = rest.match(/(?:周|星期)([一二三四五六日天])/);
     if (weekdayMatch) {
-      weekday = weekdayMatch[0];
+      const dayChar = weekdayMatch[1] === "天" ? "日" : weekdayMatch[1];
+      weekday = `周${dayChar}`;
       fieldEvidence.weekday = { kind: "source", text: weekdayMatch[0] };
       rest = rest.replace(weekdayMatch[0], " ");
     } else {
@@ -215,7 +323,7 @@
     return {
       sourceLine,
       sourceText: line,
-      task: { school, course, taskType, quantity, status, owner, weekday, dueDate: "", note },
+      task: { school, course, taskType, quantity, status, owner, weekday, dueDate, note },
       subtaskMarks,
       fieldEvidence,
       confidence: Math.round(Math.max(0, Math.min(1, confidence)) * 100) / 100,
@@ -231,7 +339,7 @@
     const lines = String(text || "").split(/\r?\n/);
     lines.forEach((raw, index) => {
       const line = raw.trim();
-      if (!line) return;
+      if (!line || isIgnorableSectionLine(line)) return;
       const sourceLine = index + 1;
       const item = parseTodoLineItem(line, sourceLine);
       if (!item) {

@@ -481,6 +481,7 @@ const elements = {
   taskDuplicateSummary: document.querySelector("#task-duplicate-summary"),
   taskDuplicateList: document.querySelector("#task-duplicate-list"),
   btnImportTodo: document.querySelector("#btn-import-todo"),
+  btnPurgeExpiredTasks: document.querySelector("#btn-purge-expired-tasks"),
   taskDialog: document.querySelector("#task-dialog"),
   taskFormTitle: document.querySelector("#task-form-title"),
   taskForm: document.querySelector("#task-form"),
@@ -5062,6 +5063,37 @@ function isTaskDueOverdue(task, todayYmd = formatDateYmd(new Date())) {
   return Boolean(due && due < todayYmd);
 }
 
+function shiftDateYmd(ymd, deltaDays) {
+  const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(deltaDays || 0)));
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${mo}-${d}`;
+}
+
+function shouldPurgeExpiredTask(task, { todayYmd = formatDateYmd(new Date()), graceDays = 7 } = {}) {
+  if (!task || task.archived || task.status === "completed") return false;
+  const due = String(task.dueDate || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || !/^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))) return false;
+  const days = Number(graceDays);
+  if (!Number.isFinite(days) || days <= 0) return due < todayYmd;
+  const cutoff = shiftDateYmd(todayYmd, -days);
+  return Boolean(cutoff && due <= cutoff);
+}
+
+function purgeExpiredOverdueTasks(tasks, options = {}) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const kept = [];
+  const removed = [];
+  for (const task of list) {
+    if (shouldPurgeExpiredTask(task, options)) removed.push(task);
+    else kept.push(task);
+  }
+  return { kept, removed };
+}
+
 window.formatDateYmd = formatDateYmd;
 window.defaultDueDateForWeek = defaultDueDateForWeek;
 window.normalizeDueDate = normalizeDueDate;
@@ -5073,6 +5105,8 @@ window.shouldPurgeCompletedTask = shouldPurgeCompletedTask;
 window.purgeCompletedFromPreviousWeeks = purgeCompletedFromPreviousWeeks;
 window.completedOwnershipWeek = completedOwnershipWeek;
 window.isTaskDueOverdue = isTaskDueOverdue;
+window.shouldPurgeExpiredTask = shouldPurgeExpiredTask;
+window.purgeExpiredOverdueTasks = purgeExpiredOverdueTasks;
 window.isoWeekKeyFromDate = isoWeekKeyFromDate;
 
 // ============ 任务产物徽章（纯函数，无副作用，供测试注入） ============
@@ -6376,16 +6410,25 @@ async function loadWeeklyTasks() {
     }
     weeklyTasks = retainedTasks;
 
-    // 跨周清理：仅移除上周及更早的已完成记录（不删文件夹）
+    // 跨周清理：移除上周及更早的已完成记录 + 超期超过 7 天的陈旧过期任务（不删本地文件夹）
+    const todayYmd = formatDateYmd(new Date());
     const purge = purgeCompletedFromPreviousWeeks(weeklyTasks, isoWeekKeyFromDate(new Date()));
     if (purge.removed.length) {
       weeklyTasks = purge.kept;
       reconciled = true;
     }
+    const expiredPurge = purgeExpiredOverdueTasks(weeklyTasks, { todayYmd, graceDays: 7 });
+    if (expiredPurge.removed.length) {
+      weeklyTasks = expiredPurge.kept;
+      reconciled = true;
+    }
 
     if (reconciled) await persistWeeklyTasks();
-    if (purge.removed.length) {
-      showToast(`已清理 ${purge.removed.length} 条上周及更早的已完成任务`, "success");
+    if (purge.removed.length || expiredPurge.removed.length) {
+      const parts = [];
+      if (purge.removed.length) parts.push(`${purge.removed.length} 条上周已完成任务`);
+      if (expiredPurge.removed.length) parts.push(`${expiredPurge.removed.length} 条超期 7 天以上过期任务`);
+      showToast(`已自动清理 ${parts.join("与 ")}`, "success");
     }
   } catch (error) {
     weeklyTasksLoadedSuccessfully = false;
@@ -8138,6 +8181,12 @@ async function applyTaskCardDrop({ taskId, targetLane, beforeId = null, afterId 
 // 任务中心首页整体渲染：统计卡 + 聚焦卡 + 任务卡片网格 + 角标/芯片
 function renderTaskCenter() {
   if (!elements.taskCenterView) return;
+  if (elements.btnPurgeExpiredTasks) {
+    const overdueCount = weeklyTasks.filter((task) => !task?.archived && isTaskDueOverdue(task)).length;
+    elements.btnPurgeExpiredTasks.hidden = overdueCount === 0;
+    elements.btnPurgeExpiredTasks.textContent = `清理过期 (${overdueCount})`;
+    elements.btnPurgeExpiredTasks.title = `一键删除 ${overdueCount} 条已过期任务（不删除本地任务文件夹）`;
+  }
 
   // 统计卡始终使用全局计数，不受筛选影响
   const total = weeklyTasks.length;
@@ -10526,6 +10575,35 @@ setupHomeworkInjectorEvents();
 elements.addNewTask?.addEventListener("click", () => openTaskForm());
 elements.btnImportTodo?.addEventListener("click", () => handleTodoImport());
 elements.btnWritebackTodo?.addEventListener("click", () => handleTodoWriteback());
+elements.btnPurgeExpiredTasks?.addEventListener("click", async () => {
+  const overdueCount = weeklyTasks.filter((task) => !task?.archived && isTaskDueOverdue(task)).length;
+  if (!overdueCount) {
+    showToast("当前没有过期任务", "success");
+    return;
+  }
+  if (!window.confirm(`确认删除 ${overdueCount} 条已过期任务？（仅从任务列表移除，不会删除本地任务文件夹）`)) return;
+  const res = purgeExpiredOverdueTasks(weeklyTasks, { todayYmd: formatDateYmd(new Date()), graceDays: 0 });
+  if (!res.removed.length) return;
+  weeklyTasks = res.kept;
+  await persistWeeklyTasks();
+  renderTaskCenter();
+  if (typeof updateTaskCenterPulseBar === "function") updateTaskCenterPulseBar();
+  showToast(`已清理 ${res.removed.length} 条过期任务`, "success");
+});
+// 跨日/跨周定时巡检（每 30 分钟）：长期不重启工作台也能自动清理上周已完成及超期 7 天以上的过期任务
+setInterval(async () => {
+  if (!weeklyTasksLoadedSuccessfully || !Array.isArray(weeklyTasks) || !weeklyTasks.length) return;
+  const todayYmd = formatDateYmd(new Date());
+  const p1 = purgeCompletedFromPreviousWeeks(weeklyTasks, isoWeekKeyFromDate(new Date()));
+  const p2 = purgeExpiredOverdueTasks(p1.kept, { todayYmd, graceDays: 7 });
+  const totalRemoved = p1.removed.length + p2.removed.length;
+  if (!totalRemoved) return;
+  weeklyTasks = p2.kept;
+  await persistWeeklyTasks();
+  renderTaskCenter();
+  if (typeof updateTaskCenterPulseBar === "function") updateTaskCenterPulseBar();
+  showToast(`定时清理完成：已移除 ${totalRemoved} 条历史已完成/过期任务`, "success");
+}, 30 * 60 * 1000);
 elements.taskViewSwitch?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-task-view]");
   if (!button) return;

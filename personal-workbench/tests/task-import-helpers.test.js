@@ -238,3 +238,39 @@ test("差异分类：新增/更新/未变化分组正确", () => {
   assert.deepEqual(groups.unparsed, ["坏行"]);
   assert.deepEqual(groups.duplicateKeys, []);
 });
+
+test("健壮解析：支持序号/勾选前缀、分隔标题跳过、括弧变体、同义类型、量词与显式截止日期", () => {
+  const doc = parseTodoDocument([
+    "# 本周任务",
+    "---",
+    "2026-12-08：",
+    "1. 清华大学<高等数学> 搭建能力训练 3套 星期三 张三 截止2026-12-12",
+    "- [x] 北京大学【大学物理】 批阅验收 x2 李四 周天",
+    "2、复旦大学〈数据结构〉 实训优化 4份 未提交 王五 12月15日"
+  ].join("\n"));
+
+  assert.equal(doc.unresolved.length, 0);
+  assert.equal(doc.items.length, 3);
+
+  assert.equal(doc.items[0].task.school, "清华大学");
+  assert.equal(doc.items[0].task.course, "高等数学");
+  assert.equal(doc.items[0].task.taskType, "capability-setup");
+  assert.equal(doc.items[0].task.quantity, 3);
+  assert.equal(doc.items[0].task.weekday, "周三");
+  assert.equal(doc.items[0].task.dueDate, "2026-12-12");
+  assert.equal(doc.items[0].task.owner, "张三");
+
+  assert.equal(doc.items[1].task.school, "北京大学");
+  assert.equal(doc.items[1].task.course, "大学物理");
+  assert.equal(doc.items[1].task.taskType, "grading-acceptance");
+  assert.equal(doc.items[1].task.quantity, 2);
+  assert.equal(doc.items[1].task.status, "completed");
+  assert.equal(doc.items[1].task.weekday, "周日");
+
+  assert.equal(doc.items[2].task.school, "复旦大学");
+  assert.equal(doc.items[2].task.course, "数据结构");
+  assert.equal(doc.items[2].task.taskType, "capability-edit");
+  assert.equal(doc.items[2].task.quantity, 4);
+  assert.equal(doc.items[2].task.status, "unsubmitted");
+  assert.match(doc.items[2].task.dueDate, /^\d{4}-12-15$/);
+});
