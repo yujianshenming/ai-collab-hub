@@ -81,10 +81,27 @@ test("forceAllHidden discards every hidden non-audible non-loading tab down to z
   assert.deepEqual(victims, ["bg-1", "bg-2"]);
 });
 
-test("sleep policy cycles cleanly through eco -> balanced -> multi -> off -> eco", () => {
-  assert.equal(nextSleepPolicyKey("eco"), "balanced");
-  assert.equal(nextSleepPolicyKey("balanced"), "multi");
-  assert.equal(nextSleepPolicyKey("multi"), "off");
-  assert.equal(nextSleepPolicyKey("off"), "eco");
-  assert.equal(getSleepPolicy("unknown-key").key, "balanced");
+test("default lossless-resident policy never auto-hibernates even 30 long-idle tabs", () => {
+  const now = 100_000_000;
+  const loadedTabs = Array.from({ length: 30 }, (_, i) => ({
+    id: `session-${i + 1}`,
+    lastActiveAt: now - 24 * 60 * 60 * 1000,
+    audible: false,
+    loading: false,
+    keepAwake: false
+  }));
+  const victims = selectTabsToHibernate({
+    loadedTabs,
+    visibleIds: ["session-1"],
+    now
+  });
+  assert.deepEqual(victims, []);
+});
+
+test("sleep policy cycles cleanly through off -> multi -> balanced -> eco -> off", () => {
+  assert.equal(nextSleepPolicyKey("off"), "multi");
+  assert.equal(nextSleepPolicyKey("multi"), "balanced");
+  assert.equal(nextSleepPolicyKey("balanced"), "eco");
+  assert.equal(nextSleepPolicyKey("eco"), "off");
+  assert.equal(getSleepPolicy("unknown-key").key, "off");
 });

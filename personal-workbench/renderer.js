@@ -11340,7 +11340,7 @@ window.workbench.onTaskFolderChanged(handleTaskFolderChanged);
 const TAB_SLEEP_POLICY_KEY = "workbench_tab_sleep_policy";
 const tabLastActiveAt = new Map();
 const hibernatedTabState = new Map();
-let tabSleepPolicyKey = window.TabHibernation?.normalizePolicyKey(localStorage.getItem(TAB_SLEEP_POLICY_KEY)) || "balanced";
+let tabSleepPolicyKey = window.TabHibernation?.normalizePolicyKey(localStorage.getItem(TAB_SLEEP_POLICY_KEY)) || "off";
 let tabHibernationTimer = null;
 
 function listLoadedWebTabs() {
@@ -11382,11 +11382,15 @@ function updateTabLoadHud() {
     item.classList.toggle("is-hibernated", isHibernated);
   });
   if (elements.arcLoadPolicyBtn) {
-    const policy = window.TabHibernation?.getSleepPolicy(tabSleepPolicyKey) || { label: "均衡 (≤3页)" };
+    const policy = window.TabHibernation?.getSleepPolicy(tabSleepPolicyKey) || { key: "off", label: "无损常驻 (不自动休眠)" };
+    const totalWebviews = document.querySelectorAll('.tab-viewport[data-id]:not([data-web-deferred="true"]) webview').length;
+    const subPageSuffix = totalWebviews > loaded.length ? ` · ${totalWebviews}页` : "";
     elements.arcLoadPolicyBtn.textContent = webTabs.length
-      ? `活跃 ${loaded.length}/${webTabs.length}`
+      ? `活跃 ${loaded.length}/${webTabs.length}${subPageSuffix}`
       : "0 网页";
-    elements.arcLoadPolicyBtn.title = `当前策略：${policy.label}（活跃 ${loaded.length} 个网页进程，已休眠 ${hibernatedTabState.size} 个）。点击切换休眠策略。`;
+    elements.arcLoadPolicyBtn.title = policy.key === "off"
+      ? `当前策略：${policy.label}（${loaded.length} 个侧边栏会话 / 共 ${totalWebviews} 个页面正在后台无损降频运行，不会自动销毁结果）。点击可切换自动休眠策略。`
+      : `当前策略：${policy.label}（${loaded.length} 个侧边栏会话 / 共 ${totalWebviews} 个活跃页面，已休眠 ${hibernatedTabState.size} 个）。点击切换休眠策略。`;
   }
 }
 
@@ -11695,6 +11699,7 @@ function setupArcEnhancements() {
     showToast(count > 0 ? `已休眠 ${count} 个后台网页，释放内存与 CPU` : "所有后台网页均已处于休眠或未加载状态", "success");
   });
   setInterval(() => {
+    if (tabSleepPolicyKey === "off") return;
     enforceTabHibernationBudget({ forceAllHidden: false });
   }, 60 * 1000);
 

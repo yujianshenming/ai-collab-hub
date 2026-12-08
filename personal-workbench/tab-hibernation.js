@@ -11,16 +11,16 @@
   "use strict";
 
   const SLEEP_POLICIES = Object.freeze({
-    eco: Object.freeze({ key: "eco", label: "省电 (≤4页/10分)", maxLiveTabs: 4, idleMs: 10 * 60 * 1000 }),
-    balanced: Object.freeze({ key: "balanced", label: "均衡多开 (≤12页/30分)", maxLiveTabs: 12, idleMs: 30 * 60 * 1000 }),
+    off: Object.freeze({ key: "off", label: "无损常驻 (不自动休眠)", maxLiveTabs: Infinity, idleMs: Infinity }),
     multi: Object.freeze({ key: "multi", label: "超多开 (≤20页/60分)", maxLiveTabs: 20, idleMs: 60 * 60 * 1000 }),
-    off: Object.freeze({ key: "off", label: "永不自动休眠", maxLiveTabs: Infinity, idleMs: Infinity })
+    balanced: Object.freeze({ key: "balanced", label: "均衡多开 (≤12页/30分)", maxLiveTabs: 12, idleMs: 30 * 60 * 1000 }),
+    eco: Object.freeze({ key: "eco", label: "省电 (≤4页/10分)", maxLiveTabs: 4, idleMs: 10 * 60 * 1000 })
   });
 
-  const POLICY_ORDER = ["eco", "balanced", "multi", "off"];
+  const POLICY_ORDER = ["off", "multi", "balanced", "eco"];
 
   function normalizePolicyKey(key) {
-    return Object.prototype.hasOwnProperty.call(SLEEP_POLICIES, key) ? key : "balanced";
+    return Object.prototype.hasOwnProperty.call(SLEEP_POLICIES, key) ? key : "off";
   }
 
   function getSleepPolicy(key) {
@@ -42,7 +42,7 @@
     loadedTabs = [],
     visibleIds = [],
     now = Date.now(),
-    policyKey = "balanced",
+    policyKey = "off",
     forceAllHidden = false
   } = {}) {
     const visible = visibleIds instanceof Set ? visibleIds : new Set(visibleIds);
