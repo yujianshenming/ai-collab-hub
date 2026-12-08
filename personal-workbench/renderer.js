@@ -4838,7 +4838,9 @@ function taskTypeLabel(type) {
     "capability-acceptance": "能力训练验收",
     "grading-setup": "作业批阅搭建",
     "grading-acceptance": "作业批阅验收",
-    "grading-edit": "作业批阅修改"
+    "grading-edit": "作业批阅修改",
+    "html-setup": "HTML搭建",
+    "expert-agent": "专家智能体"
   }[type] || type || "未分类";
 }
 
@@ -8998,13 +9000,19 @@ async function applyTodoImportSelection() {
   updatedRows.forEach((row) => {
     const target = weeklyTasks.find((task) => task.id === row.existingId);
     if (!target) return;
-    for (const field of TODO_IMPORT_FIELDS) target[field] = row.task[field];
+    for (const field of TODO_IMPORT_FIELDS) {
+      if (field === "dueDate" && !String(row.task.dueDate || "").trim()) continue;
+      target[field] = row.task[field];
+    }
     updatedCount += 1;
   });
   conflictRows.forEach((row) => {
     const target = weeklyTasks.find((task) => task.id === row.targetId);
     if (!target) return;
-    for (const field of TODO_IMPORT_FIELDS) target[field] = row.task[field];
+    for (const field of TODO_IMPORT_FIELDS) {
+      if (field === "dueDate" && !String(row.task.dueDate || "").trim()) continue;
+      target[field] = row.task[field];
+    }
     updatedCount += 1;
   });
   await persistWeeklyTasks();

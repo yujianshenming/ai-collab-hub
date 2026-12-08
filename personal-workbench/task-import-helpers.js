@@ -26,6 +26,8 @@
     ["能力卡片验收", "capability-acceptance"],
     ["实训验收", "capability-acceptance"],
     ["卡片验收", "capability-acceptance"],
+    ["新增作业批阅skill", "grading-setup"],
+    ["作业批阅skill", "grading-setup"],
     ["作业批阅搭建", "grading-setup"],
     ["搭建作业批阅", "grading-setup"],
     ["作业批改搭建", "grading-setup"],
@@ -42,16 +44,25 @@
     ["作业批改修改", "grading-edit"],
     ["批阅修改", "grading-edit"],
     ["批阅优化", "grading-edit"],
-    ["批改修改", "grading-edit"]
+    ["批改修改", "grading-edit"],
+    ["HTML搭建", "html-setup"],
+    ["html搭建", "html-setup"],
+    ["页面搭建", "html-setup"],
+    ["网页搭建", "html-setup"],
+    ["专家智能体skill", "expert-agent"],
+    ["专家智能体搭建", "expert-agent"],
+    ["专家智能体", "expert-agent"],
+    ["智能体搭建", "expert-agent"]
   ];
   const TODO_TYPE_VALUES = [...new Set(TODO_TYPE_MAP.map(([, value]) => value))];
   const TODO_WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-  const TODO_IMPORT_FIELDS = ["quantity", "status", "owner", "weekday", "subtasks", "note"];
+  const TODO_IMPORT_FIELDS = ["quantity", "status", "owner", "weekday", "dueDate", "subtasks", "note"];
   const TODO_IMPORT_FIELD_LABELS = {
     quantity: "数量",
     status: "状态",
     owner: "负责人",
     weekday: "星期",
+    dueDate: "截止日期",
     subtasks: "子任务",
     note: "备注"
   };
@@ -71,7 +82,7 @@
   // 负责人只接受“像人名”的中文 token（常见单姓 2-3 字 / 复姓 3-4 字）或明确负责人语法；
   // 不为提高解析数量而猜测负责人（问题 #5）
   const OWNER_SINGLE_SURNAMES =
-    "王李张刘陈杨黄赵吴周徐孙马朱胡郭何林罗高郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤温康施文屈柳";
+    "王李张刘陈杨黄赵吴周徐孙马朱胡郭何林罗高郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤温康施文屈柳邢伍倪葛樊滕殷毕邬安常乐时皮卞齐元卜穆湛祁禹狄米贝明臧计伏成谈茅庞纪舒项祝阮蓝闵席季麻强路娄危童颜梅盛刁骆凌霍虞支柯昝管经房裘缪干解应宗宣郁单杭洪包诸左吉钮嵇滑裴荣翁荀羊惠甄曲封芮储靳汲松井富巫乌焦巴弓牧山谷车蓬全班仰秋仲伊宫宁仇栾暴甘厉戎祖符景詹束幸司郜薄印宿怀蒲从鄂索咸籍赖卓蔺屠蒙池乔阴胥苍闻党翟贡劳姬申冉宰雍桑桂牛寿通边燕冀浦尚农别庄晏柴瞿阎连茹习艾鱼容古易慎戈居衡步都耿满匡国寇广禄阙东欧沃利蔚越隆师巩聂晁勾敖融冷辛阚那简饶沙鞠须丰关蒯相查荆游竺权盖桓岳帅亢况归海楚法汝鄢涂钦商牟佘墨哈年阳佟言福";
   const OWNER_DOUBLE_SURNAMES = ["欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉迟", "公孙", "令狐", "慕容"];
 
   // 括号备注 → 子任务标记：{ 编号: "done"|"unconfirmed" }；无法识别返回 null
@@ -130,6 +141,20 @@
     return false;
   }
 
+  // 区分「疑似写错格式的任务行」与「纯随笔/笔记行」：
+  // 没有任何书名号/括弧，且完全不含数量、状态、ddl/截止日期、星期、负责人语法的行视为随笔，不报成无法解析。
+  function looksLikeMalformedTaskLine(line) {
+    const text = String(line || "").trim();
+    if (!text) return false;
+    if (/[《》〈〉【】]/.test(text)) return true;
+    if (/(\d+)\s*(?:个|套|题|份|次|门)/.test(text)) return true;
+    if (/(已完成|未完成|未提交)/.test(text)) return true;
+    if (/(?:\bddl\b|截止)\s*[:：]?\s*\d/i.test(text)) return true;
+    if (/(?:周|星期)[一二三四五六日天]/.test(text)) return true;
+    if (/负责人[:：]/.test(text)) return true;
+    return false;
+  }
+
   // 去除常见列表前缀（1. / 1、 / (1) / - / • / - [ ] / - [x] / ✅），并提取勾选状态提示
   function stripListPrefix(rawLine) {
     let text = String(rawLine || "").trim();
@@ -152,7 +177,7 @@
     const refYear = referenceDate.getFullYear();
     const pad2 = (n) => String(n).padStart(2, "0");
     // 1. 完整 YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
-    const fullMatch = rest.match(/(?:截止[:：]?\s*)?(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/);
+    const fullMatch = rest.match(/(?:(?:\bddl\b|截止)\s*[:：]?\s*)?(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/i);
     if (fullMatch) {
       const y = Number(fullMatch[1]);
       const m = Number(fullMatch[2]);
@@ -161,21 +186,22 @@
         return { dueDate: `${y}-${pad2(m)}-${pad2(d)}`, matched: fullMatch[0] };
       }
     }
-    // 2. M月D日 或 截止MM-DD / 截止MM/DD
-    const mdCnMatch = rest.match(/(?:截止[:：]?\s*)?(\d{1,2})月(\d{1,2})[日号]?/);
-    if (mdCnMatch) {
-      const m = Number(mdCnMatch[1]);
-      const d = Number(mdCnMatch[2]);
-      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-        return { dueDate: `${refYear}-${pad2(m)}-${pad2(d)}`, matched: mdCnMatch[0] };
-      }
-    }
-    const mdExplicitMatch = rest.match(/截止[:：]?\s*(\d{1,2})[-/.](\d{1,2})/);
+    // 2. ddl 12.7 / ddl 12-11 / ddl 12/4 / 截止12.10
+    const mdExplicitMatch = rest.match(/(?:\bddl\b|截止)\s*[:：]?\s*(\d{1,2})[-/.月](\d{1,2})[日号]?/i);
     if (mdExplicitMatch) {
       const m = Number(mdExplicitMatch[1]);
       const d = Number(mdExplicitMatch[2]);
       if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
         return { dueDate: `${refYear}-${pad2(m)}-${pad2(d)}`, matched: mdExplicitMatch[0] };
+      }
+    }
+    // 3. M月D日
+    const mdCnMatch = rest.match(/(\d{1,2})月(\d{1,2})[日号]?/);
+    if (mdCnMatch) {
+      const m = Number(mdCnMatch[1]);
+      const d = Number(mdCnMatch[2]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { dueDate: `${refYear}-${pad2(m)}-${pad2(d)}`, matched: mdCnMatch[0] };
       }
     }
     return { dueDate: "", matched: "" };
@@ -211,11 +237,14 @@
     let rest = head[3];
 
     let taskType = "";
+    const restLower = rest.toLowerCase();
     for (const [keyword, value] of TODO_TYPE_MAP) {
-      if (rest.includes(keyword)) {
+      const idx = restLower.indexOf(keyword.toLowerCase());
+      if (idx >= 0) {
         taskType = value;
-        fieldEvidence.taskType = { kind: "source", text: keyword };
-        rest = rest.replace(keyword, " ");
+        const matchedSlice = rest.slice(idx, idx + keyword.length);
+        fieldEvidence.taskType = { kind: "source", text: matchedSlice };
+        rest = `${rest.slice(0, idx)} ${rest.slice(idx + keyword.length)}`;
         break;
       }
     }
@@ -261,11 +290,13 @@
     }
     if (!fieldEvidence.subtasks) fieldEvidence.subtasks = { kind: "default", text: "按数量与状态推导" };
 
-    // 提取显式截止日期（如 2026-12-10 / 12月10日 / 截止12-10）
+    // 提取显式截止日期（如 ddl 12.7 / 2026-12-10 / 12月10日 / 截止12-10）
     const extractedDue = extractDueDateFromRest(rest);
     const dueDate = extractedDue.dueDate;
     if (extractedDue.matched) {
       rest = rest.replace(extractedDue.matched, " ");
+      // 清除同行可能多写的孤立 ddl 标记（例如 "ddl 郭佳佳 ddl 12.11"）
+      rest = rest.replace(/\bddl\b/gi, " ");
     }
 
     let weekday = "";
@@ -288,8 +319,14 @@
       fieldEvidence.owner = { kind: "source", text: explicitOwnerMatch[0] };
       rest = rest.replace(explicitOwnerMatch[0], " ");
     }
+    let ownerExplicitTbd = false;
     const tailTokens = [];
     for (const token of rest.trim().split(/\s+/).filter(Boolean)) {
+      if (!owner && (token === "待定" || token === "未定")) {
+        ownerExplicitTbd = true;
+        fieldEvidence.owner = { kind: "source", text: token };
+        continue;
+      }
       if (!owner && looksLikeOwner(token) && isLikelyPersonName(token)) {
         owner = token;
         fieldEvidence.owner = { kind: "source", text: token };
@@ -301,7 +338,7 @@
       }
       tailTokens.push(token);
     }
-    if (!owner) {
+    if (!owner && !ownerExplicitTbd) {
       fieldEvidence.owner = { kind: "default", text: "" };
       confidence -= 0.1;
       if (tailTokens.length) warnings.push("未能确认负责人，剩余文本已计入备注");
@@ -331,18 +368,29 @@
     };
   }
 
-  // 文档级解析：统一契约 { version, items, unresolved, warnings }（计划书 §5.1）
+  // 文档级解析：统一契约 { version, items, unresolved, ignoredNotes, warnings }（计划书 §5.1）
   function parseTodoDocument(text) {
     const items = [];
     const unresolved = [];
+    const ignoredNotes = [];
     const warnings = [];
     const lines = String(text || "").split(/\r?\n/);
+    let sawBlankAfterTask = false;
     lines.forEach((raw, index) => {
       const line = raw.trim();
-      if (!line || isIgnorableSectionLine(line)) return;
+      if (!line) {
+        if (items.length > 0) sawBlankAfterTask = true;
+        return;
+      }
+      if (isIgnorableSectionLine(line)) return;
       const sourceLine = index + 1;
       const item = parseTodoLineItem(line, sourceLine);
       if (!item) {
+        // 已有任务且空行之后出现的非任务随笔行（无书名号、无数量/状态/ddl/星期等结构），静默归入 ignoredNotes
+        if (items.length > 0 && sawBlankAfterTask && !looksLikeMalformedTaskLine(line)) {
+          ignoredNotes.push({ sourceLine, sourceText: line });
+          return;
+        }
         unresolved.push({ sourceLine, sourceText: line, reason: "缺少《课程》书名号结构，无法定位学校与课程" });
         return;
       }
@@ -352,10 +400,11 @@
         unresolved.push({ sourceLine, sourceText: line, reason: issues.join("；") });
         return;
       }
+      sawBlankAfterTask = false;
       items.push(item);
     });
     if (!items.length && !unresolved.length) warnings.push("没有可解析的内容");
-    return { version: 1, items, unresolved, warnings };
+    return { version: 1, items, unresolved, ignoredNotes, warnings };
   }
 
   // Schema 校验：必填、枚举、长度/范围；返回问题列表（空数组 = 通过）
@@ -444,6 +493,7 @@
       status: task.status || "pending",
       owner: task.owner || "",
       weekday: TODO_WEEKDAYS.includes(task.weekday) ? task.weekday : "",
+      dueDate: String(task.dueDate || "").trim(),
       note: task.note || "",
       subtasks: subtasksFromMarks(quantity, defaultMarks)
     };
@@ -473,7 +523,7 @@
   function importFieldDisplayValue(field, value) {
     if (field === "status") return taskStatusLabel(value);
     if (field === "subtasks") return subtaskSummary(value);
-    if (field === "weekday") return value || "未设置";
+    if (field === "weekday" || field === "dueDate") return value || "未设置";
     if (field === "note") return value || "无";
     return String(value ?? "");
   }
@@ -485,7 +535,10 @@
 
   function todoImportDiffs(existing, incoming) {
     return TODO_IMPORT_FIELDS
-      .filter((field) => importFieldComparableValue(field, existing[field]) !== importFieldComparableValue(field, incoming[field]))
+      .filter((field) => {
+        if (field === "dueDate" && !String(incoming[field] || "").trim()) return false;
+        return importFieldComparableValue(field, existing[field]) !== importFieldComparableValue(field, incoming[field]);
+      })
       .map((field) => ({
         field,
         label: TODO_IMPORT_FIELD_LABELS[field],

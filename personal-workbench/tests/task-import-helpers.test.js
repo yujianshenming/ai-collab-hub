@@ -274,3 +274,41 @@ test("健壮解析：支持序号/勾选前缀、分隔标题跳过、括弧变�
   assert.equal(doc.items[2].task.status, "unsubmitted");
   assert.match(doc.items[2].task.dueDate, /^\d{4}-12-15$/);
 });
+
+test("支持 ddl M.D、孤立 ddl 清理、HTML搭建/专家智能体/作业批阅skill、扩充姓氏、待定与尾部随笔过滤", () => {
+  const doc = parseTodoDocument([
+    "示例工学院《课程甲》能力训练搭建 4个 已完成 邢子怡 ddl 12.7",
+    "示例大学《课程乙》HTML搭建 1个 已完成 郭蓓蓓 ddl 12.7",
+    "示例学院《课程丙》专家智能体 3个 未完成 ddl 郭佳佳 ddl 12.11",
+    "示例理工《课程丁》新增作业批阅skill 4个 未完成 伍玉炜",
+    "示例工业《课程戊》作业批阅skill 1个 未提交 待定 ddl 12.4",
+    "",
+    "${previous_dialogue}",
+    "这是一段下方随笔，用来记录想法和重构说明，不应该被识别成任务。",
+    "做一个生成视频的插件"
+  ].join("\n"));
+
+  assert.equal(doc.unresolved.length, 0);
+  assert.equal(doc.items.length, 5);
+  assert.equal(doc.ignoredNotes.length, 3);
+
+  assert.equal(doc.items[0].task.owner, "邢子怡");
+  assert.match(doc.items[0].task.dueDate, /^\d{4}-12-07$/);
+  assert.equal(doc.items[0].task.note, "");
+
+  assert.equal(doc.items[1].task.taskType, "html-setup");
+  assert.equal(doc.items[1].task.owner, "郭蓓蓓");
+
+  assert.equal(doc.items[2].task.taskType, "expert-agent");
+  assert.equal(doc.items[2].task.owner, "郭佳佳");
+  assert.match(doc.items[2].task.dueDate, /^\d{4}-12-11$/);
+  assert.equal(doc.items[2].task.note, "");
+
+  assert.equal(doc.items[3].task.taskType, "grading-setup");
+  assert.equal(doc.items[3].task.owner, "伍玉炜");
+
+  assert.equal(doc.items[4].task.taskType, "grading-setup");
+  assert.equal(doc.items[4].task.owner, "");
+  assert.match(doc.items[4].task.dueDate, /^\d{4}-12-04$/);
+  assert.equal(doc.items[4].task.note, "");
+});
