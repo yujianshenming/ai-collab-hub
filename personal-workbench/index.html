@@ -399,10 +399,19 @@
               <select id="tokenbox-range" aria-label="Token 日期范围">
                 <option value="1">今天</option>
                 <option value="7" selected>近 7 天</option>
+                <option value="14">近 14 天</option>
                 <option value="30">近 30 天</option>
+                <option value="month">本月</option>
                 <option value="all">全部时间</option>
+                <option value="custom">自定义日期</option>
               </select>
+              <div id="tokenbox-custom-dates" class="tokenbox-custom-dates" hidden>
+                <input id="tokenbox-date-from" type="date" aria-label="开始日期">
+                <span>至</span>
+                <input id="tokenbox-date-to" type="date" aria-label="结束日期">
+              </div>
               <button id="tokenbox-refresh" class="btn btn-teal" type="button">刷新统计</button>
+              <button id="tokenbox-custom-pricing-btn" class="btn btn-ghost" type="button">自定义单价</button>
               <button id="tokenbox-export-json" class="btn btn-ghost" type="button">导出 JSON</button>
               <button id="tokenbox-export-csv" class="btn btn-ghost" type="button">导出 CSV</button>
               <div class="tokenbox-menu">
@@ -425,12 +434,17 @@
             <article class="tokenbox-metric-card is-primary" data-accent="teal">
               <span>总 Token</span>
               <strong id="tokenbox-total-tokens">—</strong>
-              <small>输入、输出与缓存 Token</small>
+              <small id="tokenbox-total-sub">输入、输出与缓存 Token</small>
             </article>
             <article class="tokenbox-metric-card" data-accent="sky">
               <span>官方估算成本</span>
               <strong id="tokenbox-official-cost">—</strong>
-              <small>按 TokenBox 价格目录估算</small>
+              <small id="tokenbox-official-cost-sub">按 TokenBox 价格目录估算</small>
+            </article>
+            <article class="tokenbox-metric-card" data-accent="emerald">
+              <span>缓存命中率</span>
+              <strong id="tokenbox-cache-hit-rate">—</strong>
+              <small id="tokenbox-cache-saved-sub">缓存读占总 Token 比例</small>
             </article>
             <article class="tokenbox-metric-card" data-accent="amber">
               <span>中转站实际成本</span>
@@ -440,24 +454,26 @@
             <article class="tokenbox-metric-card" data-accent="violet">
               <span>请求次数</span>
               <strong id="tokenbox-requests">—</strong>
-              <small>已纳入账本的请求</small>
+              <small id="tokenbox-requests-sub">已纳入账本的请求</small>
             </article>
-            <article class="tokenbox-metric-card" data-accent="rose">
-              <span>模型数量</span>
-              <strong id="tokenbox-model-count">—</strong>
-              <small>当前筛选范围内</small>
-            </article>
-            <article class="tokenbox-metric-card" data-accent="emerald">
+            <article class="tokenbox-metric-card" data-accent="teal">
               <span>计费输入</span>
               <strong id="tokenbox-billable-input">—</strong>
               <small>输入 + 缓存写 + 缓存读</small>
             </article>
-            <article class="tokenbox-metric-card" data-accent="slate">
+            <article class="tokenbox-metric-card" data-accent="rose">
+              <span>模型数量</span>
+              <strong id="tokenbox-model-count">—</strong>
+              <small id="tokenbox-model-count-sub">当前筛选范围内</small>
+            </article>
+            <article class="tokenbox-metric-card is-clickable" id="tokenbox-unpriced-card" data-accent="slate" title="点击筛选未定价模型">
               <span>未定价模型</span>
               <strong id="tokenbox-unpriced-count">—</strong>
-              <small>Token 保留，金额待补目录</small>
+              <small id="tokenbox-unpriced-sub">Token 保留，点击筛选或补自定义价</small>
             </article>
           </div>
+
+          <div id="tokenbox-provider-strip" class="tokenbox-provider-strip" aria-label="各工具用量对比"></div>
 
           <div id="tokenbox-warning-list" class="tokenbox-warning-list" aria-live="polite"></div>
 
@@ -482,17 +498,26 @@
               </div>
             </section>
             <section class="tokenbox-panel">
-              <div class="tokenbox-panel-heading">
+              <div class="tokenbox-panel-heading tokenbox-models-heading">
                 <div>
                   <span class="eyebrow">按模型</span>
                   <h2>模型用量</h2>
                 </div>
-                <small>点击模型查看事件级证据</small>
+                <div class="tokenbox-models-toolbar">
+                  <input id="tokenbox-model-search" class="tokenbox-search-input" type="search" placeholder="搜索模型或别名…" aria-label="搜索模型">
+                  <select id="tokenbox-model-sort" class="tokenbox-sort-select" aria-label="模型排序方式">
+                    <option value="tokens" selected>按 Token</option>
+                    <option value="cost">按估算成本</option>
+                    <option value="requests">按请求数</option>
+                    <option value="cache">按缓存命中</option>
+                  </select>
+                  <button id="tokenbox-unpriced-only" class="btn btn-ghost btn-sm tokenbox-filter-chip" type="button" aria-pressed="false">仅看未定价</button>
+                </div>
               </div>
-              <div class="tokenbox-table-wrap">
+              <div class="tokenbox-table-wrap tokenbox-models-wrap">
                 <table class="tokenbox-table">
                   <thead>
-                    <tr><th>模型</th><th>来源</th><th>请求</th><th>Token</th><th>成本</th></tr>
+                    <tr><th>模型</th><th>来源</th><th>请求 / 会话</th><th>Token / 缓存</th><th>估算成本</th></tr>
                   </thead>
                   <tbody id="tokenbox-models-body"></tbody>
                 </table>
@@ -503,17 +528,37 @@
           <section class="tokenbox-panel tokenbox-daily-panel">
             <div class="tokenbox-panel-heading">
               <div>
-                <span class="eyebrow">按天</span>
+                <span class="eyebrow">按天趋势与明细</span>
                 <h2>每日用量</h2>
               </div>
+              <div class="tokenbox-trend-controls">
+                <div class="tokenbox-seg" role="group" aria-label="趋势指标">
+                  <button class="tokenbox-seg-btn is-active" type="button" data-tokenbox-trend-metric="tokens">Token 构成</button>
+                  <button class="tokenbox-seg-btn" type="button" data-tokenbox-trend-metric="cost">估算成本</button>
+                  <button class="tokenbox-seg-btn" type="button" data-tokenbox-trend-metric="requests">请求数</button>
+                </div>
+                <div id="tokenbox-trend-legend" class="tokenbox-trend-legend">
+                  <span><i style="background:#0d9488"></i>输入</span>
+                  <span><i style="background:#0ea5e9"></i>缓存读</span>
+                  <span><i style="background:#6366f1"></i>缓存写</span>
+                  <span><i style="background:#f59e0b"></i>输出</span>
+                </div>
+              </div>
+            </div>
+            <div id="tokenbox-trend-wrap" class="tokenbox-trend-wrap">
+              <svg id="tokenbox-trend-chart" class="tokenbox-trend-chart" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="每日用量趋势图"></svg>
+              <div id="tokenbox-trend-tip" class="tokenbox-donut-tip" hidden></div>
             </div>
             <div class="tokenbox-table-wrap">
               <table class="tokenbox-table">
                 <thead>
-                  <tr><th>日期</th><th>请求</th><th>输入</th><th>输出</th><th>总 Token</th></tr>
+                  <tr><th>日期</th><th>请求 / 会话</th><th>输入</th><th>输出</th><th>缓存读</th><th>总 Token</th><th>估算成本</th></tr>
                 </thead>
                 <tbody id="tokenbox-daily-body"></tbody>
               </table>
+            </div>
+            <div id="tokenbox-daily-footer" class="tokenbox-table-footer" hidden>
+              <button id="tokenbox-daily-toggle" class="btn btn-ghost btn-sm" type="button">展开全部日期</button>
             </div>
           </section>
 
@@ -547,11 +592,64 @@
               </div>
               <button id="tokenbox-evidence-close" class="btn btn-ghost btn-sm" type="button">关闭</button>
             </div>
+            <div id="tokenbox-evidence-summary" class="tokenbox-evidence-summary"></div>
             <div class="tokenbox-table-wrap">
               <table class="tokenbox-table">
                 <thead><tr><th>时间</th><th>模型</th><th>Token</th><th>官方金额</th><th>实际金额</th><th>event_id</th><th>source / offset</th></tr></thead>
                 <tbody id="tokenbox-evidence-body"><tr><td class="tokenbox-empty" colspan="7">点击模型行查看证据</td></tr></tbody>
               </table>
+            </div>
+            <div id="tokenbox-evidence-footer" class="tokenbox-dialog-footer" hidden>
+              <button id="tokenbox-evidence-more" class="btn btn-ghost btn-sm" type="button">加载更多事件</button>
+            </div>
+          </dialog>
+
+          <dialog id="tokenbox-pricing-dialog" class="tokenbox-dialog tokenbox-pricing-dialog" aria-labelledby="tokenbox-pricing-title">
+            <div class="tokenbox-dialog-head">
+              <div>
+                <span class="eyebrow">自定义估算费率</span>
+                <h2 id="tokenbox-pricing-title">模型单价配置（USD / 百万 Token）</h2>
+              </div>
+              <button id="tokenbox-pricing-close" class="btn btn-ghost btn-sm" type="button">关闭</button>
+            </div>
+            <div class="tokenbox-pricing-body">
+              <p class="tokenbox-pricing-note">自定义单价仅用于本地「自定义估算」展示，不会修改或覆盖 TokenBox 官方价格目录。</p>
+              <div class="tokenbox-pricing-form">
+                <label class="tokenbox-field">
+                  <span>模型名（标准化名称）</span>
+                  <input id="tokenbox-pricing-model" type="text" list="tokenbox-pricing-model-list" placeholder="例如 claude-opus-5">
+                  <datalist id="tokenbox-pricing-model-list"></datalist>
+                </label>
+                <label class="tokenbox-field">
+                  <span>参考费率模板（可再改）</span>
+                  <select id="tokenbox-pricing-preset">
+                    <option value="">— 选择参考模板快速填入 —</option>
+                    <option value="15,75,1.5,18.75">Claude Opus 档（输入 $15 / 输出 $75 / 缓存读 $1.5 / 缓存写 $18.75）</option>
+                    <option value="3,15,0.3,3.75">Claude Sonnet 档（输入 $3 / 输出 $15 / 缓存读 $0.3 / 缓存写 $3.75）</option>
+                    <option value="0.8,4,0.08,1">Claude Haiku 档（输入 $0.8 / 输出 $4 / 缓存读 $0.08 / 缓存写 $1）</option>
+                    <option value="2.5,10,0.25,0">GPT 旗舰档（输入 $2.5 / 输出 $10 / 缓存读 $0.25）</option>
+                    <option value="1.25,10,0.125,0">GPT Codex 档（输入 $1.25 / 输出 $10 / 缓存读 $0.125）</option>
+                    <option value="3,15,0.75,0">Grok 旗舰档（输入 $3 / 输出 $15 / 缓存读 $0.75）</option>
+                    <option value="0.5,2,0.1,0">国产旗舰档（输入 $0.5 / 输出 $2 / 缓存读 $0.1）</option>
+                  </select>
+                </label>
+                <div class="tokenbox-pricing-grid">
+                  <label class="tokenbox-field"><span>输入 ($/1M)</span><input id="tokenbox-pricing-input" type="text" inputmode="decimal" placeholder="3"></label>
+                  <label class="tokenbox-field"><span>输出 ($/1M)</span><input id="tokenbox-pricing-output" type="text" inputmode="decimal" placeholder="15"></label>
+                  <label class="tokenbox-field"><span>缓存读 ($/1M)</span><input id="tokenbox-pricing-cache-read" type="text" inputmode="decimal" placeholder="0.3"></label>
+                  <label class="tokenbox-field"><span>缓存写 ($/1M)</span><input id="tokenbox-pricing-cache-write" type="text" inputmode="decimal" placeholder="3.75"></label>
+                </div>
+                <div class="tokenbox-pricing-actions">
+                  <button id="tokenbox-pricing-save" class="btn btn-teal btn-sm" type="button">保存此模型单价</button>
+                  <span id="tokenbox-pricing-status" class="tokenbox-inline-status"></span>
+                </div>
+              </div>
+              <div class="tokenbox-table-wrap">
+                <table class="tokenbox-table">
+                  <thead><tr><th>模型</th><th>输入 $/1M</th><th>输出 $/1M</th><th>缓存读 $/1M</th><th>缓存写 $/1M</th><th>操作</th></tr></thead>
+                  <tbody id="tokenbox-pricing-list-body"><tr><td class="tokenbox-empty" colspan="6">尚未配置自定义单价</td></tr></tbody>
+                </table>
+              </div>
             </div>
           </dialog>
         </section>

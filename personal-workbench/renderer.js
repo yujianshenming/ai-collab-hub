@@ -70,8 +70,17 @@ let lastWebTabInfo = { url: "", title: "", tabId: "" };
 let activeTokenboxSnapshot = null;
 let tokenboxLoading = false;
 let tokenboxRefreshQueued = false;
+let tokenboxQueuedCachedOnly = false;
 let activeTokenboxReconciliation = null;
 let activeTokenboxDonut = { segments: [], total: 0 };
+let activeTokenboxTrend = { rows: [], metric: "tokens" };
+let activeTokenboxEvidenceRows = [];
+let tokenboxEvidenceLimit = 150;
+let tokenboxDailyExpanded = false;
+let tokenboxModelQuery = "";
+let tokenboxModelSort = "tokens";
+let tokenboxUnpricedOnly = false;
+let tokenboxCustomRates = {};
 let tokenboxOperationLoading = false;
 let homeworkVarianceInitialized = false;
 let homeworkVarianceCurrentJobId = "";
@@ -275,20 +284,42 @@ const elements = {
   logEmpty: document.querySelector("#logEmpty"),
   tokenboxProvider: document.querySelector("#tokenbox-provider"),
   tokenboxRange: document.querySelector("#tokenbox-range"),
+  tokenboxCustomDates: document.querySelector("#tokenbox-custom-dates"),
+  tokenboxDateFrom: document.querySelector("#tokenbox-date-from"),
+  tokenboxDateTo: document.querySelector("#tokenbox-date-to"),
   tokenboxRefresh: document.querySelector("#tokenbox-refresh"),
+  tokenboxCustomPricingBtn: document.querySelector("#tokenbox-custom-pricing-btn"),
   tokenboxExportJson: document.querySelector("#tokenbox-export-json"),
   tokenboxExportCsv: document.querySelector("#tokenbox-export-csv"),
   tokenboxStatus: document.querySelector("#tokenbox-status"),
   tokenboxTotalTokens: document.querySelector("#tokenbox-total-tokens"),
+  tokenboxTotalSub: document.querySelector("#tokenbox-total-sub"),
   tokenboxOfficialCost: document.querySelector("#tokenbox-official-cost"),
+  tokenboxOfficialCostSub: document.querySelector("#tokenbox-official-cost-sub"),
+  tokenboxCacheHitRate: document.querySelector("#tokenbox-cache-hit-rate"),
+  tokenboxCacheSavedSub: document.querySelector("#tokenbox-cache-saved-sub"),
   tokenboxActualCost: document.querySelector("#tokenbox-actual-cost"),
   tokenboxRequests: document.querySelector("#tokenbox-requests"),
+  tokenboxRequestsSub: document.querySelector("#tokenbox-requests-sub"),
   tokenboxModelCount: document.querySelector("#tokenbox-model-count"),
+  tokenboxModelCountSub: document.querySelector("#tokenbox-model-count-sub"),
   tokenboxBillableInput: document.querySelector("#tokenbox-billable-input"),
+  tokenboxUnpricedCard: document.querySelector("#tokenbox-unpriced-card"),
   tokenboxUnpricedCount: document.querySelector("#tokenbox-unpriced-count"),
+  tokenboxUnpricedSub: document.querySelector("#tokenbox-unpriced-sub"),
+  tokenboxProviderStrip: document.querySelector("#tokenbox-provider-strip"),
   tokenboxWarningList: document.querySelector("#tokenbox-warning-list"),
+  tokenboxModelSearch: document.querySelector("#tokenbox-model-search"),
+  tokenboxModelSort: document.querySelector("#tokenbox-model-sort"),
+  tokenboxUnpricedOnly: document.querySelector("#tokenbox-unpriced-only"),
   tokenboxModelsBody: document.querySelector("#tokenbox-models-body"),
+  tokenboxTrendWrap: document.querySelector("#tokenbox-trend-wrap"),
+  tokenboxTrendChart: document.querySelector("#tokenbox-trend-chart"),
+  tokenboxTrendTip: document.querySelector("#tokenbox-trend-tip"),
+  tokenboxTrendLegend: document.querySelector("#tokenbox-trend-legend"),
   tokenboxDailyBody: document.querySelector("#tokenbox-daily-body"),
+  tokenboxDailyFooter: document.querySelector("#tokenbox-daily-footer"),
+  tokenboxDailyToggle: document.querySelector("#tokenbox-daily-toggle"),
   tokenboxDonut: document.querySelector("#tokenbox-donut"),
   tokenboxDonutBody: document.querySelector("#tokenbox-donut-body"),
   tokenboxDonutTotal: document.querySelector("#tokenbox-donut-total"),
@@ -309,9 +340,24 @@ const elements = {
   tokenboxReconciliationStatus: document.querySelector("#tokenbox-reconciliation-status"),
   tokenboxReconciliationBody: document.querySelector("#tokenbox-reconciliation-body"),
   tokenboxEvidenceTitle: document.querySelector("#tokenbox-evidence-title"),
+  tokenboxEvidenceSummary: document.querySelector("#tokenbox-evidence-summary"),
   tokenboxEvidenceBody: document.querySelector("#tokenbox-evidence-body"),
+  tokenboxEvidenceFooter: document.querySelector("#tokenbox-evidence-footer"),
+  tokenboxEvidenceMore: document.querySelector("#tokenbox-evidence-more"),
   tokenboxEvidenceDialog: document.querySelector("#tokenbox-evidence-dialog"),
   tokenboxEvidenceClose: document.querySelector("#tokenbox-evidence-close"),
+  tokenboxPricingDialog: document.querySelector("#tokenbox-pricing-dialog"),
+  tokenboxPricingClose: document.querySelector("#tokenbox-pricing-close"),
+  tokenboxPricingModel: document.querySelector("#tokenbox-pricing-model"),
+  tokenboxPricingModelList: document.querySelector("#tokenbox-pricing-model-list"),
+  tokenboxPricingPreset: document.querySelector("#tokenbox-pricing-preset"),
+  tokenboxPricingInput: document.querySelector("#tokenbox-pricing-input"),
+  tokenboxPricingOutput: document.querySelector("#tokenbox-pricing-output"),
+  tokenboxPricingCacheRead: document.querySelector("#tokenbox-pricing-cache-read"),
+  tokenboxPricingCacheWrite: document.querySelector("#tokenbox-pricing-cache-write"),
+  tokenboxPricingSave: document.querySelector("#tokenbox-pricing-save"),
+  tokenboxPricingStatus: document.querySelector("#tokenbox-pricing-status"),
+  tokenboxPricingListBody: document.querySelector("#tokenbox-pricing-list-body"),
   reportGenerate: document.querySelector("#report-generate"),
   reportSave: document.querySelector("#report-save"),
   reportCopyTable: document.querySelector("#report-copy-table"),
@@ -2196,7 +2242,21 @@ function tokenboxFilter() {
   const range = elements.tokenboxRange?.value || "7";
   const provider = elements.tokenboxProvider?.value || "all";
   const filter = provider === "all" ? {} : { provider };
-  if (range !== "all") {
+  if (range === "month") {
+    const today = new Date();
+    filter.from = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+    filter.to = tokenboxLocalDateKey(today);
+  } else if (range === "custom") {
+    const from = String(elements.tokenboxDateFrom?.value || "").trim();
+    const to = String(elements.tokenboxDateTo?.value || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from)) filter.from = from;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(to)) filter.to = to;
+    if (filter.from && filter.to && filter.from > filter.to) {
+      const swap = filter.from;
+      filter.from = filter.to;
+      filter.to = swap;
+    }
+  } else if (range !== "all") {
     const days = Math.max(1, Number(range) || 7);
     filter.from = tokenboxDateOffset(-(days - 1));
     filter.to = tokenboxLocalDateKey();
@@ -2207,6 +2267,16 @@ function tokenboxFilter() {
 function formatTokenboxNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) ? new Intl.NumberFormat("en-US").format(number) : "—";
+}
+
+function formatTokenboxCompact(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "—";
+  const abs = Math.abs(number);
+  if (abs >= 1e9) return `${(number / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(number / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(number / 1e3).toFixed(1)}K`;
+  return new Intl.NumberFormat("en-US").format(number);
 }
 
 function formatTokenboxCost(value, currency = "USD") {
@@ -2231,9 +2301,56 @@ function tokenboxBillableInputTokens(row = {}) {
     .reduce((total, key) => total + (Number(row[key]) || 0), 0);
 }
 
+const TOKENBOX_COST_SCALE = 10000000000n;
+const TOKENBOX_TOKENS_PER_MILLION = 1000000n;
+function tokenboxParseDecimalScaled(value) {
+  const raw = String(value ?? "").trim();
+  if (!/^\d+(?:\.\d{1,10})?$/.test(raw)) return null;
+  const [integer, fraction = ""] = raw.split(".");
+  return BigInt(integer) * TOKENBOX_COST_SCALE + BigInt(fraction.padEnd(10, "0"));
+}
+function tokenboxFormatScaled(value) {
+  const negative = value < 0n;
+  const text = (negative ? -value : value).toString().padStart(11, "0");
+  const fraction = text.slice(-10).replace(/0+$/, "");
+  return `${negative ? "-" : ""}${text.slice(0, -10)}${fraction ? `.${fraction}` : ""}`;
+}
+function tokenboxRoundScaled(numerator, denominator) {
+  let quotient = numerator / denominator;
+  const twice = (numerator % denominator) * 2n;
+  if (twice > denominator || (twice === denominator && quotient % 2n !== 0n)) quotient += 1n;
+  return quotient;
+}
+function tokenboxComputeCustomCostScaled(row, rate) {
+  if (!row || !rate) return null;
+  const inRate = tokenboxParseDecimalScaled(rate.input);
+  const outRate = tokenboxParseDecimalScaled(rate.output);
+  const crRate = tokenboxParseDecimalScaled(rate.cache_read ?? "0");
+  const cwRate = tokenboxParseDecimalScaled(rate.cache_write ?? "0");
+  if (inRate === null || outRate === null || crRate === null || cwRate === null) return null;
+  const inTok = BigInt(Math.max(0, Math.round(Number(row.input_tokens) || 0)));
+  const outTok = BigInt(Math.max(0, Math.round(Number(row.output_tokens) || 0)));
+  const crTok = BigInt(Math.max(0, Math.round(Number(row.cache_read_tokens) || 0)));
+  const cwTok = BigInt(Math.max(0, Math.round(Number(row.cache_write_tokens) || 0)));
+  const numerator = inTok * inRate + outTok * outRate + crTok * crRate + cwTok * cwRate;
+  return tokenboxRoundScaled(numerator, TOKENBOX_TOKENS_PER_MILLION);
+}
+function tokenboxModelCustomRate(row) {
+  if (!row || !tokenboxCustomRates) return null;
+  if (row.model && tokenboxCustomRates[row.model]) return tokenboxCustomRates[row.model];
+  if (Array.isArray(row.raw_aliases)) {
+    for (const alias of row.raw_aliases) {
+      if (tokenboxCustomRates[alias]) return tokenboxCustomRates[alias];
+    }
+  }
+  return null;
+}
+
 const TOKENBOX_PROVIDER_LABELS = { codex: "Codex", claude_code: "Claude Code", grok: "Grok", hermes: "Hermes" };
 const TOKENBOX_CHART_SEGMENTS = 8;
 const TOKENBOX_DONUT_RADIUS = 78;
+const TOKENBOX_DAILY_COLLAPSED_LIMIT = 30;
+const TOKENBOX_EVIDENCE_PAGE_SIZE = 150;
 
 function tokenboxProviderKey(provider) {
   const value = String(provider ?? "").trim().toLowerCase().replaceAll(" ", "_");
@@ -2323,11 +2440,146 @@ function renderTokenboxDonut(models) {
         return `<li class="tokenbox-donut-legend-item" data-tokenbox-segment="${index}">
           <span class="tokenbox-donut-dot" style="background: ${tokenboxChartColor(index, row.other)}"></span>
           <span class="tokenbox-donut-legend-name" title="${escapeHtml(row.model)}">${escapeHtml(row.model)}</span>
-          <span class="tokenbox-donut-legend-value">${formatTokenboxNumber(row.tokens)}<small>${share}%</small></span>
+          <span class="tokenbox-donut-legend-value">${formatTokenboxCompact(row.tokens)}<small>${share}%</small></span>
         </li>`;
       }).join("")
       : '<li class="tokenbox-donut-empty">当前筛选范围暂无用量</li>';
   }
+}
+
+function renderTokenboxProviderStrip(providers) {
+  const container = elements.tokenboxProviderStrip;
+  if (!container) return;
+  const list = Array.isArray(providers) ? providers : [];
+  if (!list.length) {
+    container.innerHTML = "";
+    return;
+  }
+  const activeProvider = tokenboxProviderKey(elements.tokenboxProvider?.value || "all");
+  container.innerHTML = list.map((item) => {
+    const key = tokenboxProviderKey(item.provider_key || item.provider);
+    const selectVal = key === "claude_code" ? "claude" : key;
+    const isSelected = activeProvider === key;
+    const share = Number(item.token_share) || 0;
+    const costText = item.cost_status === "未定价模型"
+      ? "待补单价"
+      : formatTokenboxCost(item.official_cost);
+    return `<button class="tokenbox-provider-card${isSelected ? " is-selected" : ""}" type="button" data-provider="${key}" data-tokenbox-pick-provider="${selectVal}" title="点击${isSelected ? "取消" : "筛选"} ${escapeHtml(item.provider)}">
+      <div class="tokenbox-provider-top">
+        ${tokenboxProviderBadge(item.provider)}
+        <span class="tokenbox-provider-share">${share.toFixed(1)}%</span>
+      </div>
+      <div class="tokenbox-provider-tokens">${formatTokenboxCompact(item.total_tokens)} Token</div>
+      <div class="tokenbox-provider-bar"><i style="width:${Math.min(100, Math.max(2, share))}%"></i></div>
+      <div class="tokenbox-provider-meta">
+        <span>${formatTokenboxNumber(item.requests)} 请求</span>
+        <span>${formatTokenboxNumber(item.sessions)} 会话</span>
+        <span>缓存 ${escapeHtml(item.cache_hit_rate || "0.00%")}</span>
+        <span>${escapeHtml(costText)}</span>
+      </div>
+    </button>`;
+  }).join("");
+}
+
+function hideTokenboxTrendTip() {
+  if (elements.tokenboxTrendTip) elements.tokenboxTrendTip.hidden = true;
+}
+
+function showTokenboxTrendTip(index, event) {
+  const tip = elements.tokenboxTrendTip;
+  const wrap = elements.tokenboxTrendWrap;
+  const row = activeTokenboxTrend.rows[index];
+  if (!tip || !wrap || !row) return;
+  tip.innerHTML = `<strong>${escapeHtml(row.date || "—")}</strong>
+    <span>总计 ${formatTokenboxNumber(row.total_tokens)} Token</span>
+    <span>输入 ${formatTokenboxCompact(row.input_tokens)} · 输出 ${formatTokenboxCompact(row.output_tokens)}</span>
+    <span>缓存读 ${formatTokenboxCompact(row.cache_read_tokens)} · 缓存写 ${formatTokenboxCompact(row.cache_write_tokens)}</span>
+    <span>请求 ${formatTokenboxNumber(row.requests)} · 会话 ${formatTokenboxNumber(row.sessions)} · 命中 ${escapeHtml(row.cache_hit_rate || "0.00%")}</span>
+    <span>官方估算 ${escapeHtml(formatTokenboxCost(row.official_cost))}</span>`;
+  tip.hidden = false;
+  const rect = wrap.getBoundingClientRect();
+  const left = Math.min(Math.max(event.clientX - rect.left + 14, 8), Math.max(8, rect.width - tip.offsetWidth - 8));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${Math.max(event.clientY - rect.top - 10, 8)}px`;
+}
+
+function renderTokenboxTrend(daily) {
+  const svg = elements.tokenboxTrendChart;
+  if (!svg) return;
+  hideTokenboxTrendTip();
+  const metric = activeTokenboxTrend.metric || "tokens";
+  if (elements.tokenboxTrendLegend) {
+    elements.tokenboxTrendLegend.style.display = metric === "tokens" ? "" : "none";
+  }
+  const allRows = Array.isArray(daily) ? daily : [];
+  // Show up to the latest 60 active days so bars remain crisp and hoverable.
+  const rows = allRows.length > 60 ? allRows.slice(allRows.length - 60) : allRows;
+  activeTokenboxTrend = { rows, metric };
+  if (!rows.length) {
+    svg.innerHTML = '<text x="480" y="112" text-anchor="middle" class="tokenbox-trend-axis">当前筛选范围暂无趋势数据</text>';
+    return;
+  }
+  const W = 960;
+  const H = 210;
+  const padL = 58;
+  const padR = 14;
+  const padT = 16;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const valueOf = (row) => {
+    if (metric === "cost") return Number(row.official_cost) || 0;
+    if (metric === "requests") return Number(row.requests) || 0;
+    return Number(row.total_tokens) || 0;
+  };
+  const maxVal = Math.max(1e-9, ...rows.map(valueOf));
+  const formatAxis = (val) => {
+    if (metric === "cost") return `$${val >= 100 ? val.toFixed(0) : val >= 1 ? val.toFixed(2) : val.toFixed(4)}`;
+    return formatTokenboxCompact(val);
+  };
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+    const y = padT + plotH * (1 - ratio);
+    const label = formatAxis(maxVal * ratio);
+    return `<line class="tokenbox-trend-grid" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"></line>
+      <text class="tokenbox-trend-axis" x="${padL - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end">${escapeHtml(label)}</text>`;
+  }).join("");
+  const step = plotW / rows.length;
+  const barW = Math.max(4, Math.min(28, step * 0.68));
+  const labelStride = Math.max(1, Math.ceil(rows.length / 10));
+  const bars = rows.map((row, idx) => {
+    const cx = padL + step * idx + step / 2;
+    const x = cx - barW / 2;
+    let body = "";
+    if (metric === "tokens") {
+      const total = Number(row.total_tokens) || 0;
+      const totalH = (total / maxVal) * plotH;
+      let cursorY = padT + plotH;
+      const parts = [
+        [Number(row.input_tokens) || 0, "#0d9488"],
+        [Number(row.cache_read_tokens) || 0, "#0ea5e9"],
+        [Number(row.cache_write_tokens) || 0, "#6366f1"],
+        [Number(row.output_tokens) || 0, "#f59e0b"]
+      ];
+      for (const [val, color] of parts) {
+        if (!val || !total) continue;
+        const h = Math.max(0.8, (val / total) * totalH);
+        cursorY -= h;
+        body += `<rect x="${x.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${color}"></rect>`;
+      }
+    } else {
+      const val = valueOf(row);
+      const h = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
+      const y = padT + plotH - h;
+      const fill = metric === "cost" ? "#0ea5e9" : "#6366f1";
+      body = `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}"></rect>`;
+    }
+    const tick = (idx % labelStride === 0 || idx === rows.length - 1)
+      ? `<text class="tokenbox-trend-axis" x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${escapeHtml((row.date || "").slice(5))}</text>`
+      : "";
+    const hit = `<rect class="tokenbox-trend-hit" data-tokenbox-trend-idx="${idx}" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH}"></rect>`;
+    return body + tick + hit;
+  }).join("");
+  svg.innerHTML = gridLines + bars;
 }
 
 function setTokenboxMenuOpen(open) {
@@ -2343,9 +2595,15 @@ function closeTokenboxEvidenceDialog() {
   if (dialog?.open) dialog.close();
 }
 
+function closeTokenboxPricingDialog() {
+  const dialog = elements.tokenboxPricingDialog;
+  if (dialog?.open) dialog.close();
+}
+
 function closeTokenboxOverlays() {
   setTokenboxMenuOpen(false);
   closeTokenboxEvidenceDialog();
+  closeTokenboxPricingDialog();
 }
 
 function setTokenboxStatus(message, state = "") {
@@ -2355,16 +2613,182 @@ function setTokenboxStatus(message, state = "") {
   else delete elements.tokenboxStatus.dataset.state;
 }
 
+function updateTokenboxCustomPricingButton() {
+  if (!elements.tokenboxCustomPricingBtn) return;
+  const count = Object.keys(tokenboxCustomRates || {}).length;
+  elements.tokenboxCustomPricingBtn.textContent = count ? `自定义单价 (${count})` : "自定义单价";
+}
+
+function renderTokenboxCustomPricingTable() {
+  const body = elements.tokenboxPricingListBody;
+  if (!body) return;
+  const entries = Object.entries(tokenboxCustomRates || {}).sort(([a], [b]) => a.localeCompare(b));
+  body.innerHTML = entries.length
+    ? entries.map(([model, rate]) => `<tr>
+        <td><button class="tokenbox-model-link" type="button" data-tokenbox-edit-rate="${escapeHtml(model)}">${escapeHtml(model)}</button></td>
+        <td>$${escapeHtml(rate.input)}</td>
+        <td>$${escapeHtml(rate.output)}</td>
+        <td>$${escapeHtml(rate.cache_read || "0")}</td>
+        <td>$${escapeHtml(rate.cache_write || "0")}</td>
+        <td><button class="tokenbox-inline-btn" type="button" data-tokenbox-del-rate="${escapeHtml(model)}">删除</button></td>
+      </tr>`).join("")
+    : '<tr><td class="tokenbox-empty" colspan="6">尚未配置自定义单价</td></tr>';
+}
+
+function openTokenboxPricingDialog(prefillModel = "") {
+  const dialog = elements.tokenboxPricingDialog;
+  if (!dialog) return;
+  const models = Array.isArray(activeTokenboxSnapshot?.models) ? activeTokenboxSnapshot.models : [];
+  if (elements.tokenboxPricingModelList) {
+    const names = [...new Set(models.map((row) => row.model).filter(Boolean))].sort();
+    elements.tokenboxPricingModelList.innerHTML = names.map((name) => `<option value="${escapeHtml(name)}"></option>`).join("");
+  }
+  const model = String(prefillModel || "").trim();
+  if (elements.tokenboxPricingModel) elements.tokenboxPricingModel.value = model;
+  const existing = model ? tokenboxCustomRates[model] : null;
+  if (elements.tokenboxPricingInput) elements.tokenboxPricingInput.value = existing?.input ?? "";
+  if (elements.tokenboxPricingOutput) elements.tokenboxPricingOutput.value = existing?.output ?? "";
+  if (elements.tokenboxPricingCacheRead) elements.tokenboxPricingCacheRead.value = existing?.cache_read ?? "";
+  if (elements.tokenboxPricingCacheWrite) elements.tokenboxPricingCacheWrite.value = existing?.cache_write ?? "";
+  if (elements.tokenboxPricingPreset) elements.tokenboxPricingPreset.value = "";
+  setTokenboxInlineStatus(elements.tokenboxPricingStatus, "");
+  renderTokenboxCustomPricingTable();
+  if (!dialog.open) dialog.showModal();
+  if (!model) elements.tokenboxPricingModel?.focus();
+  else elements.tokenboxPricingInput?.focus();
+}
+
+async function saveTokenboxCustomRate(modelName, rate) {
+  const next = { ...(tokenboxCustomRates || {}) };
+  if (rate) next[modelName] = rate;
+  else delete next[modelName];
+  const saved = await window.workbench.setWorkbenchPrefs({ tokenboxCustomRates: next });
+  tokenboxCustomRates = saved?.tokenboxCustomRates && typeof saved.tokenboxCustomRates === "object"
+    ? saved.tokenboxCustomRates
+    : next;
+  updateTokenboxCustomPricingButton();
+  renderTokenboxCustomPricingTable();
+  if (activeTokenboxSnapshot) renderTokenboxSnapshot(activeTokenboxSnapshot);
+}
+
 function clearTokenboxTables() {
   renderTokenboxDonut([]);
-  [elements.tokenboxTotalTokens, elements.tokenboxOfficialCost, elements.tokenboxActualCost, elements.tokenboxRequests, elements.tokenboxModelCount, elements.tokenboxBillableInput, elements.tokenboxUnpricedCount, elements.tokenboxDonutTotal]
-    .forEach((element) => { if (element) element.textContent = "—"; });
+  renderTokenboxProviderStrip([]);
+  renderTokenboxTrend([]);
+  [
+    elements.tokenboxTotalTokens, elements.tokenboxOfficialCost, elements.tokenboxCacheHitRate,
+    elements.tokenboxActualCost, elements.tokenboxRequests, elements.tokenboxModelCount,
+    elements.tokenboxBillableInput, elements.tokenboxUnpricedCount, elements.tokenboxDonutTotal
+  ].forEach((element) => { if (element) element.textContent = "—"; });
   if (elements.tokenboxWarningList) elements.tokenboxWarningList.replaceChildren();
   if (elements.tokenboxModelsBody) elements.tokenboxModelsBody.innerHTML = '<tr><td class="tokenbox-empty" colspan="5">暂无数据</td></tr>';
-  if (elements.tokenboxDailyBody) elements.tokenboxDailyBody.innerHTML = '<tr><td class="tokenbox-empty" colspan="5">暂无数据</td></tr>';
+  if (elements.tokenboxDailyBody) elements.tokenboxDailyBody.innerHTML = '<tr><td class="tokenbox-empty" colspan="7">暂无数据</td></tr>';
+  if (elements.tokenboxDailyFooter) elements.tokenboxDailyFooter.hidden = true;
   closeTokenboxEvidenceDialog();
+  if (elements.tokenboxEvidenceSummary) elements.tokenboxEvidenceSummary.innerHTML = "";
   if (elements.tokenboxEvidenceBody) elements.tokenboxEvidenceBody.innerHTML = '<tr><td class="tokenbox-empty" colspan="7">点击模型行查看证据</td></tr>';
+  if (elements.tokenboxEvidenceFooter) elements.tokenboxEvidenceFooter.hidden = true;
   if (elements.tokenboxReconciliationBody) elements.tokenboxReconciliationBody.innerHTML = '<tr><td class="tokenbox-empty" colspan="7">暂无对账记录</td></tr>';
+}
+
+function renderTokenboxModelsTable(models) {
+  if (!elements.tokenboxModelsBody) return;
+  const query = tokenboxModelQuery.trim().toLowerCase();
+  const list = (Array.isArray(models) ? models : []).map((row) => {
+    const isUnpriced = row.cost_status === "未定价模型";
+    const customRate = isUnpriced ? tokenboxModelCustomRate(row) : null;
+    const customScaled = customRate ? tokenboxComputeCustomCostScaled(row, customRate) : null;
+    const customCostStr = customScaled !== null ? tokenboxFormatScaled(customScaled) : null;
+    const effectiveCostNum = isUnpriced
+      ? (customCostStr ? Number(customCostStr) : 0)
+      : (Number(row.official_cost) || 0);
+    const cacheRateNum = Number(String(row.cache_hit_rate || "0").replace("%", "")) || 0;
+    return { row, isUnpriced, customRate, customCostStr, effectiveCostNum, cacheRateNum };
+  }).filter(({ row, isUnpriced }) => {
+    if (tokenboxUnpricedOnly && !isUnpriced) return false;
+    if (!query) return true;
+    const haystack = [row.model, row.provider, ...(Array.isArray(row.raw_aliases) ? row.raw_aliases : [])]
+      .join(" ").toLowerCase();
+    return haystack.includes(query);
+  });
+
+  const sortBy = tokenboxModelSort || "tokens";
+  list.sort((a, b) => {
+    if (sortBy === "cost") return (b.effectiveCostNum - a.effectiveCostNum) || (tokenboxTotalTokens(b.row) - tokenboxTotalTokens(a.row));
+    if (sortBy === "requests") return ((Number(b.row.requests) || 0) - (Number(a.row.requests) || 0)) || (tokenboxTotalTokens(b.row) - tokenboxTotalTokens(a.row));
+    if (sortBy === "cache") return (b.cacheRateNum - a.cacheRateNum) || (tokenboxTotalTokens(b.row) - tokenboxTotalTokens(a.row));
+    return (tokenboxTotalTokens(b.row) - tokenboxTotalTokens(a.row)) || (b.effectiveCostNum - a.effectiveCostNum);
+  });
+
+  elements.tokenboxModelsBody.innerHTML = list.length
+    ? list.map(({ row, isUnpriced, customCostStr }) => {
+      const aliases = Array.isArray(row.raw_aliases) ? row.raw_aliases : [];
+      const provider = tokenboxProviderKey(row.provider_key || row.provider);
+      const tokens = tokenboxTotalTokens(row);
+      const share = Number(row.token_share) || 0;
+      const actual = row.actual_cost ? `<span class="tokenbox-sub">实际 ${escapeHtml(formatTokenboxCost(row.actual_cost))}</span>` : "";
+      let costHtml = "";
+      if (isUnpriced && customCostStr !== null) {
+        costHtml = `<span class="tokenbox-cost-tag is-custom">自定义 ${escapeHtml(formatTokenboxCost(customCostStr))}</span>
+          <button class="tokenbox-inline-btn" type="button" data-tokenbox-set-price="${escapeHtml(row.model || "")}">改价</button>`;
+      } else if (isUnpriced) {
+        costHtml = `<span class="tokenbox-cost-tag is-unpriced">未定价</span>
+          <button class="tokenbox-inline-btn" type="button" data-tokenbox-set-price="${escapeHtml(row.model || "")}">设单价</button>`;
+      } else {
+        const saved = Number(row.cache_saved_estimate) > 0.005
+          ? `<span class="tokenbox-sub">缓存省 ${escapeHtml(formatTokenboxCost(row.cache_saved_estimate))}</span>`
+          : "";
+        costHtml = `${escapeHtml(formatTokenboxCost(row.official_cost))}${saved}`;
+      }
+      const sessionsSub = row.sessions != null ? `<span class="tokenbox-sub">${formatTokenboxNumber(row.sessions)} 会话</span>` : "";
+      const cacheSub = row.cache_hit_rate ? `<span class="tokenbox-sub">缓存 ${escapeHtml(row.cache_hit_rate)}</span>` : "";
+      return `<tr>
+        <td title="${escapeHtml(aliases.join(", "))}">
+          <div class="tokenbox-model-cell">
+            <div class="tokenbox-model-head">
+              <button class="tokenbox-model-link" type="button" data-tokenbox-model="${escapeHtml(row.model || "")}" data-tokenbox-provider="${provider === "unknown" ? "" : provider}">${escapeHtml(row.model || "未知模型")}</button>
+            </div>
+            <div class="tokenbox-share-track">
+              <span class="tokenbox-share-bar"><i style="width:${Math.min(100, Math.max(share > 0 ? 2 : 0, share))}%"></i></span>
+              <span class="tokenbox-share-pct">${share.toFixed(1)}%</span>
+            </div>
+          </div>
+        </td>
+        <td>${tokenboxProviderBadge(row.provider)}</td>
+        <td>${formatTokenboxNumber(row.requests)}${sessionsSub}</td>
+        <td>${formatTokenboxNumber(tokens)}${cacheSub}</td>
+        <td>${costHtml}${actual}</td>
+      </tr>`;
+    }).join("")
+    : '<tr><td class="tokenbox-empty" colspan="5">当前筛选条件下暂无匹配模型</td></tr>';
+}
+
+function renderTokenboxDailyTable(daily) {
+  if (!elements.tokenboxDailyBody) return;
+  const rows = Array.isArray(daily) ? [...daily].reverse() : [];
+  const truncated = !tokenboxDailyExpanded && rows.length > TOKENBOX_DAILY_COLLAPSED_LIMIT;
+  const visible = truncated ? rows.slice(0, TOKENBOX_DAILY_COLLAPSED_LIMIT) : rows;
+  elements.tokenboxDailyBody.innerHTML = visible.length
+    ? visible.map((row) => `<tr>
+        <td>${escapeHtml(row.date || "—")}</td>
+        <td>${formatTokenboxNumber(row.requests)}<span class="tokenbox-sub">${formatTokenboxNumber(row.sessions)} 会话</span></td>
+        <td>${formatTokenboxNumber(row.input_tokens)}</td>
+        <td>${formatTokenboxNumber(row.output_tokens)}</td>
+        <td>${formatTokenboxNumber(row.cache_read_tokens)}<span class="tokenbox-sub">${escapeHtml(row.cache_hit_rate || "0.00%")}</span></td>
+        <td><strong>${formatTokenboxNumber(row.total_tokens)}</strong></td>
+        <td>${escapeHtml(formatTokenboxCost(row.official_cost))}</td>
+      </tr>`).join("")
+    : '<tr><td class="tokenbox-empty" colspan="7">当前筛选范围暂无每日用量</td></tr>';
+  if (elements.tokenboxDailyFooter && elements.tokenboxDailyToggle) {
+    if (rows.length > TOKENBOX_DAILY_COLLAPSED_LIMIT) {
+      elements.tokenboxDailyFooter.hidden = false;
+      elements.tokenboxDailyToggle.textContent = tokenboxDailyExpanded
+        ? `收起至最近 ${TOKENBOX_DAILY_COLLAPSED_LIMIT} 天`
+        : `展开全部 ${rows.length} 天（当前显示最近 ${TOKENBOX_DAILY_COLLAPSED_LIMIT} 天）`;
+    } else {
+      elements.tokenboxDailyFooter.hidden = true;
+    }
+  }
 }
 
 function renderTokenboxSnapshot(snapshot) {
@@ -2374,52 +2798,73 @@ function renderTokenboxSnapshot(snapshot) {
   }
   activeTokenboxSnapshot = snapshot;
   const totals = snapshot.totals || {};
+  const models = Array.isArray(snapshot.models) ? snapshot.models : [];
+  const daily = Array.isArray(snapshot.daily) ? snapshot.daily : [];
+  const providers = Array.isArray(snapshot.providers) ? snapshot.providers : [];
+
+  // Aggregate optional user-configured custom estimates (strictly separate from official_cost).
+  let customTotalScaled = 0n;
+  let customCoveredCount = 0;
+  for (const row of models) {
+    if (row.cost_status !== "未定价模型") continue;
+    const rate = tokenboxModelCustomRate(row);
+    const scaled = rate ? tokenboxComputeCustomCostScaled(row, rate) : null;
+    if (scaled !== null) {
+      customTotalScaled += scaled;
+      customCoveredCount++;
+    }
+  }
+
   if (elements.tokenboxTotalTokens) elements.tokenboxTotalTokens.textContent = formatTokenboxNumber(totals.total_tokens);
+  if (elements.tokenboxTotalSub) {
+    const avgDaily = totals.avg_daily_tokens ? ` · 日均 ${formatTokenboxCompact(totals.avg_daily_tokens)}` : "";
+    elements.tokenboxTotalSub.textContent = `输入 ${formatTokenboxCompact(totals.input_tokens)} · 输出 ${formatTokenboxCompact(totals.output_tokens)} · 缓存读 ${formatTokenboxCompact(totals.cache_read_tokens)}${avgDaily}`;
+  }
   if (elements.tokenboxOfficialCost) elements.tokenboxOfficialCost.textContent = formatTokenboxCost(totals.official_cost);
+  if (elements.tokenboxOfficialCostSub) {
+    elements.tokenboxOfficialCostSub.textContent = customCoveredCount > 0
+      ? `官方目录 · 另含 ${customCoveredCount} 个模型自定义估算 ${formatTokenboxCost(tokenboxFormatScaled(customTotalScaled))}`
+      : "按 TokenBox 价格目录估算";
+  }
+  if (elements.tokenboxCacheHitRate) elements.tokenboxCacheHitRate.textContent = totals.cache_hit_rate || "0.00%";
+  if (elements.tokenboxCacheSavedSub) {
+    const savedNum = Number(totals.cache_saved_estimate) || 0;
+    elements.tokenboxCacheSavedSub.textContent = savedNum > 0
+      ? `缓存命中预计节省 ${formatTokenboxCost(totals.cache_saved_estimate)}`
+      : "缓存读占总 Token 比例";
+  }
   if (elements.tokenboxActualCost) elements.tokenboxActualCost.textContent = formatTokenboxCost(totals.actual_cost);
   if (elements.tokenboxRequests) elements.tokenboxRequests.textContent = formatTokenboxNumber(totals.requests);
+  if (elements.tokenboxRequestsSub) {
+    const sessions = totals.sessions != null ? `${formatTokenboxNumber(totals.sessions)} 个会话` : "";
+    const avgReq = totals.avg_tokens_per_request ? ` · 均 ${formatTokenboxCompact(totals.avg_tokens_per_request)}/次` : "";
+    elements.tokenboxRequestsSub.textContent = sessions ? `${sessions}${avgReq}` : "已纳入账本的请求";
+  }
   if (elements.tokenboxModelCount) elements.tokenboxModelCount.textContent = formatTokenboxNumber(totals.model_count);
+  if (elements.tokenboxModelCountSub) {
+    elements.tokenboxModelCountSub.textContent = totals.active_days
+      ? `覆盖 ${formatTokenboxNumber(totals.active_days)} 个活跃日`
+      : "当前筛选范围内";
+  }
   if (elements.tokenboxBillableInput) elements.tokenboxBillableInput.textContent = formatTokenboxNumber(
     totals.billable_input_tokens ?? tokenboxBillableInputTokens(totals)
   );
   if (elements.tokenboxUnpricedCount) elements.tokenboxUnpricedCount.textContent = formatTokenboxNumber(totals.unknown_model_count);
+  if (elements.tokenboxUnpricedSub) {
+    elements.tokenboxUnpricedSub.textContent = customCoveredCount > 0
+      ? `已为其中 ${customCoveredCount} 个配置自定义单价`
+      : "Token 保留，点击筛选或补自定义价";
+  }
+  if (elements.tokenboxUnpricedCard) {
+    elements.tokenboxUnpricedCard.classList.toggle("is-active", tokenboxUnpricedOnly);
+  }
+  updateTokenboxCustomPricingButton();
 
-  const models = Array.isArray(snapshot.models) ? snapshot.models : [];
+  renderTokenboxProviderStrip(providers);
   renderTokenboxDonut(models);
-  if (elements.tokenboxModelsBody) {
-    elements.tokenboxModelsBody.innerHTML = models.length
-      ? models.map((row) => {
-        const aliases = Array.isArray(row.raw_aliases) ? row.raw_aliases : [];
-        const actual = row.actual_cost ? `<br><small>实际 ${escapeHtml(formatTokenboxCost(row.actual_cost))}</small>` : "";
-        const provider = tokenboxProviderKey(row.provider);
-        return `<tr>
-          <td title="${escapeHtml(aliases.join(", "))}"><button class="tokenbox-model-link" type="button" data-tokenbox-model="${escapeHtml(row.model || "")}" data-tokenbox-provider="${provider === "unknown" ? "" : provider}">${escapeHtml(row.model || "未知模型")}</button></td>
-          <td>${tokenboxProviderBadge(row.provider)}</td>
-          <td>${formatTokenboxNumber(row.requests)}</td>
-          <td>${formatTokenboxNumber(tokenboxTotalTokens(row))}</td>
-          <td>${escapeHtml(formatTokenboxCost(row.official_cost))}${actual}</td>
-        </tr>`;
-      }).join("")
-      : '<tr><td class="tokenbox-empty" colspan="5">当前筛选范围暂无模型用量</td></tr>';
-    elements.tokenboxModelsBody.querySelectorAll("[data-tokenbox-model]").forEach((button) => {
-      button.addEventListener("click", () => {
-        void loadTokenboxEvidence(button.dataset.tokenboxModel || "", button.dataset.tokenboxProvider || "");
-      });
-    });
-  }
-
-  const daily = Array.isArray(snapshot.daily) ? snapshot.daily : [];
-  if (elements.tokenboxDailyBody) {
-    elements.tokenboxDailyBody.innerHTML = daily.length
-      ? daily.map((row) => `<tr>
-          <td>${escapeHtml(row.date || "—")}</td>
-          <td>${formatTokenboxNumber(row.requests)}</td>
-          <td>${formatTokenboxNumber(row.input_tokens)}</td>
-          <td>${formatTokenboxNumber(row.output_tokens)}</td>
-          <td>${formatTokenboxNumber(row.total_tokens)}</td>
-        </tr>`).join("")
-      : '<tr><td class="tokenbox-empty" colspan="5">当前筛选范围暂无每日用量</td></tr>';
-  }
+  renderTokenboxModelsTable(models);
+  renderTokenboxTrend(daily);
+  renderTokenboxDailyTable(daily);
 
   const warnings = Array.isArray(snapshot.warnings) ? snapshot.warnings : [];
   if (elements.tokenboxWarningList) {
@@ -2456,20 +2901,51 @@ async function exportTokenboxDashboard(format) {
   setTokenboxStatus(`已导出当前筛选的 ${format.toUpperCase()} 看板`, "success");
 }
 
-function renderTokenboxEvidence(evidence) {
+function renderTokenboxEvidencePage() {
   if (!elements.tokenboxEvidenceBody) return;
-  const rows = Array.isArray(evidence) ? evidence : [];
-  elements.tokenboxEvidenceBody.innerHTML = rows.length
-    ? rows.map((item) => `<tr>
+  const rows = activeTokenboxEvidenceRows;
+  const visible = rows.slice(0, tokenboxEvidenceLimit);
+  elements.tokenboxEvidenceBody.innerHTML = visible.length
+    ? visible.map((item) => `<tr>
         <td>${escapeHtml(item.timestamp || "—")}</td>
         <td>${escapeHtml(item.model_normalized || item.model_raw || "未知模型")}</td>
-        <td>${formatTokenboxNumber(item.total_tokens)}</td>
+        <td>${formatTokenboxNumber(item.total_tokens)}<span class="tokenbox-sub">入 ${formatTokenboxCompact(item.input_tokens)} · 出 ${formatTokenboxCompact(item.output_tokens)} · 缓 ${formatTokenboxCompact(item.cache_read_tokens)}</span></td>
         <td>${escapeHtml(formatTokenboxCost(item.official_cost))}</td>
         <td>${escapeHtml(formatTokenboxCost(item.actual_cost))}</td>
         <td><code>${escapeHtml(item.event_id || "")}</code></td>
         <td><code>${escapeHtml(item.source_file_hash || "")}</code><br><small>offset ${formatTokenboxNumber(item.source_offset)}</small></td>
       </tr>`).join("")
     : '<tr><td class="tokenbox-empty" colspan="7">当前模型没有事件级证据</td></tr>';
+  if (elements.tokenboxEvidenceFooter && elements.tokenboxEvidenceMore) {
+    const remaining = rows.length - visible.length;
+    elements.tokenboxEvidenceFooter.hidden = remaining <= 0;
+    if (remaining > 0) {
+      elements.tokenboxEvidenceMore.textContent = `加载更多（已显示 ${formatTokenboxNumber(visible.length)} / ${formatTokenboxNumber(rows.length)}，剩余 ${formatTokenboxNumber(remaining)} 条）`;
+    }
+  }
+}
+
+function renderTokenboxEvidence(evidence) {
+  const rows = Array.isArray(evidence) ? evidence : [];
+  activeTokenboxEvidenceRows = rows;
+  tokenboxEvidenceLimit = TOKENBOX_EVIDENCE_PAGE_SIZE;
+  if (elements.tokenboxEvidenceSummary) {
+    if (!rows.length) {
+      elements.tokenboxEvidenceSummary.innerHTML = "";
+    } else {
+      const totalTokens = rows.reduce((sum, item) => sum + (Number(item.total_tokens) || 0), 0);
+      const cacheRead = rows.reduce((sum, item) => sum + (Number(item.cache_read_tokens) || 0), 0);
+      const basis = rows[0]?.pricing_basis;
+      const basisLabel = basis?.kind === "official"
+        ? `官方目录 v${basis.catalog_version}（${basis.catalog_captured_at}）`
+        : "未定价模型（可在看板配置自定义单价）";
+      elements.tokenboxEvidenceSummary.innerHTML = `<span>事件数 <strong>${formatTokenboxNumber(rows.length)}</strong></span>
+        <span>总 Token <strong>${formatTokenboxNumber(totalTokens)}</strong></span>
+        <span>缓存读 <strong>${formatTokenboxCompact(cacheRead)}</strong></span>
+        <span>计价依据 <strong>${escapeHtml(basisLabel)}</strong></span>`;
+    }
+  }
+  renderTokenboxEvidencePage();
 }
 
 async function loadTokenboxEvidence(model, provider) {
@@ -2609,26 +3085,32 @@ async function exportTokenboxReconciliation() {
   setTokenboxInlineStatus(elements.tokenboxReconciliationStatus, "已导出对账证据", "success");
 }
 
-async function refreshTokenbox() {
+async function refreshTokenbox({ cachedOnly = false } = {}) {
   if (tokenboxLoading) {
     tokenboxRefreshQueued = true;
+    tokenboxQueuedCachedOnly = tokenboxQueuedCachedOnly && cachedOnly;
     return;
   }
   tokenboxLoading = true;
   tokenboxRefreshQueued = false;
-  setTokenboxStatus("正在扫描本机日志并刷新账本…", "loading");
+  tokenboxQueuedCachedOnly = true;
+  setTokenboxStatus(cachedOnly ? "正在切换筛选视图…" : "正在扫描本机日志并刷新账本…", "loading");
   try {
     const status = await window.workbench.getTokenboxStatus();
     if (!status?.available) {
       clearTokenboxTables();
       throw new Error("Token 统计服务不可用，请重启工作台后重试");
     }
-    const result = await window.workbench.refreshTokenbox(tokenboxFilter());
+    const result = await window.workbench.refreshTokenbox(tokenboxFilter(), { cachedOnly });
     if (!result?.success) throw new Error(result?.error || "TokenBox 统计刷新失败");
     renderTokenboxSnapshot(result.dashboard);
-    const scan = result.scan || {};
     const dataAsOf = result.dashboard?.data_as_of ? `，数据截至 ${result.dashboard.data_as_of}` : "";
-    setTokenboxStatus(`已更新：扫描 ${formatTokenboxNumber(scan.files_scanned)} 个文件，新增 ${formatTokenboxNumber(scan.events_added)} 条事件${dataAsOf}`, "success");
+    if (cachedOnly) {
+      setTokenboxStatus(`已切换筛选（缓存视图，共 ${formatTokenboxNumber(result.dashboard?.totals?.requests)} 次请求${dataAsOf}）`, "success");
+    } else {
+      const scan = result.scan || {};
+      setTokenboxStatus(`已更新：扫描 ${formatTokenboxNumber(scan.files_scanned)} 个文件，复用 ${formatTokenboxNumber(scan.files_reused)} 个，新增 ${formatTokenboxNumber(scan.events_added)} 条事件${dataAsOf}`, "success");
+    }
     void refreshTokenboxReconciliation().catch((error) => {
       setTokenboxInlineStatus(elements.tokenboxReconciliationStatus, error?.message || String(error), "error");
     });
@@ -2636,7 +3118,10 @@ async function refreshTokenbox() {
     setTokenboxStatus(error?.message || String(error), "error");
   } finally {
     tokenboxLoading = false;
-    if (tokenboxRefreshQueued && activeTabId === TOKENBOX_ID) void refreshTokenbox();
+    if (tokenboxRefreshQueued && activeTabId === TOKENBOX_ID) {
+      const nextCached = tokenboxQueuedCachedOnly;
+      void refreshTokenbox({ cachedOnly: nextCached });
+    }
   }
 }
 
@@ -6509,13 +6994,156 @@ function setupWeeklyReportEvents() {
 
 function setupTokenboxEvents() {
   elements.navTokenbox?.addEventListener("click", () => activateTab(TOKENBOX_ID));
-  const reload = () => {
+  const fullReload = () => {
     activeTokenboxSnapshot = null;
-    void refreshTokenbox();
+    void refreshTokenbox({ cachedOnly: false });
   };
-  elements.tokenboxRefresh?.addEventListener("click", reload);
-  elements.tokenboxProvider?.addEventListener("change", reload);
-  elements.tokenboxRange?.addEventListener("change", reload);
+  const fastFilterReload = () => {
+    const useCache = Boolean(activeTokenboxSnapshot);
+    void refreshTokenbox({ cachedOnly: useCache });
+  };
+  elements.tokenboxRefresh?.addEventListener("click", fullReload);
+  elements.tokenboxProvider?.addEventListener("change", fastFilterReload);
+  elements.tokenboxRange?.addEventListener("change", () => {
+    const isCustom = elements.tokenboxRange?.value === "custom";
+    if (elements.tokenboxCustomDates) elements.tokenboxCustomDates.hidden = !isCustom;
+    if (isCustom) {
+      if (elements.tokenboxDateFrom && !elements.tokenboxDateFrom.value) {
+        elements.tokenboxDateFrom.value = tokenboxDateOffset(-29);
+      }
+      if (elements.tokenboxDateTo && !elements.tokenboxDateTo.value) {
+        elements.tokenboxDateTo.value = tokenboxLocalDateKey();
+      }
+    }
+    fastFilterReload();
+  });
+  elements.tokenboxDateFrom?.addEventListener("change", fastFilterReload);
+  elements.tokenboxDateTo?.addEventListener("change", fastFilterReload);
+
+  // Provider comparison strip click -> toggle provider filter immediately from cache.
+  elements.tokenboxProviderStrip?.addEventListener("click", (event) => {
+    const card = event.target.closest?.("[data-tokenbox-pick-provider]");
+    if (!card || !elements.tokenboxProvider) return;
+    const picked = card.dataset.tokenboxPickProvider || "all";
+    elements.tokenboxProvider.value = elements.tokenboxProvider.value === picked ? "all" : picked;
+    fastFilterReload();
+  });
+
+  // Models table search / sort / unpriced-only filter + delegated evidence / set-price actions.
+  elements.tokenboxModelSearch?.addEventListener("input", () => {
+    tokenboxModelQuery = elements.tokenboxModelSearch.value || "";
+    if (activeTokenboxSnapshot) renderTokenboxModelsTable(activeTokenboxSnapshot.models);
+  });
+  elements.tokenboxModelSort?.addEventListener("change", () => {
+    tokenboxModelSort = elements.tokenboxModelSort.value || "tokens";
+    if (activeTokenboxSnapshot) renderTokenboxModelsTable(activeTokenboxSnapshot.models);
+  });
+  const toggleUnpricedFilter = () => {
+    tokenboxUnpricedOnly = !tokenboxUnpricedOnly;
+    if (elements.tokenboxUnpricedOnly) {
+      elements.tokenboxUnpricedOnly.setAttribute("aria-pressed", String(tokenboxUnpricedOnly));
+    }
+    if (elements.tokenboxUnpricedCard) {
+      elements.tokenboxUnpricedCard.classList.toggle("is-active", tokenboxUnpricedOnly);
+    }
+    if (activeTokenboxSnapshot) renderTokenboxModelsTable(activeTokenboxSnapshot.models);
+  };
+  elements.tokenboxUnpricedOnly?.addEventListener("click", toggleUnpricedFilter);
+  elements.tokenboxUnpricedCard?.addEventListener("click", toggleUnpricedFilter);
+  elements.tokenboxModelsBody?.addEventListener("click", (event) => {
+    const priceBtn = event.target.closest?.("[data-tokenbox-set-price]");
+    if (priceBtn) {
+      openTokenboxPricingDialog(priceBtn.dataset.tokenboxSetPrice || "");
+      return;
+    }
+    const modelBtn = event.target.closest?.("[data-tokenbox-model]");
+    if (modelBtn) {
+      void loadTokenboxEvidence(modelBtn.dataset.tokenboxModel || "", modelBtn.dataset.tokenboxProvider || "");
+    }
+  });
+
+  // Daily trend metric switch + hover tooltip + daily table expand/collapse.
+  elements.tokenboxView?.querySelectorAll("[data-tokenbox-trend-metric]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const metric = btn.dataset.tokenboxTrendMetric || "tokens";
+      activeTokenboxTrend.metric = metric;
+      elements.tokenboxView?.querySelectorAll("[data-tokenbox-trend-metric]").forEach((el) => {
+        el.classList.toggle("is-active", el === btn);
+      });
+      if (activeTokenboxSnapshot) renderTokenboxTrend(activeTokenboxSnapshot.daily);
+    });
+  });
+  elements.tokenboxTrendWrap?.addEventListener("pointerover", (event) => {
+    const hit = event.target.closest?.("[data-tokenbox-trend-idx]");
+    if (hit) showTokenboxTrendTip(Number(hit.dataset.tokenboxTrendIdx), event);
+    else hideTokenboxTrendTip();
+  });
+  elements.tokenboxTrendWrap?.addEventListener("pointerleave", () => hideTokenboxTrendTip());
+  elements.tokenboxDailyToggle?.addEventListener("click", () => {
+    tokenboxDailyExpanded = !tokenboxDailyExpanded;
+    if (activeTokenboxSnapshot) renderTokenboxDailyTable(activeTokenboxSnapshot.daily);
+  });
+
+  // Evidence pagination
+  elements.tokenboxEvidenceMore?.addEventListener("click", () => {
+    tokenboxEvidenceLimit += TOKENBOX_EVIDENCE_PAGE_SIZE;
+    renderTokenboxEvidencePage();
+  });
+
+  // Custom pricing modal
+  elements.tokenboxCustomPricingBtn?.addEventListener("click", () => openTokenboxPricingDialog(""));
+  elements.tokenboxPricingClose?.addEventListener("click", () => closeTokenboxPricingDialog());
+  elements.tokenboxPricingDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.tokenboxPricingDialog) closeTokenboxPricingDialog();
+  });
+  elements.tokenboxPricingPreset?.addEventListener("change", () => {
+    const value = elements.tokenboxPricingPreset?.value || "";
+    if (!value) return;
+    const [inp, out, cr, cw] = value.split(",");
+    if (elements.tokenboxPricingInput) elements.tokenboxPricingInput.value = inp || "";
+    if (elements.tokenboxPricingOutput) elements.tokenboxPricingOutput.value = out || "";
+    if (elements.tokenboxPricingCacheRead) elements.tokenboxPricingCacheRead.value = cr || "0";
+    if (elements.tokenboxPricingCacheWrite) elements.tokenboxPricingCacheWrite.value = cw || "0";
+  });
+  elements.tokenboxPricingSave?.addEventListener("click", async () => {
+    const model = String(elements.tokenboxPricingModel?.value || "").trim();
+    const input = String(elements.tokenboxPricingInput?.value || "").trim();
+    const output = String(elements.tokenboxPricingOutput?.value || "").trim();
+    const cacheRead = String(elements.tokenboxPricingCacheRead?.value || "0").trim() || "0";
+    const cacheWrite = String(elements.tokenboxPricingCacheWrite?.value || "0").trim() || "0";
+    const valid = /^\d+(?:\.\d{1,6})?$/;
+    if (!model) {
+      setTokenboxInlineStatus(elements.tokenboxPricingStatus, "请填写模型名称", "error");
+      return;
+    }
+    if (!valid.test(input) || !valid.test(output) || !valid.test(cacheRead) || !valid.test(cacheWrite)) {
+      setTokenboxInlineStatus(elements.tokenboxPricingStatus, "单价必须为非负数字（最多 6 位小数）", "error");
+      return;
+    }
+    try {
+      await saveTokenboxCustomRate(model, { input, output, cache_read: cacheRead, cache_write: cacheWrite });
+      setTokenboxInlineStatus(elements.tokenboxPricingStatus, `已保存 ${model} 的自定义单价`, "success");
+    } catch (error) {
+      setTokenboxInlineStatus(elements.tokenboxPricingStatus, error?.message || String(error), "error");
+    }
+  });
+  elements.tokenboxPricingListBody?.addEventListener("click", (event) => {
+    const delBtn = event.target.closest?.("[data-tokenbox-del-rate]");
+    if (delBtn) {
+      const model = delBtn.dataset.tokenboxDelRate || "";
+      if (model) {
+        void saveTokenboxCustomRate(model, null)
+          .then(() => setTokenboxInlineStatus(elements.tokenboxPricingStatus, `已删除 ${model} 的自定义单价`, "success"))
+          .catch((error) => setTokenboxInlineStatus(elements.tokenboxPricingStatus, error?.message || String(error), "error"));
+      }
+      return;
+    }
+    const editBtn = event.target.closest?.("[data-tokenbox-edit-rate]");
+    if (editBtn) {
+      openTokenboxPricingDialog(editBtn.dataset.tokenboxEditRate || "");
+    }
+  });
+
   elements.tokenboxBackup?.addEventListener("click", () => {
     void backupTokenboxDatabase().catch((error) => setTokenboxInlineStatus(elements.tokenboxAuditStatus, error?.message || String(error), "error"));
   });
@@ -10489,6 +11117,11 @@ async function initializeWebTabSessionsAndUi() {
 void initializeWebTabSessionsAndUi();
 window.workbench.getWorkbenchPrefs().then((prefs) => {
   applyWorkbenchTheme(prefs?.theme);
+  if (prefs?.tokenboxCustomRates && typeof prefs.tokenboxCustomRates === "object") {
+    tokenboxCustomRates = prefs.tokenboxCustomRates;
+    updateTokenboxCustomPricingButton();
+    if (activeTokenboxSnapshot) renderTokenboxSnapshot(activeTokenboxSnapshot);
+  }
 }).catch(() => {});
 window.workbench.onLocalServerStatus(handleLocalServerStatus);
 window.workbench.getLocalServerStatus().then(handleLocalServerStatus).catch(() => {});

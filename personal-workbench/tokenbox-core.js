@@ -16,6 +16,9 @@ const EVENT_FIELDS = ['event_id', 'provider', 'timestamp', 'session_id', 'reques
   ...TOKEN_FIELDS, 'cache_write_5m_tokens', 'cache_write_1h_tokens', 'raw_input_tokens',
   'context_tokens', 'source_file_hash', 'source_offset', 'requests'];
 const SEMANTIC_FIELDS = EVENT_FIELDS.filter(key => !['source_file_hash', 'source_offset'].includes(key));
+const STORE_FILES = ['ledger.ndjson', 'cursors.json', 'relay.ndjson', 'state.json'];
+const STAT_CONCURRENCY = 32;
+const TOKENS_PER_MILLION = 1000000n;
 const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 const now = () => new Date().toISOString();
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -23,6 +26,69 @@ const unique = values => [...new Set(values)].sort(compare);
 const keyOf = (...values) => JSON.stringify(values);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const pick = (value, fields) => Object.fromEntries(fields.map(key => [key, value[key]]));
+const eventTimeCache = new WeakMap();
+function eventTiming(event) {
+  let cached = eventTimeCache.get(event);
+  if (!cached) {
+    const ms = timestampMs(event.timestamp);
+    let date;
+    if (!Number.isFinite(ms)) {
+      date = typeof event.timestamp === 'string' && event.timestamp.length >= 10 ? event.timestamp.slice(0, 10) : 'unknown-date';
+    } else {
+      const d = new Date(ms);
+      date = `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    cached = { ms, date };
+    eventTimeCache.set(event, cached);
+  }
+  return cached;
+}
+async function mapConcurrent(items, limit, worker) {
+  if (!items.length) return [];
+  const results = new Array(items.length);
+  let cursor = 0;
+  const count = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: count }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
+function sameEventList(left, right) {
+  if (left.length !== right.length) return false;
+  const byId = new Map(left.map(event => [event.event_id, event]));
+  for (const event of right) {
+    const other = byId.get(event.event_id);
+    if (!other) return false;
+    for (const field of EVENT_FIELDS) {
+      const a = field === 'requests' && !Number.isSafeInteger(other[field]) ? null : other[field];
+      const b = field === 'requests' && !Number.isSafeInteger(event[field]) ? null : event[field];
+      if (a !== b) return false;
+    }
+  }
+  return true;
+}
+function formatHitRate(cacheRead, totalTokens) {
+  return `${totalTokens ? (100 * cacheRead / totalTokens).toFixed(2) : '0.00'}%`;
+}
+function roundedQuotient(numerator, denominator) {
+  const negative = numerator < 0n;
+  const magnitude = negative ? -numerator : numerator;
+  let quotient = magnitude / denominator;
+  const twiceRemainder = (magnitude % denominator) * 2n;
+  if (twiceRemainder > denominator || (twiceRemainder === denominator && quotient % 2n !== 0n)) quotient += 1n;
+  return negative ? -quotient : quotient;
+}
+function cacheSavingsScaled(event, identity) {
+  const cacheRead = event.cache_read_tokens || 0;
+  if (cacheRead <= 0 || !identity?.price || identity.price.currency !== 'USD') return 0n;
+  const inputRate = parseAmount(identity.price.input);
+  const cacheReadRate = parseAmount(identity.price.cache_read);
+  if (inputRate <= cacheReadRate) return 0n;
+  return roundedQuotient(BigInt(cacheRead) * (inputRate - cacheReadRate), TOKENS_PER_MILLION);
+}
 // Aggregated sources (Hermes) carry an explicit request count; everything else
 // counts unique session/request pairs so snapshot duplicates cannot inflate it.
 const requestCount = events => {
@@ -30,7 +96,7 @@ const requestCount = events => {
   const pairs = new Set();
   for (const event of events) {
     if (Number.isSafeInteger(event.requests)) explicit += event.requests;
-    else pairs.add(keyOf(event.session_id, event.request_id));
+    else pairs.add(`${event.session_id.length}:${event.session_id}|${event.request_id}`);
   }
   return explicit + pairs.size;
 };
@@ -64,7 +130,7 @@ function latestTimestamp(events) {
   let latest = null;
   let ms = -Infinity;
   for (const event of events) {
-    const next = timestampMs(event.timestamp);
+    const next = eventTiming(event).ms;
     if (next > ms) { ms = next; latest = event.timestamp; }
   }
   return latest;
@@ -86,11 +152,16 @@ function normalizeFilter(value = {}) {
   }
   return filter;
 }
-function matches(value, filter, engine, relay = false) {
-  const date = relay ? value.date : dateKey(value.timestamp);
-  return (!filter.provider || value.provider === filter.provider || (relay && !value.provider))
-    && (!filter.from || date >= filter.from) && (!filter.to || date <= filter.to)
-    && (!filter.model || engine.resolve(value.model_raw).normalized === engine.resolve(filter.model).normalized);
+function matches(value, filter, engine, relay = false, resolvedModelFilter = null) {
+  if (filter.provider && value.provider !== filter.provider && !(relay && !value.provider)) return false;
+  const date = relay ? value.date : eventTiming(value).date;
+  if (filter.from && date < filter.from) return false;
+  if (filter.to && date > filter.to) return false;
+  if (filter.model) {
+    const target = resolvedModelFilter ?? engine.resolve(filter.model).normalized;
+    if (engine.resolve(value.model_raw).normalized !== target) return false;
+  }
+  return true;
 }
 function tokenTotals(events) {
   const result = Object.fromEntries(TOTAL_FIELDS.map(key => [key, 0]));
@@ -149,45 +220,166 @@ function effectiveRelay(records, engine) {
   const unscoped = new Set(records.filter(r => !r.provider).map(r => keyOf(r.date, engine.resolve(r.model_raw).normalized)));
   return records.filter(r => !r.provider || !unscoped.has(keyOf(r.date, engine.resolve(r.model_raw).normalized)));
 }
-function dashboardView(snapshot, filter, engine, warnings = []) {
-  const events = snapshot.events.filter(event => matches(event, filter, engine));
-  const records = effectiveRelay(snapshot.relay.filter(record => matches(record, filter, engine, true)), engine);
-  const priced = events.map(event => engine.priceEvent(event));
-  const aggregate = rows => {
-    const prices = rows.map(event => engine.priceEvent(event));
-    return { ...tokenTotals(rows), requests: requestCount(rows), official_cost: sumMoney(prices.map(p => p.official_cost)),
-      actual_cost: null, cost_status: costStatus(prices) };
+function dashboardView(snapshot, filter, engine, warnings = [], priceCache = null) {
+  const identityCache = new Map();
+  const resolveCached = raw => {
+    let hit = identityCache.get(raw);
+    if (!hit) { hit = engine.resolve(raw); identityCache.set(raw, hit); }
+    return hit;
   };
-  const models = [...groupBy(events, e => keyOf(engine.resolve(e.model_raw).normalized, e.provider))]
+  const getPriced = event => {
+    if (priceCache) {
+      const hit = priceCache.get(event);
+      if (hit) return hit;
+    }
+    const price = engine.priceEvent(event);
+    const entry = {
+      official_cost: price.official_cost,
+      cost_status: price.cost_status,
+      price_source: price.price_source,
+      costScaled: price.official_cost != null ? parseAmount(price.official_cost) : 0n,
+      savedScaled: cacheSavingsScaled(event, resolveCached(event.model_raw))
+    };
+    if (priceCache) priceCache.set(event, entry);
+    return entry;
+  };
+  const filterModelNormalized = filter.model ? resolveCached(filter.model).normalized : null;
+  const events = snapshot.events.filter(event => {
+    if (filter.provider && event.provider !== filter.provider) return false;
+    const date = eventTiming(event).date;
+    if (filter.from && date < filter.from) return false;
+    if (filter.to && date > filter.to) return false;
+    if (filterModelNormalized && resolveCached(event.model_raw).normalized !== filterModelNormalized) return false;
+    return true;
+  });
+  const records = effectiveRelay(snapshot.relay.filter(record => matches(record, filter, engine, true, filterModelNormalized)), engine);
+  const priceByEvent = new Map();
+  const priced = new Array(events.length);
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    const entry = getPriced(event);
+    priceByEvent.set(event, entry);
+    priced[i] = entry;
+  }
+  const aggregate = rows => {
+    const prices = new Array(rows.length);
+    let costScaled = 0n;
+    let savedScaled = 0n;
+    const sessions = new Set();
+    for (let i = 0; i < rows.length; i++) {
+      const event = rows[i];
+      const entry = priceByEvent.get(event);
+      prices[i] = entry;
+      costScaled += entry.costScaled;
+      savedScaled += entry.savedScaled;
+      sessions.add(event.session_id);
+    }
+    const tokens = tokenTotals(rows);
+    return {
+      ...tokens,
+      requests: requestCount(rows),
+      sessions: sessions.size,
+      cache_hit_rate: formatHitRate(tokens.cache_read_tokens, tokens.total_tokens),
+      official_cost: formatAmount(costScaled),
+      cache_saved_estimate: formatAmount(savedScaled),
+      actual_cost: null,
+      cost_status: costStatus(prices)
+    };
+  };
+  const totalFilteredTokens = events.reduce(
+    (sum, e) => sum + e.input_tokens + e.output_tokens + e.cache_write_tokens + e.cache_read_tokens,
+    0
+  );
+  const relayByProviderModel = new Map();
+  const relayByDate = new Map();
+  const relayByProvider = new Map();
+  for (const record of records) {
+    if (record.provider) {
+      const pmKey = keyOf(resolveCached(record.model_raw).normalized, record.provider);
+      if (!relayByProviderModel.has(pmKey)) relayByProviderModel.set(pmKey, []);
+      relayByProviderModel.get(pmKey).push(record);
+      if (!relayByProvider.has(record.provider)) relayByProvider.set(record.provider, []);
+      relayByProvider.get(record.provider).push(record);
+    }
+    if (!relayByDate.has(record.date)) relayByDate.set(record.date, []);
+    relayByDate.get(record.date).push(record);
+  }
+  const models = [...groupBy(events, e => keyOf(resolveCached(e.model_raw).normalized, e.provider))]
     .map(([key, rows]) => {
       const [model, provider] = JSON.parse(key);
       // An unscoped aggregate cannot be allocated to individual providers.
-      const money = currencyTotals(records.filter(r => r.provider === provider && engine.resolve(r.model_raw).normalized === model));
-      return { model, provider: providerLabel(provider), raw_aliases: unique(rows.map(e => e.model_raw)),
-        ...aggregate(rows), actual_cost: money.currency === 'USD' ? money.amount : null,
-        actual_cost_by_currency: money.byCurrency, actual_currency: money.currency,
-        price_source: engine.priceEvent(rows[0]).price_source };
+      const money = currencyTotals(relayByProviderModel.get(key) || []);
+      const agg = aggregate(rows);
+      return {
+        model,
+        provider_key: provider,
+        provider: providerLabel(provider),
+        raw_aliases: unique(rows.map(e => e.model_raw)),
+        ...agg,
+        token_share: totalFilteredTokens ? Number((100 * agg.total_tokens / totalFilteredTokens).toFixed(2)) : 0,
+        actual_cost: money.currency === 'USD' ? money.amount : null,
+        actual_cost_by_currency: money.byCurrency,
+        actual_currency: money.currency,
+        price_source: priceByEvent.get(rows[0]).price_source
+      };
     }).sort((a, b) => compare(parseAmount(b.official_cost), parseAmount(a.official_cost))
       || compare(a.model, b.model) || compare(a.provider, b.provider));
-  const daily = [...groupBy(events, e => dateKey(e.timestamp))].map(([date, rows]) => {
-    const money = currencyTotals(records.filter(r => r.date === date));
-    return { date, ...aggregate(rows), actual_cost: money.currency === 'USD' ? money.amount : null,
-      actual_cost_by_currency: money.byCurrency, actual_currency: money.currency };
+  const daily = [...groupBy(events, e => eventTiming(e).date)].map(([date, rows]) => {
+    const money = currencyTotals(relayByDate.get(date) || []);
+    return {
+      date,
+      ...aggregate(rows),
+      actual_cost: money.currency === 'USD' ? money.amount : null,
+      actual_cost_by_currency: money.byCurrency,
+      actual_currency: money.currency
+    };
   }).sort((a, b) => compare(a.date, b.date));
+  const providers = [...groupBy(events, e => e.provider)].map(([provider, rows]) => {
+    const money = currencyTotals(relayByProvider.get(provider) || []);
+    const agg = aggregate(rows);
+    const providerModels = models.filter(row => row.provider_key === provider);
+    return {
+      provider_key: provider,
+      provider: providerLabel(provider),
+      ...agg,
+      model_count: providerModels.length,
+      unknown_model_count: providerModels.filter(row => row.cost_status === '未定价模型').length,
+      token_share: totalFilteredTokens ? Number((100 * agg.total_tokens / totalFilteredTokens).toFixed(2)) : 0,
+      actual_cost: money.currency === 'USD' ? money.amount : null,
+      actual_cost_by_currency: money.byCurrency,
+      actual_currency: money.currency
+    };
+  }).sort((a, b) => compare(b.total_tokens, a.total_tokens) || compare(a.provider, b.provider));
   const money = currencyTotals(records);
-  const totals = { ...aggregate(events), sessions: new Set(events.map(e => e.session_id)).size,
-    cost_status: costStatus(priced, true), model_count: models.length,
+  const totalAgg = aggregate(events);
+  const activeDays = daily.length;
+  const totals = {
+    ...totalAgg,
+    cost_status: costStatus(priced, true),
+    model_count: models.length,
     unknown_model_count: models.filter(row => row.cost_status === '未定价模型').length,
+    active_days: activeDays,
+    avg_daily_tokens: activeDays ? Math.round(totalAgg.total_tokens / activeDays) : 0,
+    avg_tokens_per_request: totalAgg.requests ? Math.round(totalAgg.total_tokens / totalAgg.requests) : 0,
     actual_cost: money.currency === 'USD' ? money.amount : null,
-    actual_cost_by_currency: money.byCurrency, actual_currency: money.currency };
+    actual_cost_by_currency: money.byCurrency,
+    actual_currency: money.currency
+  };
   totals.billable_input_tokens = totals.input_tokens + totals.cache_write_tokens + totals.cache_read_tokens;
-  totals.cache_hit_rate = `${totals.total_tokens ? (100 * totals.cache_read_tokens / totals.total_tokens).toFixed(2) : '0.00'}%`;
+  totals.cache_hit_rate = formatHitRate(totals.cache_read_tokens, totals.total_tokens);
   const messages = [...warnings];
   if (totals.unknown_model_count) messages.push('存在未定价模型：Token 已统计，但未计入官方金额。');
   if (totals.cost_status === '长上下文价格待确认') messages.push('存在超长上下文请求，价格待确认。');
   if (money.currencies.some(c => c !== 'USD')) messages.push('Billing currency differs from official USD; actual amounts are listed per currency.');
-  return { refreshed_at: snapshot.state.last_refresh || now(), data_as_of: latestTimestamp(events), totals, models, daily,
-    warnings: unique(messages) };
+  return {
+    refreshed_at: snapshot.state.last_refresh || now(),
+    data_as_of: latestTimestamp(events),
+    totals,
+    providers,
+    models,
+    daily,
+    warnings: unique(messages)
+  };
 }
 function evidenceView(snapshot, filter, engine, model, provider) {
   const selected = {};
@@ -215,13 +407,31 @@ function evidenceView(snapshot, filter, engine, model, provider) {
   });
 }
 
-function reconciliationView(snapshot, filter, engine, ledgerWarnings = []) {
+function reconciliationView(snapshot, filter, engine, ledgerWarnings = [], priceCache = null) {
   const events = snapshot.events.filter(e => matches(e, filter, engine));
   const imported = snapshot.relay.filter(r => matches(r, filter, engine, true));
   const records = effectiveRelay(imported, engine);
+  const priceByEvent = new Map();
+  let totalLocalCostScaled = 0n;
+  for (const event of events) {
+    let entry = priceCache?.get(event);
+    if (!entry) {
+      const price = engine.priceEvent(event);
+      entry = {
+        official_cost: price.official_cost,
+        cost_status: price.cost_status,
+        price_source: price.price_source,
+        costScaled: price.official_cost != null ? parseAmount(price.official_cost) : 0n,
+        savedScaled: cacheSavingsScaled(event, engine.resolve(event.model_raw))
+      };
+      if (priceCache) priceCache.set(event, entry);
+    }
+    priceByEvent.set(event, entry);
+    totalLocalCostScaled += entry.costScaled;
+  }
   const unscoped = new Set(records.filter(r => !r.provider).map(r => keyOf(r.date, engine.resolve(r.model_raw).normalized)));
   const localGroups = groupBy(events, e => {
-    const date = dateKey(e.timestamp);
+    const date = eventTiming(e).date;
     const model = engine.resolve(e.model_raw).normalized;
     return keyOf(date, model, unscoped.has(keyOf(date, model)) ? '' : e.provider);
   });
@@ -235,7 +445,7 @@ function reconciliationView(snapshot, filter, engine, ledgerWarnings = []) {
     const token_delta = subtractTokens(relay, local);
     const local_requests = requestCount(localEvents);
     const relay_requests = relayRecords.reduce((sum, r) => sum + r.requests, 0);
-    const local_official_cost = sumMoney(localEvents.map(e => engine.priceEvent(e).official_cost));
+    const local_official_cost = sumMoney(localEvents.map(e => priceByEvent.get(e).official_cost));
     const money = currencyTotals(relayRecords);
     return { date, model, provider: provider || 'all', currency: money.currency,
       local_events: localEvents.length, relay_records: relayRecords.length,
@@ -254,7 +464,7 @@ function reconciliationView(snapshot, filter, engine, ledgerWarnings = []) {
   if (allCurrencies.some(c => c !== 'USD')) warnings.push('Billing currency mismatch with official USD prices; cost delta unavailable.');
   const local_totals = tokenTotals(events);
   const relay_totals = tokenTotals(records);
-  const local_official_cost = sumMoney(events.map(e => engine.priceEvent(e).official_cost));
+  const local_official_cost = formatAmount(totalLocalCostScaled);
   // Even excluded scoped rows must not cause a mixed report to claim one currency.
   const costCurrency = allCurrencies.length > 1 ? 'MIXED' : money.currency;
   return { generated_at: now(), filter, official_catalog_version: engine.catalog_version,
@@ -460,17 +670,51 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     throw new TypeError('Hermes database path must be absolute');
   }
   const store = createTokenboxStore(dataDir);
+  const resolvedDataDir = path.resolve(dataDir);
   const engine = createPricingEngine();
   const auditCache = new Map();
+  const priceCache = new WeakMap();
   let queue = Promise.resolve();
   let lastWarnings = [];
   let ledgerWarnings = [];
+  let cachedSnapshot = null;
+  let cachedDiskSig = null;
 
+  async function diskSignature() {
+    try {
+      await fs.stat(path.join(resolvedDataDir, '.transaction.json'));
+      return null;
+    } catch (error) {
+      if (error.code !== 'ENOENT') return null;
+    }
+    const parts = await Promise.all(STORE_FILES.map(async name => {
+      try {
+        const stat = await fs.stat(path.join(resolvedDataDir, name), { bigint: true });
+        return `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+      } catch (error) {
+        if (error.code === 'ENOENT') return 'ENOENT';
+        return null;
+      }
+    }));
+    if (parts.some(part => part === null)) return null;
+    return parts.join('|');
+  }
   async function load() {
+    const sig = await diskSignature();
+    if (cachedSnapshot && sig !== null && sig === cachedDiskSig) {
+      return cachedSnapshot;
+    }
     const snapshot = await store.load();
     ledgerWarnings = unique([...ledgerWarnings, ...(snapshot.warnings || [])]);
     snapshot.events = deduplicate(snapshot.events);
+    cachedSnapshot = snapshot;
+    cachedDiskSig = await diskSignature();
     return snapshot;
+  }
+  async function commitSnapshot(snapshot) {
+    await store.save(snapshot);
+    cachedSnapshot = snapshot;
+    cachedDiskSig = await diskSignature();
   }
   function warningsFor(snapshot) {
     const warnings = [...ledgerWarnings, ...lastWarnings];
@@ -487,45 +731,89 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
   }
   async function scan(snapshot, provider, rebuilding = false) {
     const discovered = await discover(provider);
-    const staged = structuredClone(snapshot);
     const report = { files_scanned: 0, files_reused: 0, events_added: 0, ignored_lines: 0, pending_bytes: 0,
       unstable_files: 0, warnings: [...discovered.warnings] };
     const selected = event => !provider || event.provider === provider;
-    const previousIds = new Set(snapshot.events.map(e => e.event_id));
-    if (rebuilding) {
-      staged.events = staged.events.filter(e => !selected(e));
-      staged.cursors.files = Object.fromEntries(Object.entries(staged.cursors.files).filter(([, entry]) => !selected(entry)));
-    }
-    const plans = [];
-    for (const file of discovered.files) {
+    const plans = await mapConcurrent(discovered.files, STAT_CONCURRENCY, async file => {
       const hash = scanner.sourceFileHash(file.path);
       // The Hermes database is always re-read; its size/mtime cannot prove the
       // usage table is unchanged under WAL.
-      if (file.kind === 'hermes') { plans.push({ ...file, hash }); continue; }
-      try { plans.push({ ...file, hash, fingerprint: await fingerprint(file.path) }); }
+      if (file.kind === 'hermes') return { ...file, hash };
+      try { return { ...file, hash, fingerprint: await fingerprint(file.path) }; }
       catch { throw sourceError(file.provider, hash); }
-    }
+    });
+    const baseCursors = rebuilding
+      ? Object.fromEntries(Object.entries(snapshot.cursors.files).filter(([, entry]) => !selected(entry)))
+      : { ...snapshot.cursors.files };
+    const baseEvents = rebuilding
+      ? snapshot.events.filter(e => !selected(e))
+      : snapshot.events;
     // A rewritten Claude winner may hide a snapshot in another unchanged file.
     // Rebuild that provider's source set so removing a winner cannot lose evidence.
+    const existingClaudeHashes = new Set();
+    for (const event of baseEvents) {
+      if (event.provider === 'claude_code') existingClaudeHashes.add(event.source_file_hash);
+    }
     const resetClaude = plans.some(plan => plan.provider === 'claude_code' && (() => {
-      const old = staged.cursors.files[plan.hash];
-      return (!old && staged.events.some(e => e.source_file_hash === plan.hash))
+      const old = baseCursors[plan.hash];
+      return (!old && existingClaudeHashes.has(plan.hash))
         || (old && !sameFingerprint(old.fingerprint, plan.fingerprint) && plan.fingerprint.size <= old.fingerprint.size);
     })());
+    const stagedCursors = { ...baseCursors };
+    let stagedEvents = baseEvents;
+    let dirty = rebuilding || resetClaude;
     if (resetClaude) {
-      staged.events = staged.events.filter(e => e.provider !== 'claude_code');
-      for (const [hash, entry] of Object.entries(staged.cursors.files)) if (entry.provider === 'claude_code') delete staged.cursors.files[hash];
+      stagedEvents = stagedEvents.filter(e => e.provider !== 'claude_code');
+      for (const [hash, entry] of Object.entries(stagedCursors)) {
+        if (entry.provider === 'claude_code') delete stagedCursors[hash];
+      }
     }
+    // Verify stable unchanged files concurrently (2nd stat confirms stability) so
+    // thousands of untouched session logs do not stall the scan loop sequentially.
+    const unchangedPlans = [];
+    const activePlans = [];
     for (const plan of plans) {
+      if (plan.kind === 'hermes') { activePlans.push(plan); continue; }
+      const old = stagedCursors[plan.hash];
+      if (old && sameFingerprint(old.fingerprint, plan.fingerprint)) unchangedPlans.push(plan);
+      else activePlans.push(plan);
+    }
+    if (unchangedPlans.length) {
+      const rechecked = await mapConcurrent(unchangedPlans, STAT_CONCURRENCY, async plan => {
+        try {
+          const after = await fingerprint(plan.path);
+          return { plan, stable: sameFingerprint(plan.fingerprint, after) };
+        } catch {
+          throw sourceError(plan.provider, plan.hash);
+        }
+      });
+      for (const { plan, stable } of rechecked) {
+        if (stable) {
+          const old = stagedCursors[plan.hash];
+          report.files_reused++;
+          report.pending_bytes += old.pending_bytes;
+          report.ignored_lines += old.ignored_lines;
+        } else {
+          activePlans.push(plan);
+        }
+      }
+    }
+    const eventsToDropHashes = new Set();
+    const appendedEvents = [];
+    for (const plan of activePlans) {
       if (plan.kind === 'hermes') {
         // Aggregated usage rows are re-read in full every scan; a locked or busy
         // database degrades to a warning instead of blocking the ledger.
         try {
           const parsed = hermes.readUsage(plan.path, plan.hash);
-          staged.events = staged.events.filter(e => e.source_file_hash !== plan.hash);
-          staged.events.push(...parsed.events);
+          const previousHermes = stagedEvents.filter(e => e.source_file_hash === plan.hash);
           report.files_scanned++;
           if (parsed.skipped) report.warnings.push(`Hermes usage rows skipped: ${parsed.skipped}`);
+          if (!sameEventList(previousHermes, parsed.events)) {
+            eventsToDropHashes.add(plan.hash);
+            appendedEvents.push(...parsed.events);
+            dirty = true;
+          }
         } catch (error) {
           report.warnings.push(`Hermes usage database unavailable: ${error?.message || String(error)}`);
         }
@@ -533,7 +821,7 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
       }
       try {
         const before = await fingerprint(plan.path);
-        const old = staged.cursors.files[plan.hash];
+        const old = stagedCursors[plan.hash];
         if (old && sameFingerprint(old.fingerprint, before)) {
           const after = await fingerprint(plan.path);
           if (sameFingerprint(before, after)) {
@@ -551,28 +839,54 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
           report.unstable_files++;
           report.warnings.push(`${plan.provider} source ${plan.hash}: unstable file; cursor not advanced`);
           if (rebuilding || resetClaude) throw new Error('Unstable source during rebuild');
-          delete staged.cursors.files[plan.hash];
+          if (stagedCursors[plan.hash]) {
+            delete stagedCursors[plan.hash];
+            dirty = true;
+          }
           auditCache.delete(plan.hash);
           continue;
         }
         const parsed = scanner.scanJsonl(plan.provider, bytes, plan.hash, incremental ? old.cursor : {}, plan.meta);
-        if (!incremental) staged.events = staged.events.filter(e => e.source_file_hash !== plan.hash);
-        staged.events.push(...parsed.events);
-        staged.cursors.files[plan.hash] = { provider: plan.provider, fingerprint: after, cursor: parsed.cursor,
+        if (!incremental) eventsToDropHashes.add(plan.hash);
+        appendedEvents.push(...parsed.events);
+        stagedCursors[plan.hash] = { provider: plan.provider, fingerprint: after, cursor: parsed.cursor,
           pending_bytes: parsed.pending_bytes, ignored_lines: parsed.ignored_lines + (incremental ? old.ignored_lines : 0) };
         report.pending_bytes += parsed.pending_bytes;
-        report.ignored_lines += staged.cursors.files[plan.hash].ignored_lines;
+        report.ignored_lines += stagedCursors[plan.hash].ignored_lines;
+        dirty = true;
       } catch { throw sourceError(plan.provider, plan.hash); }
       finally { await yieldToLoop(); }
     }
-    staged.events = deduplicate(staged.events);
-    report.events_added = staged.events.filter(e => !previousIds.has(e.event_id)).length;
     if (report.ignored_lines) report.warnings.push(`Ignored source lines: ${report.ignored_lines}`);
     if (report.pending_bytes) report.warnings.push(`Pending source bytes: ${report.pending_bytes}`);
-    staged.state = { version: 1, last_refresh: now(), last_scan: report };
-    await store.save(staged);
+    const stateInitNeeded = !snapshot.state?.last_refresh;
+    if (!dirty && !stateInitNeeded) {
+      const nextState = { version: 1, last_refresh: now(), last_scan: report };
+      const unchangedSnapshot = { ...snapshot, state: nextState };
+      cachedSnapshot = unchangedSnapshot;
+      lastWarnings = report.warnings;
+      return { snapshot: unchangedSnapshot, report };
+    }
+    const previousIds = new Set(snapshot.events.map(e => e.event_id));
+    if (eventsToDropHashes.size) {
+      stagedEvents = stagedEvents.filter(e => !eventsToDropHashes.has(e.source_file_hash));
+    }
+    if (appendedEvents.length) {
+      stagedEvents = stagedEvents === snapshot.events
+        ? [...stagedEvents, ...appendedEvents]
+        : stagedEvents.concat(appendedEvents);
+    }
+    const nextSnapshot = {
+      events: deduplicate(stagedEvents),
+      cursors: { files: stagedCursors },
+      relay: snapshot.relay,
+      state: { version: 1, last_refresh: now(), last_scan: report },
+      warnings: snapshot.warnings
+    };
+    report.events_added = nextSnapshot.events.filter(e => !previousIds.has(e.event_id)).length;
+    await commitSnapshot(nextSnapshot);
     lastWarnings = report.warnings;
-    return { snapshot: staged, report };
+    return { snapshot: nextSnapshot, report };
   }
 
   async function audit(snapshot, filter, full) {
@@ -580,8 +894,41 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     const reports = [];
     let files_reused = 0, files_rebuilt = 0, unstable_files = 0;
     const warnings = [...ledgerWarnings, ...discovered.warnings];
-    for (const file of discovered.files) {
+    const stats = await mapConcurrent(discovered.files, STAT_CONCURRENCY, async file => {
       const hash = scanner.sourceFileHash(file.path);
+      if (file.kind === 'hermes') return { file, hash };
+      try { return { file, hash, before: await fingerprint(file.path) }; }
+      catch { throw sourceError(file.provider, hash); }
+    });
+    const reusable = [];
+    const toRebuild = [];
+    for (const item of stats) {
+      if (item.file.kind === 'hermes') { toRebuild.push(item); continue; }
+      const cached = auditCache.get(item.hash);
+      if (!full && cached && sameFingerprint(cached.fingerprint, item.before)) reusable.push({ ...item, cached });
+      else toRebuild.push(item);
+    }
+    if (reusable.length) {
+      const checked = await mapConcurrent(reusable, STAT_CONCURRENCY, async item => {
+        try {
+          const after = await fingerprint(item.file.path);
+          return { ...item, stable: sameFingerprint(item.before, after), after };
+        } catch { throw sourceError(item.file.provider, item.hash); }
+      });
+      for (const item of checked) {
+        if (item.stable) {
+          files_reused++;
+          auditCache.set(item.hash, { fingerprint: item.after, report: item.cached.report });
+          reports.push(item.cached.report);
+        } else {
+          unstable_files++;
+          warnings.push(`${item.file.provider} source ${item.hash}: unstable audit source`);
+          auditCache.delete(item.hash);
+          reports.push(item.cached.report);
+        }
+      }
+    }
+    for (const { file, hash } of toRebuild) {
       if (file.kind === 'hermes') {
         try {
           const parsed = hermes.readUsage(file.path, hash);
@@ -594,17 +941,10 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
       }
       try {
         const before = await fingerprint(file.path);
-        const cached = auditCache.get(hash);
-        let report;
-        if (!full && cached && sameFingerprint(cached.fingerprint, before)) {
-          report = cached.report;
-          files_reused++;
-        } else {
-          const bytes = await fs.readFile(file.path);
-          report = scanner.auditJsonl(file.provider, bytes, hash, file.meta);
-          files_rebuilt++;
-          if (bytes.length !== before.size) report = { ...report, unstable: true };
-        }
+        const bytes = await fs.readFile(file.path);
+        let report = scanner.auditJsonl(file.provider, bytes, hash, file.meta);
+        files_rebuilt++;
+        if (bytes.length !== before.size) report = { ...report, unstable: true };
         const after = await fingerprint(file.path);
         if (report.unstable || !sameFingerprint(before, after)) {
           unstable_files++;
@@ -663,18 +1003,18 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     async refresh_dashboard({ filter = {} } = {}) {
       filter = normalizeFilter(filter);
       const result = await scan(await load(), filter.provider);
-      return { scan: result.report, dashboard: dashboardView(result.snapshot, filter, engine, warningsFor(result.snapshot)) };
+      return { scan: result.report, dashboard: dashboardView(result.snapshot, filter, engine, warningsFor(result.snapshot), priceCache) };
     },
     async get_dashboard({ filter = {} } = {}) {
       const snapshot = await load();
-      return { dashboard: dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot)) };
+      return { dashboard: dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache) };
     },
     async get_evidence({ filter = {}, model, provider } = {}) {
       return { evidence: evidenceView(await load(), normalizeFilter(filter), engine, model, provider) };
     },
     async export_dashboard({ filter = {}, format = 'json' } = {}) {
       const snapshot = await load();
-      return exportView(dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot)), format, 'dashboard');
+      return exportView(dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache), format, 'dashboard');
     },
     async get_audit_summary({ filter = {} } = {}) {
       return { audit: await audit(await load(), normalizeFilter(filter), false) };
@@ -691,15 +1031,18 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
       if (typeof format !== 'string') throw new TypeError('Invalid relay format');
       const parsed = parseRelay(content, format.trim().toLowerCase() || 'auto', source_name);
       const snapshot = await load();
-      snapshot.relay = snapshot.relay.filter(record => record.source_hash !== parsed.source_hash).concat(parsed.records);
-      await store.save(snapshot);
+      const nextSnapshot = {
+        ...snapshot,
+        relay: snapshot.relay.filter(record => record.source_hash !== parsed.source_hash).concat(parsed.records)
+      };
+      await commitSnapshot(nextSnapshot);
       return { import: { source_hash: parsed.source_hash, source_name, records_imported: parsed.records.length, warnings: parsed.warnings } };
     },
     async get_reconciliation({ filter = {} } = {}) {
-      return { reconciliation: reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings) };
+      return { reconciliation: reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings, priceCache) };
     },
     async export_reconciliation({ filter = {}, format = 'json' } = {}) {
-      return exportView(reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings), format, 'reconciliation');
+      return exportView(reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings, priceCache), format, 'reconciliation');
     },
     async backup_database() {
       return { backup_path: await store.backup() };

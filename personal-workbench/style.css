@@ -402,7 +402,11 @@ button { cursor: pointer; }
 }
 .tokenbox-page-head p { margin: 6px 0 0; color: var(--text-muted); font-size: 12px; }
 .tokenbox-page-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.tokenbox-page-actions select { height: 34px; padding: 0 28px 0 10px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 9px; font-size: 12px; }
+.tokenbox-page-actions select,
+.tokenbox-custom-dates input { height: 34px; padding: 0 10px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 9px; font-size: 12px; }
+.tokenbox-page-actions select { padding-right: 28px; }
+.tokenbox-custom-dates { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+.tokenbox-custom-dates[hidden] { display: none; }
 .tokenbox-status { max-width: 1680px; min-height: 38px; margin: 0 auto 14px; padding: 10px 12px; color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 10px; font-size: 12px; box-shadow: var(--shadow-sm); }
 .tokenbox-status[data-state="error"] { color: var(--danger); background: var(--danger-bg); border-color: rgba(220, 38, 38, 0.25); }
 .tokenbox-status[data-state="loading"] { color: var(--accent-strong); background: var(--accent-light); border-color: rgba(13, 148, 136, 0.25); }
@@ -444,7 +448,92 @@ button { cursor: pointer; }
 .tokenbox-metric-card.is-primary::before { background: rgba(255, 255, 255, 0.6); }
 .tokenbox-metric-card.is-primary::after { background: rgba(255, 255, 255, 0.16); }
 .tokenbox-metric-card.is-primary span, .tokenbox-metric-card.is-primary small { color: rgba(255, 255, 255, 0.84); }
-.tokenbox-metric-card.is-primary strong { color: #ffffff; font-size: 32px; }
+.tokenbox-metric-card.is-primary strong { color: #ffffff; font-size: 28px; }
+.tokenbox-metric-card.is-clickable { cursor: pointer; }
+.tokenbox-metric-card.is-clickable.is-active { border-color: var(--accent-strong); box-shadow: 0 0 0 2px rgba(13, 148, 136, 0.22); }
+
+/* ---- 各来源横向对比卡片 ---- */
+.tokenbox-provider-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; max-width: 1680px; margin: 0 auto 14px; }
+.tokenbox-provider-strip:empty { display: none; }
+.tokenbox-provider-card {
+  --prov-ink: var(--src-unknown);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 13px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+.tokenbox-provider-card:hover { transform: translateY(-1px); border-color: var(--prov-ink); box-shadow: var(--shadow-md); }
+.tokenbox-provider-card.is-selected { border-color: var(--prov-ink); box-shadow: 0 0 0 2px color-mix(in srgb, var(--prov-ink) 24%, transparent); }
+.tokenbox-provider-card[data-provider="codex"] { --prov-ink: var(--src-codex); }
+.tokenbox-provider-card[data-provider="claude_code"] { --prov-ink: var(--src-claude); }
+.tokenbox-provider-card[data-provider="grok"] { --prov-ink: var(--src-grok); }
+.tokenbox-provider-card[data-provider="hermes"] { --prov-ink: var(--src-hermes); }
+.tokenbox-provider-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tokenbox-provider-share { color: var(--prov-ink); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.tokenbox-provider-tokens { color: var(--text-primary); font-size: 17px; font-weight: 800; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; }
+.tokenbox-provider-bar { height: 5px; width: 100%; background: var(--bg-sunken); border-radius: 999px; overflow: hidden; }
+.tokenbox-provider-bar > i { display: block; height: 100%; background: var(--prov-ink); border-radius: 999px; }
+.tokenbox-provider-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+
+/* ---- 模型搜索/排序工具栏 & 占比条 & 单价按钮 ---- */
+.tokenbox-models-heading { flex-wrap: wrap; }
+.tokenbox-models-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tokenbox-search-input { height: 30px; width: 172px; padding: 0 10px; color: var(--text-primary); background: var(--bg-sunken); border: 1px solid var(--border-color); border-radius: 8px; font-size: 11px; }
+.tokenbox-search-input:focus { outline: none; border-color: var(--accent-strong); background: var(--bg-surface); }
+.tokenbox-sort-select { height: 30px; padding: 0 24px 0 8px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 8px; font-size: 11px; }
+.tokenbox-filter-chip[aria-pressed="true"] { color: #ffffff; background: var(--accent-strong); border-color: var(--accent-strong); }
+.tokenbox-models-wrap { max-height: 520px; }
+.tokenbox-model-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tokenbox-model-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tokenbox-share-track { display: flex; align-items: center; gap: 6px; }
+.tokenbox-share-bar { flex: 0 0 72px; height: 4px; background: var(--bg-sunken); border-radius: 999px; overflow: hidden; }
+.tokenbox-share-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0d9488, #0ea5e9); border-radius: 999px; }
+.tokenbox-share-pct { color: var(--text-muted); font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tokenbox-sub { display: block; margin-top: 2px; color: var(--text-muted); font-size: 10px; font-weight: 500; }
+.tokenbox-cost-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; }
+.tokenbox-cost-tag.is-unpriced { color: var(--warn); background: var(--warn-bg); }
+.tokenbox-cost-tag.is-custom { color: #4f46e5; background: rgba(99, 102, 241, 0.12); }
+.tokenbox-inline-btn { margin-left: 4px; padding: 1px 6px; color: var(--accent-strong); background: var(--accent-light); border: 1px solid rgba(13, 148, 136, 0.25); border-radius: 6px; font-size: 10px; font-weight: 700; cursor: pointer; }
+.tokenbox-inline-btn:hover { background: var(--accent-strong); color: #ffffff; }
+
+/* ---- 每日趋势柱状图 ---- */
+.tokenbox-trend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tokenbox-seg { display: inline-flex; padding: 2px; background: var(--bg-sunken); border: 1px solid var(--border-color); border-radius: 9px; }
+.tokenbox-seg-btn { padding: 4px 10px; color: var(--text-secondary); background: transparent; border: 0; border-radius: 7px; font-size: 11px; font-weight: 600; cursor: pointer; }
+.tokenbox-seg-btn.is-active { color: var(--text-primary); background: var(--bg-surface); box-shadow: var(--shadow-sm); }
+.tokenbox-trend-legend { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 10px; }
+.tokenbox-trend-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.tokenbox-trend-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.tokenbox-trend-wrap { position: relative; margin-bottom: 14px; padding: 10px 12px 6px; background: var(--bg-sunken); border: 1px solid var(--border-color); border-radius: 12px; }
+.tokenbox-trend-chart { display: block; width: 100%; height: 205px; overflow: visible; }
+.tokenbox-trend-grid { stroke: var(--border-color); stroke-dasharray: 3 3; stroke-width: 1; }
+.tokenbox-trend-axis { fill: var(--text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.tokenbox-trend-hit { fill: transparent; cursor: pointer; }
+.tokenbox-trend-hit:hover { fill: rgba(13, 148, 136, 0.08); }
+.tokenbox-table-footer { display: flex; justify-content: center; margin-top: 10px; }
+.tokenbox-table-footer[hidden] { display: none; }
+
+/* ---- 证据汇总条 & 自定义单价弹窗 ---- */
+.tokenbox-evidence-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 10px 18px; color: var(--text-secondary); background: var(--bg-sunken); border-bottom: 1px solid var(--border-color); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tokenbox-evidence-summary:empty { display: none; }
+.tokenbox-evidence-summary strong { color: var(--text-primary); }
+.tokenbox-dialog-footer { display: flex; justify-content: center; padding: 0 18px 16px; }
+.tokenbox-dialog-footer[hidden] { display: none; }
+.tokenbox-pricing-dialog { width: min(760px, 92vw); }
+.tokenbox-pricing-body { display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 18px; overflow: auto; }
+.tokenbox-pricing-note { margin: 0; padding: 8px 10px; color: var(--text-secondary); background: var(--bg-sunken); border-radius: 8px; font-size: 11px; }
+.tokenbox-pricing-form { display: flex; flex-direction: column; gap: 10px; }
+.tokenbox-pricing-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.tokenbox-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-muted); }
+.tokenbox-field input, .tokenbox-field select { height: 32px; padding: 0 10px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px; }
+.tokenbox-pricing-actions { display: flex; align-items: center; gap: 10px; }
 
 .tokenbox-warning-list { display: grid; gap: 8px; max-width: 1680px; margin: 0 auto 14px; }
 .tokenbox-warning { padding: 10px 12px; color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 10px; font-size: 12px; }
@@ -536,7 +625,6 @@ button { cursor: pointer; }
 }
 @media (min-width: 1260px) {
   .tokenbox-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .tokenbox-metric-card.is-primary { grid-row: span 2; display: flex; flex-direction: column; justify-content: center; }
 }
 @media (max-width: 1260px) {
   .tokenbox-chart-grid { grid-template-columns: 1fr; }

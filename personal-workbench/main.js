@@ -2470,6 +2470,26 @@ function normalizeLlmBaseUrl(value) {
   }
 }
 
+function normalizeTokenboxCustomRates(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result = {};
+  const entries = Object.entries(value).slice(0, 200);
+  const rateRegex = /^\d+(?:\.\d{1,6})?$/;
+  for (const [rawModel, rawRate] of entries) {
+    const model = String(rawModel || "").trim().slice(0, 256);
+    if (!model || !rawRate || typeof rawRate !== "object" || Array.isArray(rawRate)) continue;
+    const input = String(rawRate.input ?? "").trim();
+    const output = String(rawRate.output ?? "").trim();
+    const cacheRead = String(rawRate.cache_read ?? "0").trim() || "0";
+    const cacheWrite = String(rawRate.cache_write ?? "0").trim() || "0";
+    if (!rateRegex.test(input) || !rateRegex.test(output) || !rateRegex.test(cacheRead) || !rateRegex.test(cacheWrite)) {
+      continue;
+    }
+    result[model] = { input, output, cache_read: cacheRead, cache_write: cacheWrite };
+  }
+  return result;
+}
+
 function normalizeWorkbenchPrefs(prefs = {}) {
   const side = ["bottom", "top", "right"].includes(prefs.cropSide) ? prefs.cropSide : "bottom";
   const pixels = Math.max(1, Math.min(2000, Math.round(Number(prefs.cropPixels) || 100)));
@@ -2480,9 +2500,10 @@ function normalizeWorkbenchPrefs(prefs = {}) {
   // 默认模型只存模型 ID（目录校验在 ai:set-default-model IPC 层做），API key 绝不入 prefs
   const llmDefaultModel = llmRegistry.normalizeDefaultModel(prefs.llmDefaultModel);
   const llmBaseUrl = normalizeLlmBaseUrl(prefs.llmBaseUrl);
+  const tokenboxCustomRates = normalizeTokenboxCustomRates(prefs.tokenboxCustomRates);
   return {
     cropSide: side, cropPixels: pixels, todoFilePath, platformFieldMap, theme, weeklyReportDefaults, llmDefaultModel,
-    llmBaseUrl
+    llmBaseUrl, tokenboxCustomRates
   };
 }
 
@@ -4043,8 +4064,11 @@ function registerIpc() {
   });
   ipcMain.handle("tokenbox:refresh", async (_event, payload = {}) => {
     try {
-      const filter = normalizeTokenboxFilter(payload && typeof payload === "object" ? payload.filter : {});
-      const result = await getTokenboxCore().refresh_dashboard({ filter });
+      const body = payload && typeof payload === "object" ? payload : {};
+      const filter = normalizeTokenboxFilter(body.filter);
+      const result = body.cachedOnly === true
+        ? await getTokenboxCore().get_dashboard({ filter })
+        : await getTokenboxCore().refresh_dashboard({ filter });
       return { success: true, ...result };
     } catch (error) {
       return { success: false, error: error?.message || String(error) };
