@@ -81,6 +81,7 @@ let tokenboxModelQuery = "";
 let tokenboxModelSort = "tokens";
 let tokenboxUnpricedOnly = false;
 let tokenboxCustomRates = {};
+let tokenboxDrillPrev = null;
 let tokenboxOperationLoading = false;
 let homeworkVarianceInitialized = false;
 let homeworkVarianceCurrentJobId = "";
@@ -289,17 +290,25 @@ const elements = {
   tokenboxDateTo: document.querySelector("#tokenbox-date-to"),
   tokenboxRefresh: document.querySelector("#tokenbox-refresh"),
   tokenboxCustomPricingBtn: document.querySelector("#tokenbox-custom-pricing-btn"),
+  tokenboxCopyBrief: document.querySelector("#tokenbox-copy-brief"),
   tokenboxExportJson: document.querySelector("#tokenbox-export-json"),
   tokenboxExportCsv: document.querySelector("#tokenbox-export-csv"),
   tokenboxStatus: document.querySelector("#tokenbox-status"),
+  tokenboxDrillBanner: document.querySelector("#tokenbox-drill-banner"),
+  tokenboxDrillText: document.querySelector("#tokenbox-drill-text"),
+  tokenboxDrillReset: document.querySelector("#tokenbox-drill-reset"),
   tokenboxTotalTokens: document.querySelector("#tokenbox-total-tokens"),
+  tokenboxTotalDelta: document.querySelector("#tokenbox-total-delta"),
   tokenboxTotalSub: document.querySelector("#tokenbox-total-sub"),
   tokenboxOfficialCost: document.querySelector("#tokenbox-official-cost"),
+  tokenboxCostDelta: document.querySelector("#tokenbox-cost-delta"),
   tokenboxOfficialCostSub: document.querySelector("#tokenbox-official-cost-sub"),
   tokenboxCacheHitRate: document.querySelector("#tokenbox-cache-hit-rate"),
+  tokenboxCacheDelta: document.querySelector("#tokenbox-cache-delta"),
   tokenboxCacheSavedSub: document.querySelector("#tokenbox-cache-saved-sub"),
   tokenboxActualCost: document.querySelector("#tokenbox-actual-cost"),
   tokenboxRequests: document.querySelector("#tokenbox-requests"),
+  tokenboxRequestsDelta: document.querySelector("#tokenbox-requests-delta"),
   tokenboxRequestsSub: document.querySelector("#tokenbox-requests-sub"),
   tokenboxModelCount: document.querySelector("#tokenbox-model-count"),
   tokenboxModelCountSub: document.querySelector("#tokenbox-model-count-sub"),
@@ -308,7 +317,9 @@ const elements = {
   tokenboxUnpricedCount: document.querySelector("#tokenbox-unpriced-count"),
   tokenboxUnpricedSub: document.querySelector("#tokenbox-unpriced-sub"),
   tokenboxProviderStrip: document.querySelector("#tokenbox-provider-strip"),
+  tokenboxInsights: document.querySelector("#tokenbox-insights"),
   tokenboxWarningList: document.querySelector("#tokenbox-warning-list"),
+  tokenboxSessionsBody: document.querySelector("#tokenbox-sessions-body"),
   tokenboxModelSearch: document.querySelector("#tokenbox-model-search"),
   tokenboxModelSort: document.querySelector("#tokenbox-model-sort"),
   tokenboxUnpricedOnly: document.querySelector("#tokenbox-unpriced-only"),
@@ -2503,7 +2514,99 @@ function showTokenboxTrendTip(index, event) {
   tip.style.top = `${Math.max(event.clientY - rect.top - 10, 8)}px`;
 }
 
-function renderTokenboxTrend(daily) {
+function setTokenboxDeltaBadge(element, value, { suffix = "%", higherIsGood = false, title = "" } = {}) {
+  if (!element) return;
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    element.hidden = true;
+    element.textContent = "";
+    element.className = "tokenbox-delta";
+    return;
+  }
+  const num = Number(value);
+  const sign = num > 0 ? "↑" : num < 0 ? "↓" : "→";
+  const tone = num === 0
+    ? ""
+    : higherIsGood
+      ? (num > 0 ? " is-good" : " is-bad")
+      : (num > 0 ? " is-up" : " is-down");
+  element.textContent = `${sign} ${Math.abs(num).toFixed(1)}${suffix}`;
+  element.className = `tokenbox-delta${tone}`;
+  element.title = title;
+  element.hidden = false;
+}
+
+function renderTokenboxInsights(insights) {
+  const container = elements.tokenboxInsights;
+  if (!container) return;
+  const list = Array.isArray(insights) ? insights : [];
+  container.innerHTML = list.map((item) => `<article class="tokenbox-insight-card" data-kind="${escapeHtml(item.kind || "info")}">
+      <div class="tokenbox-insight-head">
+        <strong>${escapeHtml(item.title || "")}</strong>
+        <span class="tokenbox-insight-metric">${escapeHtml(item.metric || "")}</span>
+      </div>
+      <p>${escapeHtml(item.detail || "")}</p>
+    </article>`).join("");
+}
+
+function renderTokenboxSessions(sessions) {
+  const body = elements.tokenboxSessionsBody;
+  if (!body) return;
+  const rows = Array.isArray(sessions) ? sessions : [];
+  body.innerHTML = rows.length
+    ? rows.map((row) => {
+      const models = Array.isArray(row.models) ? row.models : [];
+      const pills = models.slice(0, 3).map((m) => `<span class="tokenbox-model-pill">${escapeHtml(m)}</span>`).join("")
+        + (models.length > 3 ? `<span class="tokenbox-model-pill">+${models.length - 3}</span>` : "");
+      const span = row.first_date === row.last_date ? row.first_date : `${row.first_date} ~ ${row.last_date}`;
+      const shortId = String(row.session_id || "").length > 26
+        ? `${String(row.session_id).slice(0, 24)}…`
+        : String(row.session_id || "—");
+      return `<tr>
+        <td title="${escapeHtml(row.session_id || "")}"><span class="tokenbox-session-id">${escapeHtml(shortId)}</span><span class="tokenbox-sub">占比 ${Number(row.token_share || 0).toFixed(1)}%</span></td>
+        <td>${tokenboxProviderBadge(row.provider)}</td>
+        <td><div class="tokenbox-model-pills">${pills}</div></td>
+        <td>${escapeHtml(span || "—")}</td>
+        <td>${formatTokenboxNumber(row.requests)}</td>
+        <td><strong>${formatTokenboxNumber(row.total_tokens)}</strong><span class="tokenbox-sub">缓存 ${escapeHtml(row.cache_hit_rate || "0.00%")}</span></td>
+        <td>${escapeHtml(formatTokenboxCost(row.official_cost))}<span class="tokenbox-sub">${escapeHtml(row.cost_status || "")}</span></td>
+      </tr>`;
+    }).join("")
+    : '<tr><td class="tokenbox-empty" colspan="7">当前筛选范围暂无会话数据</td></tr>';
+}
+
+function buildTokenboxMarkdownBrief(snapshot) {
+  if (!snapshot) return "";
+  const t = snapshot.totals || {};
+  const c = snapshot.comparison;
+  const f = snapshot.forecast;
+  const lines = [
+    `# TokenBox 用量简报`,
+    ``,
+    `- **统计范围**：${elements.tokenboxProvider?.selectedOptions?.[0]?.textContent || "全部来源"} · ${elements.tokenboxRange?.selectedOptions?.[0]?.textContent || "自定义"}`,
+    `- **总 Token**：${formatTokenboxNumber(t.total_tokens)}（输入 ${formatTokenboxCompact(t.input_tokens)} / 输出 ${formatTokenboxCompact(t.output_tokens)} / 缓存读 ${formatTokenboxCompact(t.cache_read_tokens)}）${c?.total_tokens_pct != null ? `，较上周期 ${c.total_tokens_pct > 0 ? "+" : ""}${c.total_tokens_pct}%` : ""}`,
+    `- **官方估算成本**：${formatTokenboxCost(t.official_cost)}${c?.official_cost_pct != null ? `（较上周期 ${c.official_cost_pct > 0 ? "+" : ""}${c.official_cost_pct}%）` : ""}`,
+    `- **缓存效率**：命中率 ${t.cache_hit_rate || "0.00%"}，预计节省 ${formatTokenboxCost(t.cache_saved_estimate)}`,
+    `- **请求 / 会话**：${formatTokenboxNumber(t.requests)} 次请求 · ${formatTokenboxNumber(t.sessions)} 个会话 · ${formatTokenboxNumber(t.active_days)} 个活跃日`
+  ];
+  if (f?.basis_days > 0) {
+    lines.push(`- **月度推算**：按日均 ${formatTokenboxCompact(f.daily_burn_tokens)} 推算，30 天预计 ${formatTokenboxCompact(f.projected_30d_tokens)} Token / ${formatTokenboxCost(f.projected_30d_cost)}`);
+  }
+  if (Array.isArray(snapshot.providers) && snapshot.providers.length) {
+    lines.push(``, `## 来源分布`, ``, `| 来源 | Token | 占比 | 请求 | 缓存命中 | 官方估算 |`, `| --- | ---: | ---: | ---: | ---: | ---: |`);
+    for (const p of snapshot.providers) {
+      lines.push(`| ${p.provider} | ${formatTokenboxCompact(p.total_tokens)} | ${Number(p.token_share || 0).toFixed(1)}% | ${formatTokenboxNumber(p.requests)} | ${p.cache_hit_rate} | ${formatTokenboxCost(p.official_cost)} |`);
+    }
+  }
+  if (Array.isArray(snapshot.insights) && snapshot.insights.length) {
+    lines.push(``, `## 智能诊断`, ``);
+    for (const item of snapshot.insights) {
+      lines.push(`- **${item.title}（${item.metric}）**：${item.detail}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+function renderTokenboxTrend(daily, anomalies = []) {
   const svg = elements.tokenboxTrendChart;
   if (!svg) return;
   hideTokenboxTrendTip();
@@ -2512,6 +2615,7 @@ function renderTokenboxTrend(daily) {
     elements.tokenboxTrendLegend.style.display = metric === "tokens" ? "" : "none";
   }
   const allRows = Array.isArray(daily) ? daily : [];
+  const anomalySet = new Set((Array.isArray(anomalies) ? anomalies : []).map((a) => a.date));
   // Show up to the latest 60 active days so bars remain crisp and hoverable.
   const rows = allRows.length > 60 ? allRows.slice(allRows.length - 60) : allRows;
   activeTokenboxTrend = { rows, metric };
@@ -2550,6 +2654,7 @@ function renderTokenboxTrend(daily) {
     const cx = padL + step * idx + step / 2;
     const x = cx - barW / 2;
     let body = "";
+    let topY = padT + plotH;
     if (metric === "tokens") {
       const total = Number(row.total_tokens) || 0;
       const totalH = (total / maxVal) * plotH;
@@ -2566,18 +2671,23 @@ function renderTokenboxTrend(daily) {
         cursorY -= h;
         body += `<rect x="${x.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${color}"></rect>`;
       }
+      topY = cursorY;
     } else {
       const val = valueOf(row);
       const h = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
       const y = padT + plotH - h;
       const fill = metric === "cost" ? "#0ea5e9" : "#6366f1";
       body = `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}"></rect>`;
+      topY = y;
     }
+    const spikeDot = anomalySet.has(row.date)
+      ? `<circle cx="${cx.toFixed(1)}" cy="${Math.max(6, topY - 6).toFixed(1)}" r="3.5" fill="#f59e0b"><title>峰值异常日 ${escapeHtml(row.date)}</title></circle>`
+      : "";
     const tick = (idx % labelStride === 0 || idx === rows.length - 1)
       ? `<text class="tokenbox-trend-axis" x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${escapeHtml((row.date || "").slice(5))}</text>`
       : "";
-    const hit = `<rect class="tokenbox-trend-hit" data-tokenbox-trend-idx="${idx}" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH}"></rect>`;
-    return body + tick + hit;
+    const hit = `<rect class="tokenbox-trend-hit" data-tokenbox-trend-idx="${idx}" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH}"><title>点击下钻 ${escapeHtml(row.date || "")}</title></rect>`;
+    return body + spikeDot + tick + hit;
   }).join("");
   svg.innerHTML = gridLines + bars;
 }
@@ -2674,7 +2784,13 @@ async function saveTokenboxCustomRate(modelName, rate) {
 function clearTokenboxTables() {
   renderTokenboxDonut([]);
   renderTokenboxProviderStrip([]);
-  renderTokenboxTrend([]);
+  renderTokenboxInsights([]);
+  renderTokenboxTrend([], []);
+  renderTokenboxSessions([]);
+  [
+    elements.tokenboxTotalDelta, elements.tokenboxCostDelta,
+    elements.tokenboxCacheDelta, elements.tokenboxRequestsDelta
+  ].forEach((el) => setTokenboxDeltaBadge(el, null));
   [
     elements.tokenboxTotalTokens, elements.tokenboxOfficialCost, elements.tokenboxCacheHitRate,
     elements.tokenboxActualCost, elements.tokenboxRequests, elements.tokenboxModelCount,
@@ -2798,9 +2914,20 @@ function renderTokenboxSnapshot(snapshot) {
   }
   activeTokenboxSnapshot = snapshot;
   const totals = snapshot.totals || {};
+  const comparison = snapshot.comparison || null;
+  const forecast = snapshot.forecast || null;
   const models = Array.isArray(snapshot.models) ? snapshot.models : [];
   const daily = Array.isArray(snapshot.daily) ? snapshot.daily : [];
   const providers = Array.isArray(snapshot.providers) ? snapshot.providers : [];
+  const insights = Array.isArray(snapshot.insights) ? snapshot.insights : [];
+  const anomalies = Array.isArray(snapshot.anomalies) ? snapshot.anomalies : [];
+  const topSessions = Array.isArray(snapshot.top_sessions) ? snapshot.top_sessions : [];
+
+  const cmpTitle = comparison ? `对比上一周期 (${comparison.previous_from} ~ ${comparison.previous_to})` : "";
+  setTokenboxDeltaBadge(elements.tokenboxTotalDelta, comparison?.total_tokens_pct, { title: cmpTitle });
+  setTokenboxDeltaBadge(elements.tokenboxCostDelta, comparison?.official_cost_pct, { title: cmpTitle });
+  setTokenboxDeltaBadge(elements.tokenboxCacheDelta, comparison?.cache_hit_rate_delta_pp, { suffix: "pp", higherIsGood: true, title: cmpTitle });
+  setTokenboxDeltaBadge(elements.tokenboxRequestsDelta, comparison?.requests_pct, { title: cmpTitle });
 
   // Aggregate optional user-configured custom estimates (strictly separate from official_cost).
   let customTotalScaled = 0n;
@@ -2822,9 +2949,12 @@ function renderTokenboxSnapshot(snapshot) {
   }
   if (elements.tokenboxOfficialCost) elements.tokenboxOfficialCost.textContent = formatTokenboxCost(totals.official_cost);
   if (elements.tokenboxOfficialCostSub) {
+    const projText = forecast?.basis_days > 0 && Number(forecast.projected_30d_cost) > 0
+      ? ` · 30天推算 ${formatTokenboxCost(forecast.projected_30d_cost)}`
+      : "";
     elements.tokenboxOfficialCostSub.textContent = customCoveredCount > 0
-      ? `官方目录 · 另含 ${customCoveredCount} 个模型自定义估算 ${formatTokenboxCost(tokenboxFormatScaled(customTotalScaled))}`
-      : "按 TokenBox 价格目录估算";
+      ? `官方目录 · 另含 ${customCoveredCount} 个自定义估算 ${formatTokenboxCost(tokenboxFormatScaled(customTotalScaled))}`
+      : `按目录估算${projText}`;
   }
   if (elements.tokenboxCacheHitRate) elements.tokenboxCacheHitRate.textContent = totals.cache_hit_rate || "0.00%";
   if (elements.tokenboxCacheSavedSub) {
@@ -2861,10 +2991,12 @@ function renderTokenboxSnapshot(snapshot) {
   updateTokenboxCustomPricingButton();
 
   renderTokenboxProviderStrip(providers);
+  renderTokenboxInsights(insights);
   renderTokenboxDonut(models);
   renderTokenboxModelsTable(models);
-  renderTokenboxTrend(daily);
+  renderTokenboxTrend(daily, anomalies);
   renderTokenboxDailyTable(daily);
+  renderTokenboxSessions(topSessions);
 
   const warnings = Array.isArray(snapshot.warnings) ? snapshot.warnings : [];
   if (elements.tokenboxWarningList) {
@@ -7062,7 +7194,7 @@ function setupTokenboxEvents() {
     }
   });
 
-  // Daily trend metric switch + hover tooltip + daily table expand/collapse.
+  // Daily trend metric switch + hover tooltip + click bar to drill down into that day + daily table expand/collapse.
   elements.tokenboxView?.querySelectorAll("[data-tokenbox-trend-metric]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const metric = btn.dataset.tokenboxTrendMetric || "tokens";
@@ -7070,7 +7202,7 @@ function setupTokenboxEvents() {
       elements.tokenboxView?.querySelectorAll("[data-tokenbox-trend-metric]").forEach((el) => {
         el.classList.toggle("is-active", el === btn);
       });
-      if (activeTokenboxSnapshot) renderTokenboxTrend(activeTokenboxSnapshot.daily);
+      if (activeTokenboxSnapshot) renderTokenboxTrend(activeTokenboxSnapshot.daily, activeTokenboxSnapshot.anomalies);
     });
   });
   elements.tokenboxTrendWrap?.addEventListener("pointerover", (event) => {
@@ -7079,6 +7211,47 @@ function setupTokenboxEvents() {
     else hideTokenboxTrendTip();
   });
   elements.tokenboxTrendWrap?.addEventListener("pointerleave", () => hideTokenboxTrendTip());
+  elements.tokenboxTrendWrap?.addEventListener("click", (event) => {
+    const hit = event.target.closest?.("[data-tokenbox-trend-idx]");
+    if (!hit) return;
+    const row = activeTokenboxTrend.rows[Number(hit.dataset.tokenboxTrendIdx)];
+    if (!row?.date || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) return;
+    if (!tokenboxDrillPrev) {
+      tokenboxDrillPrev = {
+        range: elements.tokenboxRange?.value || "7",
+        from: elements.tokenboxDateFrom?.value || "",
+        to: elements.tokenboxDateTo?.value || ""
+      };
+    }
+    if (elements.tokenboxRange) elements.tokenboxRange.value = "custom";
+    if (elements.tokenboxCustomDates) elements.tokenboxCustomDates.hidden = false;
+    if (elements.tokenboxDateFrom) elements.tokenboxDateFrom.value = row.date;
+    if (elements.tokenboxDateTo) elements.tokenboxDateTo.value = row.date;
+    if (elements.tokenboxDrillText) elements.tokenboxDrillText.textContent = `当前已下钻至单日视图：${row.date}`;
+    if (elements.tokenboxDrillBanner) elements.tokenboxDrillBanner.hidden = false;
+    fastFilterReload();
+  });
+  elements.tokenboxDrillReset?.addEventListener("click", () => {
+    const prev = tokenboxDrillPrev || { range: "7", from: "", to: "" };
+    tokenboxDrillPrev = null;
+    if (elements.tokenboxRange) elements.tokenboxRange.value = prev.range;
+    if (elements.tokenboxDateFrom) elements.tokenboxDateFrom.value = prev.from;
+    if (elements.tokenboxDateTo) elements.tokenboxDateTo.value = prev.to;
+    if (elements.tokenboxCustomDates) elements.tokenboxCustomDates.hidden = prev.range !== "custom";
+    if (elements.tokenboxDrillBanner) elements.tokenboxDrillBanner.hidden = true;
+    fastFilterReload();
+  });
+  elements.tokenboxCopyBrief?.addEventListener("click", async () => {
+    if (!activeTokenboxSnapshot) return;
+    const md = buildTokenboxMarkdownBrief(activeTokenboxSnapshot);
+    try {
+      await navigator.clipboard.writeText(md);
+      setTokenboxStatus("已复制 Markdown 周期简报到剪贴板", "success");
+    } catch {
+      downloadTokenboxText(md, "tokenbox-brief.md", "text/markdown;charset=utf-8");
+      setTokenboxStatus("剪贴板不可用，已改为下载 Markdown 简报", "success");
+    }
+  });
   elements.tokenboxDailyToggle?.addEventListener("click", () => {
     tokenboxDailyExpanded = !tokenboxDailyExpanded;
     if (activeTokenboxSnapshot) renderTokenboxDailyTable(activeTokenboxSnapshot.daily);

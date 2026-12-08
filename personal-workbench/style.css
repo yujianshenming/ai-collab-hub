@@ -449,6 +449,31 @@ button { cursor: pointer; }
 .tokenbox-metric-card.is-primary::after { background: rgba(255, 255, 255, 0.16); }
 .tokenbox-metric-card.is-primary span, .tokenbox-metric-card.is-primary small { color: rgba(255, 255, 255, 0.84); }
 .tokenbox-metric-card.is-primary strong { color: #ffffff; font-size: 28px; }
+.tokenbox-metric-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tokenbox-delta { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-style: normal; font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tokenbox-delta[hidden] { display: none; }
+.tokenbox-delta.is-up { color: #b45309; background: rgba(245, 158, 11, 0.16); }
+.tokenbox-delta.is-down { color: #0f766e; background: rgba(16, 185, 129, 0.16); }
+.tokenbox-delta.is-good { color: #047857; background: rgba(16, 185, 129, 0.16); }
+.tokenbox-delta.is-bad { color: #b91c1c; background: rgba(239, 68, 68, 0.14); }
+.tokenbox-metric-card.is-primary .tokenbox-delta { color: #ffffff; background: rgba(255, 255, 255, 0.22); }
+.tokenbox-drill-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: 1680px; margin: 0 auto 12px; padding: 8px 12px; color: var(--accent-strong); background: var(--accent-light); border: 1px solid rgba(13, 148, 136, 0.28); border-radius: 10px; font-size: 12px; font-weight: 600; }
+.tokenbox-drill-banner[hidden] { display: none; }
+.tokenbox-insights { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; max-width: 1680px; margin: 0 auto 14px; }
+.tokenbox-insights:empty { display: none; }
+.tokenbox-insight-card { padding: 11px 13px; background: var(--bg-surface); border: 1px solid var(--border-color); border-left: 3px solid var(--accent-strong); border-radius: 11px; box-shadow: var(--shadow-sm); }
+.tokenbox-insight-card[data-kind="positive"] { border-left-color: #10b981; }
+.tokenbox-insight-card[data-kind="opportunity"] { border-left-color: #6366f1; }
+.tokenbox-insight-card[data-kind="warning"] { border-left-color: #f59e0b; }
+.tokenbox-insight-card[data-kind="info"] { border-left-color: #0ea5e9; }
+.tokenbox-insight-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.tokenbox-insight-head strong { font-size: 12px; color: var(--text-primary); }
+.tokenbox-insight-metric { padding: 1px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; color: var(--text-secondary); background: var(--bg-sunken); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tokenbox-insight-card p { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.48; }
+.tokenbox-sessions-panel { max-width: 1680px; margin: 14px auto 0; }
+.tokenbox-session-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-primary); }
+.tokenbox-model-pills { display: flex; flex-wrap: wrap; gap: 4px; max-width: 280px; }
+.tokenbox-model-pill { padding: 1px 6px; background: var(--bg-sunken); border: 1px solid var(--border-color); border-radius: 6px; font-size: 10px; color: var(--text-secondary); white-space: nowrap; }
 .tokenbox-metric-card.is-clickable { cursor: pointer; }
 .tokenbox-metric-card.is-clickable.is-active { border-color: var(--accent-strong); box-shadow: 0 0 0 2px rgba(13, 148, 136, 0.22); }
 

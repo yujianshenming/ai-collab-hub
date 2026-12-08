@@ -375,7 +375,7 @@ load(false);
 </body>
 </html>`;
 
-async function runCliJson(core, args) {
+async function runCliOutput(core, args, mode = "json") {
   const filter = {};
   const providerIdx = args.indexOf("--provider");
   if (providerIdx >= 0 && args[providerIdx + 1]) filter.provider = args[providerIdx + 1];
@@ -393,7 +393,48 @@ async function runCliJson(core, args) {
   }
   const scan = args.includes("--scan");
   const res = scan ? await core.refresh_dashboard({ filter }) : await core.get_dashboard({ filter });
-  console.log(JSON.stringify(res, null, 2));
+  if (mode === "json") {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  const d = res.dashboard || {};
+  const t = d.totals || {};
+  const fmtN = (v) => new Intl.NumberFormat("en-US").format(Number(v) || 0);
+  const fmtC = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return "—";
+    if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return fmtN(n);
+  };
+  const lines = [
+    `# TokenBox 终端简报（数据截至 ${d.data_as_of || "—"}）`,
+    `总 Token: ${fmtN(t.total_tokens)} (${fmtC(t.total_tokens)}) | 官方估算: $${Number(t.official_cost || 0).toFixed(2)} | 缓存命中: ${t.cache_hit_rate} (省 $${Number(t.cache_saved_estimate || 0).toFixed(2)})`,
+    `请求: ${fmtN(t.requests)} | 会话: ${fmtN(t.sessions)} | 活跃天: ${fmtN(t.active_days)} | 模型: ${fmtN(t.model_count)} (未定价 ${fmtN(t.unknown_model_count)})`
+  ];
+  if (d.forecast?.basis_days) {
+    lines.push(`30天推算: ${fmtC(d.forecast.projected_30d_tokens)} Token / $${Number(d.forecast.projected_30d_cost || 0).toFixed(2)} (日均 ${fmtC(d.forecast.daily_burn_tokens)})`);
+  }
+  if (d.providers?.length) {
+    lines.push("", "[来源分布]");
+    for (const p of d.providers) {
+      lines.push(`  - ${p.provider.padEnd(12)} ${fmtC(p.total_tokens).padStart(8)} (${String(p.token_share.toFixed(1)).padStart(5)}%) | 命中 ${p.cache_hit_rate.padStart(6)} | $${Number(p.official_cost || 0).toFixed(2)}`);
+    }
+  }
+  if (d.top_sessions?.length) {
+    lines.push("", "[Top 5 高消耗会话]");
+    for (const s of d.top_sessions.slice(0, 5)) {
+      lines.push(`  - ${s.provider.padEnd(11)} ${s.session_id.slice(0, 24).padEnd(24)} ${fmtC(s.total_tokens).padStart(8)} (${s.token_share.toFixed(1)}%) | 命中 ${s.cache_hit_rate} | $${Number(s.official_cost || 0).toFixed(2)}`);
+    }
+  }
+  if (d.insights?.length) {
+    lines.push("", "[智能诊断]");
+    for (const item of d.insights) {
+      lines.push(`  * ${item.title} [${item.metric}]: ${item.detail}`);
+    }
+  }
+  console.log(lines.join("\n"));
 }
 
 async function startServer({ port = DEFAULT_PORT, open = true, userDataRoot = defaultUserDataRoot(), homeDir = os.homedir(), hermesDbPath = process.env.PERSONAL_WORKBENCH_HERMES_DB || defaultHermesDbPath() } = {}) {
@@ -464,13 +505,13 @@ async function startServer({ port = DEFAULT_PORT, open = true, userDataRoot = de
 async function main() {
   const args = process.argv.slice(2);
   const userDataRoot = defaultUserDataRoot();
-  if (args.includes("--json")) {
+  if (args.includes("--json") || args.includes("--summary")) {
     const core = createTokenboxCore({
       dataDir: path.join(userDataRoot, "tokenbox"),
       homeDir: os.homedir(),
       hermesDbPath: process.env.PERSONAL_WORKBENCH_HERMES_DB || defaultHermesDbPath()
     });
-    await runCliJson(core, args);
+    await runCliOutput(core, args, args.includes("--summary") ? "summary" : "json");
     return;
   }
   const portIdx = args.indexOf("--port");

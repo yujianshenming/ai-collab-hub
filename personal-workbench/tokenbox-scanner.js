@@ -34,14 +34,31 @@ class JsonNumber {
   }
 }
 
-function parseJson(line) {
-  return JSON.parse(utf8.decode(line), (key, value, context) => {
+const DISCOVER_CONCURRENCY = 32;
+function parseJsonText(text) {
+  return JSON.parse(text, (key, value, context) => {
     if (!key.isWellFormed() || (typeof value === "string" && !value.isWellFormed())) {
       throw new Error("Invalid JSON Unicode");
     }
     // Preserve serde's integer/float distinction and exact u64 digits for hashing.
     return typeof value === "number" ? new JsonNumber(value, context.source) : value;
   });
+}
+
+function isBlankLine(line) {
+  for (let i = 0; i < line.length; i++) {
+    const b = line[i];
+    if (b !== 32 && b !== 9 && b !== 10 && b !== 12 && b !== 13) return false;
+  }
+  return true;
+}
+
+function isRelevantLine(provider, text) {
+  if (provider === "codex") {
+    return text.includes("token_count") || text.includes("session_meta") || text.includes("turn_context");
+  }
+  if (provider === "claude_code") return text.includes("usage");
+  return text.includes("turn_completed");
 }
 
 function normalizeProvider(provider) {
@@ -142,7 +159,7 @@ function codexUsage(bucket) {
   return Object.values(fields).includes(null) ? null : fields;
 }
 
-function parseCodex(value, sourceHash, offset, cursor, canonical) {
+function parseCodex(value, sourceHash, offset, cursor) {
   const type = string(at(value, "type"));
   if (type === null) return null;
   const payload = at(value, "payload") === undefined ? value : at(value, "payload");
@@ -174,6 +191,7 @@ function parseCodex(value, sourceHash, offset, cursor, canonical) {
   }
   cursor.last_cumulative = current;
   if (COUNTERS.every((key) => delta[key] === 0)) return null;
+  const canonical = canonicalJson(value);
   return {
     event_id: eventId("codex", sourceHash, offset, canonical),
     provider: "codex",
@@ -212,7 +230,7 @@ function claudeUsage(value) {
   return { input, output, read, write, five: five + (write - split), hour, context };
 }
 
-function parseClaude(value, sourceHash, offset, cursor, canonical, usage) {
+function parseClaude(value, sourceHash, offset, cursor, usage) {
   if (!usage || (usage.input === 0 && usage.output === 0 && usage.read === 0 && usage.write === 0)) return null;
   const model = at(value, "message", "model");
   const session = string(at(value, "sessionId")) ?? string(at(value, "session_id"))
@@ -224,7 +242,7 @@ function parseClaude(value, sourceHash, offset, cursor, canonical, usage) {
   if (requestId !== null) cursor.request_id = requestId;
   return {
     event_id: messageId !== null ? keyedId("claude_code", session ?? sourceHash, messageId)
-      : eventId("claude_code", sourceHash, offset, canonical),
+      : eventId("claude_code", sourceHash, offset, canonicalJson(value)),
     provider: "claude_code",
     timestamp: string(at(value, "timestamp")) ?? "",
     session_id: session ?? `${sourceHash}:session:${offset}`,
@@ -310,20 +328,39 @@ function readJsonl(provider, bytes, sourceHash, previous, audit, meta) {
     const lineOffset = offset;
     const line = bytes.subarray(offset, end > offset && bytes[end - 1] === 13 ? end - 1 : end);
     offset = end + 1;
-    if (line.every((byte) => byte === 32 || byte === 9 || byte === 10 || byte === 12 || byte === 13)) continue;
-    let value;
-    let canonical;
+    if (isBlankLine(line)) continue;
+    let text;
     try {
-      value = parseJson(line);
-      canonical = canonicalJson(value);
+      text = utf8.decode(line);
+    } catch {
+      ignored += 1;
+      continue;
+    }
+    const relevant = isRelevantLine(provider, text);
+    let value;
+    try {
+      if (!relevant) {
+        // Non-usage lines (~95% of log volume) only need JSON syntax + surrogate validation;
+        // skip JsonNumber wrapping and expensive canonicalJson key sorting.
+        if (text.includes("\\u") || text.includes("\\U")) parseJsonText(text);
+        else JSON.parse(text);
+        continue;
+      }
+      value = parseJsonText(text);
     } catch {
       ignored += 1;
       continue;
     }
     const usage = provider === "claude_code" ? claudeUsage(value) : null;
-    const parsed = provider === "codex" ? parseCodex(value, sourceHash, lineOffset, cursor, canonical)
-      : provider === "claude_code" ? parseClaude(value, sourceHash, lineOffset, cursor, canonical, usage)
-        : parseGrok(value, sourceHash, lineOffset, meta);
+    let parsed;
+    try {
+      parsed = provider === "codex" ? parseCodex(value, sourceHash, lineOffset, cursor)
+        : provider === "claude_code" ? parseClaude(value, sourceHash, lineOffset, cursor, usage)
+          : parseGrok(value, sourceHash, lineOffset, meta);
+    } catch {
+      ignored += 1;
+      continue;
+    }
     const found = parsed == null ? [] : Array.isArray(parsed) ? parsed : [parsed];
     for (const event of found) {
       if (audit) {
@@ -364,65 +401,100 @@ async function discoverLogFiles(homeDir, provider, options = {}) {
   }
   const files = [];
   const warnings = [];
-  const warn = (family, reason) => warnings.push(`${LABELS[family]} log discovery: ${reason}`);
-  async function directory(target, family) {
-    try {
-      const stat = await fs.lstat(target);
-      if (stat.isSymbolicLink()) { warn(family, "symbolic link skipped"); return false; }
-      if (!stat.isDirectory()) { warn(family, "not a directory"); return false; }
-      return true;
-    } catch (error) {
-      warn(family, error.code === "ENOENT" ? "log directory not found" : "directory unavailable");
-      return false;
-    }
+  async function runPool(tasks, worker) {
+    let index = 0;
+    const count = Math.min(DISCOVER_CONCURRENCY, tasks.length);
+    await Promise.all(Array.from({ length: count }, async () => {
+      while (index < tasks.length) {
+        const item = tasks[index++];
+        await worker(item);
+      }
+    }));
   }
-  async function walk(target, family, only) {
-    if (!await directory(target, family)) return;
-    let entries;
-    try {
-      entries = await fs.readdir(target, { withFileTypes: true });
-    } catch {
-      warn(family, "directory unavailable");
-      return;
+  async function discoverFamily(family) {
+    const familyFiles = [];
+    const familyWarnings = [];
+    const warn = (reason) => familyWarnings.push(`${LABELS[family]} log discovery: ${reason}`);
+    async function directory(target) {
+      try {
+        const stat = await fs.lstat(target);
+        if (stat.isSymbolicLink()) { warn("symbolic link skipped"); return false; }
+        if (!stat.isDirectory()) { warn("not a directory"); return false; }
+        return true;
+      } catch (error) {
+        warn(error.code === "ENOENT" ? "log directory not found" : "directory unavailable");
+        return false;
+      }
     }
-    entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const child = path.join(target, entry.name);
-      if (entry.isDirectory()) await walk(child, family, only);
-      else if (entry.isFile() && path.extname(entry.name) === ".jsonl" && (!only || entry.name === only)) {
+    if (family === "hermes") {
+      const dbPath = options.hermesDbPath;
+      if (typeof dbPath !== "string" || !dbPath || !path.isAbsolute(dbPath)) {
+        return { files: familyFiles, warnings: familyWarnings };
+      }
+      try {
+        const stat = await fs.lstat(dbPath);
+        if (stat.isFile() && !stat.isSymbolicLink()) familyFiles.push({ path: dbPath, provider: "hermes", kind: "hermes" });
+        else warn("state database is not a regular file");
+      } catch (error) {
+        if (error.code !== "ENOENT") warn("state database unavailable");
+      }
+      return { files: familyFiles, warnings: familyWarnings };
+    }
+    const layout = LOG_LAYOUT[family];
+    if (!await directory(homeDir)) return { files: familyFiles, warnings: familyWarnings };
+    const parent = path.join(homeDir, layout.parent);
+    if (!await directory(parent)) return { files: familyFiles, warnings: familyWarnings };
+    const rootDir = path.join(parent, layout.folder);
+    if (!await directory(rootDir)) return { files: familyFiles, warnings: familyWarnings };
+
+    // Bounded concurrent BFS walk over subdirectories + file lstats for 10x+ faster discovery.
+    const pendingDirs = [rootDir];
+    const candidateFiles = [];
+    while (pendingDirs.length) {
+      const batch = pendingDirs.splice(0, DISCOVER_CONCURRENCY);
+      await Promise.all(batch.map(async (dir) => {
+        let entries;
+        try {
+          entries = await fs.readdir(dir, { withFileTypes: true });
+        } catch {
+          warn("directory unavailable");
+          return;
+        }
+        const subdirs = [];
+        for (const entry of entries) {
+          if (entry.isSymbolicLink()) continue;
+          const child = path.join(dir, entry.name);
+          if (entry.isDirectory()) subdirs.push(child);
+          else if (entry.isFile() && path.extname(entry.name) === ".jsonl" && (!layout.only || entry.name === layout.only)) {
+            candidateFiles.push({ child, parentName: path.basename(dir) });
+          }
+        }
+        if (subdirs.length) {
+          await runPool(subdirs, async (sub) => {
+            if (await directory(sub)) pendingDirs.push(sub);
+          });
+        }
+      }));
+    }
+    if (candidateFiles.length) {
+      await runPool(candidateFiles, async ({ child, parentName }) => {
         try {
           const stat = await fs.lstat(child);
           if (stat.isFile() && !stat.isSymbolicLink()) {
-            // A Grok updates.jsonl lives in its own session directory.
-            if (family === "grok") files.push({ path: child, provider: family, meta: { session_id: path.basename(target) } });
-            else files.push({ path: child, provider: family });
+            if (family === "grok") familyFiles.push({ path: child, provider: family, meta: { session_id: parentName } });
+            else familyFiles.push({ path: child, provider: family });
           }
         } catch {
-          warn(family, "log file unavailable");
+          warn("log file unavailable");
         }
-      }
+      });
     }
+    return { files: familyFiles, warnings: familyWarnings };
   }
-  for (const family of families) {
-    if (family === "hermes") {
-      const dbPath = options.hermesDbPath;
-      if (typeof dbPath !== "string" || !dbPath || !path.isAbsolute(dbPath)) continue;
-      try {
-        const stat = await fs.lstat(dbPath);
-        if (stat.isFile() && !stat.isSymbolicLink()) files.push({ path: dbPath, provider: "hermes", kind: "hermes" });
-        else warn("hermes", "state database is not a regular file");
-      } catch (error) {
-        // Hermes simply not being installed is normal; anything else is worth surfacing.
-        if (error.code !== "ENOENT") warn("hermes", "state database unavailable");
-      }
-      continue;
-    }
-    const layout = LOG_LAYOUT[family];
-    if (!await directory(homeDir, family)) continue;
-    const parent = path.join(homeDir, layout.parent);
-    if (!await directory(parent, family)) continue;
-    await walk(path.join(parent, layout.folder), family, layout.only);
+  const perFamily = await Promise.all(families.map((family) => discoverFamily(family)));
+  for (const part of perFamily) {
+    files.push(...part.files);
+    warnings.push(...part.warnings);
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { files, warnings };

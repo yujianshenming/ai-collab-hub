@@ -117,16 +117,35 @@ function createPricingEngine(
     prefix: stringField(alias.prefix, 'alias prefix'),
     model: stringField(alias.model, 'alias model'),
   }));
+  const resolveCache = new Map();
+  const MAX_RESOLVE_CACHE = 4096;
+
+  function resolvePrepared(rawModel) {
+    stringField(rawModel, 'rawModel');
+    let hit = resolveCache.get(rawModel);
+    if (hit === undefined) {
+      let normalized = exactAliases.get(rawModel);
+      if (normalized === undefined) {
+        for (let i = 0; i < prefixAliases.length; i++) {
+          if (rawModel.startsWith(prefixAliases[i].prefix)) {
+            normalized = prefixAliases[i].model;
+            break;
+          }
+        }
+        if (normalized === undefined) normalized = rawModel;
+      }
+      hit = { raw: rawModel, normalized, prepared: entries.get(normalized) ?? null };
+      if (resolveCache.size < MAX_RESOLVE_CACHE) resolveCache.set(rawModel, hit);
+    }
+    return hit;
+  }
 
   function resolve(rawModel) {
-    stringField(rawModel, 'rawModel');
-    const normalized = exactAliases.get(rawModel)
-      ?? prefixAliases.find((alias) => rawModel.startsWith(alias.prefix))?.model
-      ?? rawModel;
-    const found = entries.get(normalized)?.price;
+    const hit = resolvePrepared(rawModel);
+    const found = hit.prepared?.price;
     return {
-      raw: rawModel,
-      normalized,
+      raw: hit.raw,
+      normalized: hit.normalized,
       // Match Rust's cloned PriceEntry without exposing internal BigInts or
       // allowing a consumer to mutate the engine's price snapshot.
       price: found ? { ...found, long_context: found.long_context ? { ...found.long_context } : null } : null,
@@ -134,11 +153,11 @@ function createPricingEngine(
   }
 
   function priceEvent(event) {
-    const identity = resolve(event.model_raw);
-    const prepared = entries.get(identity.normalized);
+    const hit = resolvePrepared(event.model_raw);
+    const prepared = hit.prepared;
     const result = {
-      model_raw: identity.raw,
-      model_normalized: identity.normalized,
+      model_raw: hit.raw,
+      model_normalized: hit.normalized,
       official_cost: null,
       actual_cost: null,
       cost_status: '未定价',
@@ -147,15 +166,20 @@ function createPricingEngine(
     };
     if (!prepared) return result;
 
-    const counts = Object.fromEntries(TOKEN_TYPES.map((type) => [
-      type, tokenCount(event[`${type}_tokens`] ?? 0, `${type}_tokens`),
-    ]));
+    const cInput = tokenCount(event.input_tokens ?? 0, 'input_tokens');
+    const cCacheRead = tokenCount(event.cache_read_tokens ?? 0, 'cache_read_tokens');
+    const cCacheWrite = tokenCount(event.cache_write_tokens ?? 0, 'cache_write_tokens');
+    const cCacheWrite5m = tokenCount(event.cache_write_5m_tokens ?? 0, 'cache_write_5m_tokens');
+    const cCacheWrite1h = tokenCount(event.cache_write_1h_tokens ?? 0, 'cache_write_1h_tokens');
+    const cOutput = tokenCount(event.output_tokens ?? 0, 'output_tokens');
     const contextTokens = event.context_tokens == null
-      ? counts.input + counts.cache_read + counts.cache_write
+      ? cInput + cCacheRead + cCacheWrite
       : tokenCount(event.context_tokens, 'context_tokens');
     const { price, rates, rule } = prepared;
     const longRule = rule && contextTokens > rule.threshold_tokens ? rule : null;
-    result.cost_status = longRule && MULTIPLIER_FIELDS.some((field) => longRule[field] == null)
+    result.cost_status = longRule
+      && (longRule.input_multiplier == null || longRule.cache_read_multiplier == null
+        || longRule.cache_write_multiplier == null || longRule.output_multiplier == null)
       ? '长上下文价格待确认' : '官方估算';
     result.price_source = price.source_url;
 
@@ -164,10 +188,9 @@ function createPricingEngine(
     // not from already-rounded lines. Unit prices retain the exact product.
     const amountDenominator = SCALE * TOKENS_PER_MILLION;
     let totalNumerator = 0n;
-    function pushLine(type, tokens) {
+    function pushLine(type, tokens, multField) {
       if (tokens <= 0n) return;
-      const field = type.startsWith('cache_write') ? 'cache_write_multiplier' : `${type}_multiplier`;
-      const unitPrice = rates[type] * (longRule?.[field] ?? SCALE);
+      const unitPrice = rates[type] * (longRule?.[multField] ?? SCALE);
       const numerator = tokens * unitPrice;
       const jsonTokens = Number(tokens);
       tokenCount(jsonTokens, `${type}_tokens`);
@@ -180,18 +203,18 @@ function createPricingEngine(
       totalNumerator += numerator;
     }
 
-    pushLine('input', counts.input);
-    pushLine('cache_read', counts.cache_read);
-    pushLine('cache_write_5m', counts.cache_write_5m);
-    pushLine('cache_write_1h', counts.cache_write_1h);
-    const durationTokens = counts.cache_write_5m + counts.cache_write_1h;
+    pushLine('input', cInput, 'input_multiplier');
+    pushLine('cache_read', cCacheRead, 'cache_read_multiplier');
+    pushLine('cache_write_5m', cCacheWrite5m, 'cache_write_multiplier');
+    pushLine('cache_write_1h', cCacheWrite1h, 'cache_write_multiplier');
+    const durationTokens = cCacheWrite5m + cCacheWrite1h;
     if (durationTokens === 0n) {
-      pushLine('cache_write', counts.cache_write);
-    } else if (counts.cache_write > durationTokens) {
+      pushLine('cache_write', cCacheWrite, 'cache_write_multiplier');
+    } else if (cCacheWrite > durationTokens) {
       // Combined totals in older logs can exceed the supplied duration split.
-      pushLine('cache_write', counts.cache_write - durationTokens);
+      pushLine('cache_write', cCacheWrite - durationTokens, 'cache_write_multiplier');
     }
-    pushLine('output', counts.output);
+    pushLine('output', cOutput, 'output_multiplier');
     result.official_cost = formatAmount(roundedQuotient(totalNumerator, amountDenominator));
     return result;
   }

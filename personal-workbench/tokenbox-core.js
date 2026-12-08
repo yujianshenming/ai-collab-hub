@@ -220,82 +220,458 @@ function effectiveRelay(records, engine) {
   const unscoped = new Set(records.filter(r => !r.provider).map(r => keyOf(r.date, engine.resolve(r.model_raw).normalized)));
   return records.filter(r => !r.provider || !unscoped.has(keyOf(r.date, engine.resolve(r.model_raw).normalized)));
 }
-function dashboardView(snapshot, filter, engine, warnings = [], priceCache = null) {
+function addCalendarDays(ymd, deltaDays) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+function diffCalendarDays(fromYmd, toYmd) {
+  const [y1, m1, d1] = fromYmd.split('-').map(Number);
+  const [y2, m2, d2] = toYmd.split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+function lowerBoundDate(items, target) {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (items[mid].date < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function upperBoundDate(items, target) {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (items[mid].date <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function compactTokensLabel(value) {
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return String(value);
+}
+function formatUsdShort(amountStr) {
+  const num = Number(amountStr);
+  if (!Number.isFinite(num)) return `$${amountStr}`;
+  if (num >= 1000) return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `$${num.toFixed(num >= 1 ? 2 : 4)}`;
+}
+
+// Build an immutable in-memory OLAP rollup cube (date x provider x model) +
+// session cube + per-model inverted index ONCE per snapshot. Subsequent
+// dashboard / reconciliation / evidence queries run in sub-millisecond time
+// instead of linearly scanning 30k+ raw events.
+function buildLedgerIndex(snapshot, engine, priceCache) {
   const identityCache = new Map();
   const resolveCached = raw => {
     let hit = identityCache.get(raw);
     if (!hit) { hit = engine.resolve(raw); identityCache.set(raw, hit); }
     return hit;
   };
-  const getPriced = event => {
-    if (priceCache) {
-      const hit = priceCache.get(event);
-      if (hit) return hit;
-    }
-    const price = engine.priceEvent(event);
-    const entry = {
-      official_cost: price.official_cost,
-      cost_status: price.cost_status,
-      price_source: price.price_source,
-      costScaled: price.official_cost != null ? parseAmount(price.official_cost) : 0n,
-      savedScaled: cacheSavingsScaled(event, resolveCached(event.model_raw))
-    };
-    if (priceCache) priceCache.set(event, entry);
-    return entry;
+  const sessionIntern = new Map();
+  const reqPairIntern = new Map();
+  const cellMap = new Map();
+  const sessionCellMap = new Map();
+  const eventsByModel = new Map();
+  const internSession = id => {
+    let idx = sessionIntern.get(id);
+    if (idx === undefined) { idx = sessionIntern.size; sessionIntern.set(id, idx); }
+    return idx;
   };
-  const filterModelNormalized = filter.model ? resolveCached(filter.model).normalized : null;
-  const events = snapshot.events.filter(event => {
-    if (filter.provider && event.provider !== filter.provider) return false;
-    const date = eventTiming(event).date;
-    if (filter.from && date < filter.from) return false;
-    if (filter.to && date > filter.to) return false;
-    if (filterModelNormalized && resolveCached(event.model_raw).normalized !== filterModelNormalized) return false;
-    return true;
-  });
-  const records = effectiveRelay(snapshot.relay.filter(record => matches(record, filter, engine, true, filterModelNormalized)), engine);
-  const priceByEvent = new Map();
-  const priced = new Array(events.length);
+  const internReqPair = (sidInt, requestId) => {
+    const key = `${sidInt}|${requestId}`;
+    let idx = reqPairIntern.get(key);
+    if (idx === undefined) { idx = reqPairIntern.size; reqPairIntern.set(key, idx); }
+    return idx;
+  };
+
+  const events = snapshot.events;
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
-    const entry = getPriced(event);
-    priceByEvent.set(event, entry);
-    priced[i] = entry;
-  }
-  const aggregate = rows => {
-    const prices = new Array(rows.length);
-    let costScaled = 0n;
-    let savedScaled = 0n;
-    const sessions = new Set();
-    for (let i = 0; i < rows.length; i++) {
-      const event = rows[i];
-      const entry = priceByEvent.get(event);
-      prices[i] = entry;
-      costScaled += entry.costScaled;
-      savedScaled += entry.savedScaled;
-      sessions.add(event.session_id);
+    const timing = eventTiming(event);
+    const date = timing.date;
+    const ms = timing.ms;
+    const identity = resolveCached(event.model_raw);
+    const model = identity.normalized;
+    let entry = priceCache?.get(event);
+    if (!entry) {
+      const price = engine.priceEvent(event);
+      entry = {
+        official_cost: price.official_cost,
+        cost_status: price.cost_status,
+        price_source: price.price_source,
+        costScaled: price.official_cost != null ? parseAmount(price.official_cost) : 0n,
+        savedScaled: cacheSavingsScaled(event, identity)
+      };
+      if (priceCache) priceCache.set(event, entry);
     }
-    const tokens = tokenTotals(rows);
+
+    const sidInt = internSession(event.session_id);
+    const explicitReq = Number.isSafeInteger(event.requests) ? event.requests : null;
+    const reqPairInt = explicitReq === null ? internReqPair(sidInt, event.request_id) : -1;
+    const total = event.input_tokens + event.output_tokens + event.cache_write_tokens + event.cache_read_tokens;
+
+    // 1. OLAP cell: (date, provider, model_normalized)
+    const cKey = `${date}\0${event.provider}\0${model}`;
+    let cell = cellMap.get(cKey);
+    if (!cell) {
+      cell = {
+        date,
+        provider: event.provider,
+        model,
+        priceSource: entry.price_source,
+        rawAliasSet: new Set(),
+        input: 0,
+        output: 0,
+        cacheWrite: 0,
+        cacheRead: 0,
+        total: 0,
+        eventCount: 0,
+        explicitRequests: 0,
+        officialCostScaled: 0n,
+        cacheSavedScaled: 0n,
+        hasUnpriced: false,
+        hasLongContextPending: false,
+        latestMs: -Infinity,
+        latestTs: null,
+        sessionSet: new Set(),
+        reqPairSet: new Set(),
+        sourceHashSet: new Set()
+      };
+      cellMap.set(cKey, cell);
+    }
+    cell.rawAliasSet.add(event.model_raw);
+    cell.input += event.input_tokens;
+    cell.output += event.output_tokens;
+    cell.cacheWrite += event.cache_write_tokens;
+    cell.cacheRead += event.cache_read_tokens;
+    cell.total += total;
+    cell.eventCount++;
+    if (explicitReq !== null) cell.explicitRequests += explicitReq;
+    else cell.reqPairSet.add(reqPairInt);
+    cell.officialCostScaled += entry.costScaled;
+    cell.cacheSavedScaled += entry.savedScaled;
+    if (entry.official_cost == null) cell.hasUnpriced = true;
+    else if (entry.cost_status === '长上下文价格待确认') cell.hasLongContextPending = true;
+    if (ms > cell.latestMs) { cell.latestMs = ms; cell.latestTs = event.timestamp; }
+    cell.sessionSet.add(sidInt);
+    cell.sourceHashSet.add(event.source_file_hash);
+
+    // 2. Session cell: (date, provider, session_id)
+    const sKey = `${date}\0${event.provider}\0${sidInt}`;
+    let sCell = sessionCellMap.get(sKey);
+    if (!sCell) {
+      sCell = {
+        date,
+        provider: event.provider,
+        sessionId: event.session_id,
+        sidInt,
+        modelSet: new Set(),
+        input: 0,
+        output: 0,
+        cacheWrite: 0,
+        cacheRead: 0,
+        total: 0,
+        explicitRequests: 0,
+        reqPairSet: new Set(),
+        officialCostScaled: 0n,
+        hasUnpriced: false
+      };
+      sessionCellMap.set(sKey, sCell);
+    }
+    sCell.modelSet.add(model);
+    sCell.input += event.input_tokens;
+    sCell.output += event.output_tokens;
+    sCell.cacheWrite += event.cache_write_tokens;
+    sCell.cacheRead += event.cache_read_tokens;
+    sCell.total += total;
+    if (explicitReq !== null) sCell.explicitRequests += explicitReq;
+    else sCell.reqPairSet.add(reqPairInt);
+    sCell.officialCostScaled += entry.costScaled;
+    if (entry.official_cost == null) sCell.hasUnpriced = true;
+
+    // 3. Inverted index for O(1) model evidence lookup
+    let mList = eventsByModel.get(model);
+    if (!mList) { mList = []; eventsByModel.set(model, mList); }
+    mList.push(event);
+  }
+
+  const cells = [];
+  for (const cell of cellMap.values()) {
+    cells.push({
+      date: cell.date,
+      provider: cell.provider,
+      model: cell.model,
+      priceSource: cell.priceSource,
+      rawAliases: [...cell.rawAliasSet].sort(compare),
+      input: cell.input,
+      output: cell.output,
+      cacheWrite: cell.cacheWrite,
+      cacheRead: cell.cacheRead,
+      total: cell.total,
+      eventCount: cell.eventCount,
+      explicitRequests: cell.explicitRequests,
+      officialCostScaled: cell.officialCostScaled,
+      cacheSavedScaled: cell.cacheSavedScaled,
+      hasUnpriced: cell.hasUnpriced,
+      hasLongContextPending: cell.hasLongContextPending,
+      latestMs: cell.latestMs,
+      latestTs: cell.latestTs,
+      sessionIds: Int32Array.from(cell.sessionSet),
+      reqPairIds: Int32Array.from(cell.reqPairSet),
+      sourceFileHashes: [...cell.sourceHashSet].sort(compare)
+    });
+  }
+  cells.sort((a, b) => compare(a.date, b.date) || compare(a.provider, b.provider) || compare(a.model, b.model));
+
+  const sessionCells = [];
+  for (const sc of sessionCellMap.values()) {
+    sessionCells.push({
+      date: sc.date,
+      provider: sc.provider,
+      sessionId: sc.sessionId,
+      sidInt: sc.sidInt,
+      models: [...sc.modelSet].sort(compare),
+      input: sc.input,
+      output: sc.output,
+      cacheWrite: sc.cacheWrite,
+      cacheRead: sc.cacheRead,
+      total: sc.total,
+      explicitRequests: sc.explicitRequests,
+      reqPairIds: Int32Array.from(sc.reqPairSet),
+      officialCostScaled: sc.officialCostScaled,
+      hasUnpriced: sc.hasUnpriced
+    });
+  }
+  sessionCells.sort((a, b) => compare(a.date, b.date) || compare(a.provider, b.provider) || (a.sidInt - b.sidInt));
+
+  const sortEvidenceEvents = list => list.sort((a, b) => {
+    const left = eventTiming(a).ms;
+    const right = eventTiming(b).ms;
+    return compare(Number.isFinite(right) ? right : -Infinity, Number.isFinite(left) ? left : -Infinity)
+      || compare(a.event_id, b.event_id);
+  });
+  for (const list of eventsByModel.values()) sortEvidenceEvents(list);
+
+  // Reusable O(1)-reset stamp arrays for zero-allocation exact cardinality counting.
+  const sessionStamp = new Int32Array(Math.max(1, sessionIntern.size));
+  const reqStamp = new Int32Array(Math.max(1, reqPairIntern.size));
+  let stampGen = 0;
+  function nextGen() {
+    stampGen += 1;
+    if (stampGen >= 2147483640) {
+      sessionStamp.fill(0);
+      reqStamp.fill(0);
+      stampGen = 1;
+    }
+    return stampGen;
+  }
+  function countDistinctSessions(cellList) {
+    const g = nextGen();
+    let count = 0;
+    for (let i = 0; i < cellList.length; i++) {
+      const arr = cellList[i].sessionIds;
+      for (let j = 0; j < arr.length; j++) {
+        const id = arr[j];
+        if (sessionStamp[id] !== g) { sessionStamp[id] = g; count++; }
+      }
+    }
+    return count;
+  }
+  function countDistinctRequests(cellList) {
+    const g = nextGen();
+    let total = 0;
+    for (let i = 0; i < cellList.length; i++) {
+      total += cellList[i].explicitRequests;
+      const arr = cellList[i].reqPairIds;
+      for (let j = 0; j < arr.length; j++) {
+        const id = arr[j];
+        if (reqStamp[id] !== g) { reqStamp[id] = g; total++; }
+      }
+    }
+    return total;
+  }
+
+  return {
+    cells,
+    sessionCells,
+    eventsByModel,
+    countDistinctSessions,
+    countDistinctRequests,
+    sliceCells(filter, modelNormalized) {
+      const lo = filter.from ? lowerBoundDate(cells, filter.from) : 0;
+      const hi = filter.to ? upperBoundDate(cells, filter.to) : cells.length;
+      const out = [];
+      for (let i = lo; i < hi; i++) {
+        const c = cells[i];
+        if (filter.provider && c.provider !== filter.provider) continue;
+        if (modelNormalized && c.model !== modelNormalized) continue;
+        out.push(c);
+      }
+      return out;
+    },
+    sliceSessionCells(filter, modelNormalized) {
+      const lo = filter.from ? lowerBoundDate(sessionCells, filter.from) : 0;
+      const hi = filter.to ? upperBoundDate(sessionCells, filter.to) : sessionCells.length;
+      const out = [];
+      for (let i = lo; i < hi; i++) {
+        const sc = sessionCells[i];
+        if (filter.provider && sc.provider !== filter.provider) continue;
+        if (modelNormalized && !sc.models.includes(modelNormalized)) continue;
+        out.push(sc);
+      }
+      return out;
+    }
+  };
+}
+
+function cellCostStatus(hasUnpriced, hasLongContextPending, total = false) {
+  if (hasUnpriced) return total ? '部分模型未定价' : '未定价模型';
+  if (hasLongContextPending) return '长上下文价格待确认';
+  return '官方估算';
+}
+
+function pctDelta(current, previous) {
+  if (!previous) return null;
+  return Number(((100 * (current - previous)) / previous).toFixed(1));
+}
+
+function buildDiagnostics({ totals, providers, models, daily, topSessions, anomalies }) {
+  const insights = [];
+  if (!totals.total_tokens) return insights;
+
+  // 1. Prompt cache savings highlight
+  const savedNum = Number(totals.cache_saved_estimate) || 0;
+  if (savedNum >= 0.01) {
+    const topSaver = [...providers].sort((a, b) => (Number(b.cache_saved_estimate) || 0) - (Number(a.cache_saved_estimate) || 0))[0];
+    const extra = topSaver && Number(topSaver.cache_saved_estimate) > 0
+      ? `，其中 ${topSaver.provider}（命中率 ${topSaver.cache_hit_rate}）贡献 ${formatUsdShort(topSaver.cache_saved_estimate)}`
+      : '';
+    insights.push({
+      kind: 'positive',
+      title: '缓存命中显著降本',
+      metric: `省 ${formatUsdShort(totals.cache_saved_estimate)}`,
+      detail: `当前总缓存命中率 ${totals.cache_hit_rate}，按官方单价估算已节省 ${formatUsdShort(totals.cache_saved_estimate)}${extra}。`
+    });
+  }
+
+  // 2. Low-cache-hit high-spend optimization opportunity
+  const lowCacheTarget = providers.find(p => p.token_share >= 12 && Number(p.official_cost) >= 10
+    && (p.total_tokens ? (100 * p.cache_read_tokens / p.total_tokens) : 0) < 25);
+  if (lowCacheTarget) {
+    insights.push({
+      kind: 'opportunity',
+      title: `${lowCacheTarget.provider} 缓存优化空间大`,
+      metric: `命中 ${lowCacheTarget.cache_hit_rate}`,
+      detail: `${lowCacheTarget.provider} 占总用量 ${lowCacheTarget.token_share.toFixed(1)}%（官方估算 ${formatUsdShort(lowCacheTarget.official_cost)}），但缓存命中率仅 ${lowCacheTarget.cache_hit_rate}；保持系统提示词与上下文前缀稳定可大幅降低输入费用。`
+    });
+  }
+
+  // 3. Peak spike anomaly
+  if (anomalies.length) {
+    const peak = anomalies[0];
+    insights.push({
+      kind: 'warning',
+      title: '检测到用量峰值日',
+      metric: `${peak.spike_ratio}× 日中位数`,
+      detail: `${peak.date} 单日消耗 ${compactTokensLabel(peak.total_tokens)} Token（官方估算 ${formatUsdShort(peak.official_cost)}），为活跃日中位数的 ${peak.spike_ratio} 倍；点击趋势图对应柱子可直接下钻当日明细。`
+    });
+  }
+
+  // 4. Pareto concentration + top heavy session
+  if (models.length >= 3) {
+    const byTokens = [...models].sort((a, b) => b.total_tokens - a.total_tokens);
+    const top3 = byTokens.slice(0, 3);
+    const top3Share = top3.reduce((sum, m) => sum + (Number(m.token_share) || 0), 0);
+    const seenNames = new Map();
+    for (const m of top3) seenNames.set(m.model, (seenNames.get(m.model) || 0) + 1);
+    const labels = top3.map(m => (seenNames.get(m.model) > 1 ? `${m.model}(${m.provider})` : m.model));
+    const heavySession = topSessions[0];
+    const sessionHint = heavySession && heavySession.token_share >= 5
+      ? `；单会话最高为 ${heavySession.provider}（${compactTokensLabel(heavySession.total_tokens)} Token，占 ${heavySession.token_share.toFixed(1)}%）`
+      : '';
+    insights.push({
+      kind: 'info',
+      title: '头部模型集中度',
+      metric: `Top3 占 ${top3Share.toFixed(1)}%`,
+      detail: `${labels.join(' / ')} 合计贡献 ${top3Share.toFixed(1)}% 总 Token${sessionHint}。`
+    });
+  }
+
+  // 5. Unpriced coverage blind spot
+  if (totals.unknown_model_count > 0) {
+    const unpricedTokens = models.filter(m => m.cost_status === '未定价模型').reduce((s, m) => s + m.total_tokens, 0);
+    const unpricedShare = totals.total_tokens ? (100 * unpricedTokens / totals.total_tokens) : 0;
+    insights.push({
+      kind: 'warning',
+      title: '未定价模型覆盖提示',
+      metric: `占 ${unpricedShare.toFixed(1)}% Token`,
+      detail: `${totals.unknown_model_count} 个未定价模型合计 ${compactTokensLabel(unpricedTokens)} Token（${unpricedShare.toFixed(1)}%）未计入官方金额；可在右上角「自定义单价」补齐估算。`
+    });
+  }
+
+  return insights.slice(0, 5);
+}
+
+function dashboardView(snapshot, filter, engine, warnings = [], priceCache = null, index = null) {
+  const idx = index || buildLedgerIndex(snapshot, engine, priceCache);
+  const filterModelNormalized = filter.model ? engine.resolve(filter.model).normalized : null;
+  const matchedCells = idx.sliceCells(filter, filterModelNormalized);
+  const records = effectiveRelay(snapshot.relay.filter(record => matches(record, filter, engine, true, filterModelNormalized)), engine);
+
+  const summarizeCells = cellList => {
+    let input = 0, output = 0, cacheWrite = 0, cacheRead = 0, total = 0;
+    let costScaled = 0n, savedScaled = 0n;
+    let hasUnpriced = false, hasLongContextPending = false;
+    let latestMs = -Infinity, latestTs = null;
+    for (let i = 0; i < cellList.length; i++) {
+      const c = cellList[i];
+      input += c.input;
+      output += c.output;
+      cacheWrite += c.cacheWrite;
+      cacheRead += c.cacheRead;
+      total += c.total;
+      costScaled += c.officialCostScaled;
+      savedScaled += c.cacheSavedScaled;
+      if (c.hasUnpriced) hasUnpriced = true;
+      if (c.hasLongContextPending) hasLongContextPending = true;
+      if (c.latestMs > latestMs) { latestMs = c.latestMs; latestTs = c.latestTs; }
+    }
     return {
-      ...tokens,
-      requests: requestCount(rows),
-      sessions: sessions.size,
-      cache_hit_rate: formatHitRate(tokens.cache_read_tokens, tokens.total_tokens),
+      input_tokens: input,
+      output_tokens: output,
+      cache_write_tokens: cacheWrite,
+      cache_read_tokens: cacheRead,
+      total_tokens: total,
+      requests: idx.countDistinctRequests(cellList),
+      sessions: idx.countDistinctSessions(cellList),
+      cache_hit_rate: formatHitRate(cacheRead, total),
       official_cost: formatAmount(costScaled),
       cache_saved_estimate: formatAmount(savedScaled),
       actual_cost: null,
-      cost_status: costStatus(prices)
+      cost_status: cellCostStatus(hasUnpriced, hasLongContextPending, false),
+      _hasUnpriced: hasUnpriced,
+      _hasLongContextPending: hasLongContextPending,
+      _costScaled: costScaled,
+      _latestTs: latestTs
     };
   };
-  const totalFilteredTokens = events.reduce(
-    (sum, e) => sum + e.input_tokens + e.output_tokens + e.cache_write_tokens + e.cache_read_tokens,
-    0
-  );
+
+  const totalSummary = summarizeCells(matchedCells);
+  const totalFilteredTokens = totalSummary.total_tokens;
+
   const relayByProviderModel = new Map();
   const relayByDate = new Map();
   const relayByProvider = new Map();
   for (const record of records) {
     if (record.provider) {
-      const pmKey = keyOf(resolveCached(record.model_raw).normalized, record.provider);
+      const normModel = engine.resolve(record.model_raw).normalized;
+      const pmKey = `${normModel}\0${record.provider}`;
       if (!relayByProviderModel.has(pmKey)) relayByProviderModel.set(pmKey, []);
       relayByProviderModel.get(pmKey).push(record);
       if (!relayByProvider.has(record.provider)) relayByProvider.set(record.provider, []);
@@ -304,96 +680,339 @@ function dashboardView(snapshot, filter, engine, warnings = [], priceCache = nul
     if (!relayByDate.has(record.date)) relayByDate.set(record.date, []);
     relayByDate.get(record.date).push(record);
   }
-  const models = [...groupBy(events, e => keyOf(resolveCached(e.model_raw).normalized, e.provider))]
-    .map(([key, rows]) => {
-      const [model, provider] = JSON.parse(key);
-      // An unscoped aggregate cannot be allocated to individual providers.
-      const money = currencyTotals(relayByProviderModel.get(key) || []);
-      const agg = aggregate(rows);
-      return {
-        model,
-        provider_key: provider,
-        provider: providerLabel(provider),
-        raw_aliases: unique(rows.map(e => e.model_raw)),
-        ...agg,
-        token_share: totalFilteredTokens ? Number((100 * agg.total_tokens / totalFilteredTokens).toFixed(2)) : 0,
-        actual_cost: money.currency === 'USD' ? money.amount : null,
-        actual_cost_by_currency: money.byCurrency,
-        actual_currency: money.currency,
-        price_source: priceByEvent.get(rows[0]).price_source
-      };
-    }).sort((a, b) => compare(parseAmount(b.official_cost), parseAmount(a.official_cost))
-      || compare(a.model, b.model) || compare(a.provider, b.provider));
-  const daily = [...groupBy(events, e => eventTiming(e).date)].map(([date, rows]) => {
+
+  // Group cells in a single pass across models, daily, and providers.
+  const modelGroups = new Map();
+  const dailyGroups = new Map();
+  const providerGroups = new Map();
+  for (let i = 0; i < matchedCells.length; i++) {
+    const c = matchedCells[i];
+    const mKey = `${c.model}\0${c.provider}`;
+    let mg = modelGroups.get(mKey);
+    if (!mg) { mg = []; modelGroups.set(mKey, mg); }
+    mg.push(c);
+
+    let dg = dailyGroups.get(c.date);
+    if (!dg) { dg = []; dailyGroups.set(c.date, dg); }
+    dg.push(c);
+
+    let pg = providerGroups.get(c.provider);
+    if (!pg) { pg = []; providerGroups.set(c.provider, pg); }
+    pg.push(c);
+  }
+
+  const models = [];
+  for (const [mKey, groupCells] of modelGroups.entries()) {
+    const first = groupCells[0];
+    const agg = summarizeCells(groupCells);
+    const aliasSet = new Set();
+    for (let i = 0; i < groupCells.length; i++) {
+      for (const alias of groupCells[i].rawAliases) aliasSet.add(alias);
+    }
+    const money = currencyTotals(relayByProviderModel.get(mKey) || []);
+    models.push({
+      model: first.model,
+      provider_key: first.provider,
+      provider: providerLabel(first.provider),
+      raw_aliases: [...aliasSet].sort(compare),
+      input_tokens: agg.input_tokens,
+      output_tokens: agg.output_tokens,
+      cache_write_tokens: agg.cache_write_tokens,
+      cache_read_tokens: agg.cache_read_tokens,
+      total_tokens: agg.total_tokens,
+      requests: agg.requests,
+      sessions: agg.sessions,
+      cache_hit_rate: agg.cache_hit_rate,
+      official_cost: agg.official_cost,
+      cache_saved_estimate: agg.cache_saved_estimate,
+      cost_status: agg.cost_status,
+      token_share: totalFilteredTokens ? Number((100 * agg.total_tokens / totalFilteredTokens).toFixed(2)) : 0,
+      actual_cost: money.currency === 'USD' ? money.amount : null,
+      actual_cost_by_currency: money.byCurrency,
+      actual_currency: money.currency,
+      price_source: first.priceSource
+    });
+  }
+  models.sort((a, b) => compare(parseAmount(b.official_cost), parseAmount(a.official_cost))
+    || compare(a.model, b.model) || compare(a.provider, b.provider));
+
+  const daily = [];
+  for (const [date, groupCells] of dailyGroups.entries()) {
+    const agg = summarizeCells(groupCells);
     const money = currencyTotals(relayByDate.get(date) || []);
-    return {
+    daily.push({
       date,
-      ...aggregate(rows),
+      input_tokens: agg.input_tokens,
+      output_tokens: agg.output_tokens,
+      cache_write_tokens: agg.cache_write_tokens,
+      cache_read_tokens: agg.cache_read_tokens,
+      total_tokens: agg.total_tokens,
+      requests: agg.requests,
+      sessions: agg.sessions,
+      cache_hit_rate: agg.cache_hit_rate,
+      official_cost: agg.official_cost,
+      cache_saved_estimate: agg.cache_saved_estimate,
+      cost_status: agg.cost_status,
       actual_cost: money.currency === 'USD' ? money.amount : null,
       actual_cost_by_currency: money.byCurrency,
       actual_currency: money.currency
-    };
-  }).sort((a, b) => compare(a.date, b.date));
-  const providers = [...groupBy(events, e => e.provider)].map(([provider, rows]) => {
+    });
+  }
+  daily.sort((a, b) => compare(a.date, b.date));
+
+  const providers = [];
+  for (const [provider, groupCells] of providerGroups.entries()) {
+    const agg = summarizeCells(groupCells);
     const money = currencyTotals(relayByProvider.get(provider) || []);
-    const agg = aggregate(rows);
-    const providerModels = models.filter(row => row.provider_key === provider);
-    return {
+    let modelCount = 0, unknownModelCount = 0;
+    for (const row of models) {
+      if (row.provider_key !== provider) continue;
+      modelCount++;
+      if (row.cost_status === '未定价模型') unknownModelCount++;
+    }
+    providers.push({
       provider_key: provider,
       provider: providerLabel(provider),
-      ...agg,
-      model_count: providerModels.length,
-      unknown_model_count: providerModels.filter(row => row.cost_status === '未定价模型').length,
+      input_tokens: agg.input_tokens,
+      output_tokens: agg.output_tokens,
+      cache_write_tokens: agg.cache_write_tokens,
+      cache_read_tokens: agg.cache_read_tokens,
+      total_tokens: agg.total_tokens,
+      requests: agg.requests,
+      sessions: agg.sessions,
+      cache_hit_rate: agg.cache_hit_rate,
+      official_cost: agg.official_cost,
+      cache_saved_estimate: agg.cache_saved_estimate,
+      cost_status: agg.cost_status,
+      model_count: modelCount,
+      unknown_model_count: unknownModelCount,
       token_share: totalFilteredTokens ? Number((100 * agg.total_tokens / totalFilteredTokens).toFixed(2)) : 0,
       actual_cost: money.currency === 'USD' ? money.amount : null,
       actual_cost_by_currency: money.byCurrency,
       actual_currency: money.currency
-    };
-  }).sort((a, b) => compare(b.total_tokens, a.total_tokens) || compare(a.provider, b.provider));
+    });
+  }
+  providers.sort((a, b) => compare(b.total_tokens, a.total_tokens) || compare(a.provider, b.provider));
+
   const money = currencyTotals(records);
-  const totalAgg = aggregate(events);
   const activeDays = daily.length;
   const totals = {
-    ...totalAgg,
-    cost_status: costStatus(priced, true),
+    input_tokens: totalSummary.input_tokens,
+    output_tokens: totalSummary.output_tokens,
+    cache_write_tokens: totalSummary.cache_write_tokens,
+    cache_read_tokens: totalSummary.cache_read_tokens,
+    total_tokens: totalSummary.total_tokens,
+    requests: totalSummary.requests,
+    sessions: totalSummary.sessions,
+    cache_hit_rate: totalSummary.cache_hit_rate,
+    official_cost: totalSummary.official_cost,
+    cache_saved_estimate: totalSummary.cache_saved_estimate,
+    cost_status: cellCostStatus(totalSummary._hasUnpriced, totalSummary._hasLongContextPending, true),
     model_count: models.length,
     unknown_model_count: models.filter(row => row.cost_status === '未定价模型').length,
     active_days: activeDays,
-    avg_daily_tokens: activeDays ? Math.round(totalAgg.total_tokens / activeDays) : 0,
-    avg_tokens_per_request: totalAgg.requests ? Math.round(totalAgg.total_tokens / totalAgg.requests) : 0,
+    avg_daily_tokens: activeDays ? Math.round(totalSummary.total_tokens / activeDays) : 0,
+    avg_tokens_per_request: totalSummary.requests ? Math.round(totalSummary.total_tokens / totalSummary.requests) : 0,
     actual_cost: money.currency === 'USD' ? money.amount : null,
     actual_cost_by_currency: money.byCurrency,
-    actual_currency: money.currency
+    actual_currency: money.currency,
+    billable_input_tokens: totalSummary.input_tokens + totalSummary.cache_write_tokens + totalSummary.cache_read_tokens
   };
-  totals.billable_input_tokens = totals.input_tokens + totals.cache_write_tokens + totals.cache_read_tokens;
-  totals.cache_hit_rate = formatHitRate(totals.cache_read_tokens, totals.total_tokens);
+
+  // Period-over-period comparison (exact previous equal-length window via OLAP binary search)
+  let comparison = null;
+  if (filter.from && filter.to) {
+    const windowDays = diffCalendarDays(filter.from, filter.to) + 1;
+    if (windowDays >= 1 && windowDays <= 366) {
+      const prevTo = addCalendarDays(filter.from, -1);
+      const prevFrom = addCalendarDays(filter.from, -windowDays);
+      const prevCells = idx.sliceCells({ ...filter, from: prevFrom, to: prevTo }, filterModelNormalized);
+      const prev = summarizeCells(prevCells);
+      const curCostNum = Number(totals.official_cost) || 0;
+      const prevCostNum = Number(prev.official_cost) || 0;
+      const curHitNum = totals.total_tokens ? (100 * totals.cache_read_tokens / totals.total_tokens) : 0;
+      const prevHitNum = prev.total_tokens ? (100 * prev.cache_read_tokens / prev.total_tokens) : 0;
+      comparison = {
+        previous_from: prevFrom,
+        previous_to: prevTo,
+        window_days: windowDays,
+        previous_total_tokens: prev.total_tokens,
+        previous_official_cost: prev.official_cost,
+        previous_requests: prev.requests,
+        total_tokens_delta: totals.total_tokens - prev.total_tokens,
+        total_tokens_pct: pctDelta(totals.total_tokens, prev.total_tokens),
+        official_cost_delta: formatAmount(totalSummary._costScaled - prev._costScaled),
+        official_cost_pct: pctDelta(curCostNum, prevCostNum),
+        requests_delta: totals.requests - prev.requests,
+        requests_pct: pctDelta(totals.requests, prev.requests),
+        cache_hit_rate_delta_pp: prev.total_tokens ? Number((curHitNum - prevHitNum).toFixed(2)) : null
+      };
+    }
+  }
+
+  // Burn-rate & 30-day run-rate projection
+  const spanDays = filter.from && filter.to
+    ? Math.max(1, diffCalendarDays(filter.from, filter.to) + 1)
+    : Math.max(1, activeDays);
+  const burnDenominator = activeDays ? Math.min(spanDays, Math.max(activeDays, spanDays)) : 1;
+  const dailyBurnTokens = activeDays ? Math.round(totals.total_tokens / burnDenominator) : 0;
+  const dailyBurnCostScaled = activeDays ? roundedQuotient(totalSummary._costScaled, BigInt(burnDenominator)) : 0n;
+  const forecast = {
+    basis_days: activeDays ? burnDenominator : 0,
+    daily_burn_tokens: dailyBurnTokens,
+    daily_burn_cost: formatAmount(dailyBurnCostScaled),
+    projected_30d_tokens: dailyBurnTokens * 30,
+    projected_30d_cost: formatAmount(dailyBurnCostScaled * 30n)
+  };
+
+  // Peak anomaly detection across active days (median-based robust spike detector)
+  const anomalies = [];
+  if (daily.length >= 4) {
+    const sortedVals = daily.map(d => d.total_tokens).sort((a, b) => a - b);
+    const mid = sortedVals.length >>> 1;
+    const median = sortedVals.length % 2 ? sortedVals[mid] : (sortedVals[mid - 1] + sortedVals[mid]) / 2;
+    const avg = totals.total_tokens / daily.length;
+    const threshold = Math.max(median * 2.5, avg * 1.8);
+    if (threshold > 0) {
+      for (const row of daily) {
+        if (row.total_tokens >= threshold && row.total_tokens > totals.total_tokens * 0.04) {
+          anomalies.push({
+            date: row.date,
+            total_tokens: row.total_tokens,
+            official_cost: row.official_cost,
+            requests: row.requests,
+            spike_ratio: Number((row.total_tokens / Math.max(1, median)).toFixed(1))
+          });
+        }
+      }
+      anomalies.sort((a, b) => b.total_tokens - a.total_tokens);
+    }
+  }
+
+  // Top 15 heaviest sessions from sessionCells (sub-millisecond)
+  const matchedSessionCells = idx.sliceSessionCells(filter, filterModelNormalized);
+  const sessionAggMap = new Map();
+  for (let i = 0; i < matchedSessionCells.length; i++) {
+    const sc = matchedSessionCells[i];
+    const key = `${sc.provider}\0${sc.sidInt}`;
+    let acc = sessionAggMap.get(key);
+    if (!acc) {
+      acc = {
+        session_id: sc.sessionId,
+        provider_key: sc.provider,
+        provider: providerLabel(sc.provider),
+        first_date: sc.date,
+        last_date: sc.date,
+        modelSet: new Set(),
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_write_tokens: 0,
+        cache_read_tokens: 0,
+        total_tokens: 0,
+        officialCostScaled: 0n,
+        hasUnpriced: false,
+        cells: []
+      };
+      sessionAggMap.set(key, acc);
+    }
+    if (sc.date < acc.first_date) acc.first_date = sc.date;
+    if (sc.date > acc.last_date) acc.last_date = sc.date;
+    for (const m of sc.models) acc.modelSet.add(m);
+    acc.input_tokens += sc.input;
+    acc.output_tokens += sc.output;
+    acc.cache_write_tokens += sc.cacheWrite;
+    acc.cache_read_tokens += sc.cacheRead;
+    acc.total_tokens += sc.total;
+    acc.officialCostScaled += sc.officialCostScaled;
+    if (sc.hasUnpriced) acc.hasUnpriced = true;
+    acc.cells.push(sc);
+  }
+  const topSessions = [...sessionAggMap.values()]
+    .sort((a, b) => b.total_tokens - a.total_tokens || compare(a.session_id, b.session_id))
+    .slice(0, 15)
+    .map(acc => ({
+      session_id: acc.session_id,
+      provider_key: acc.provider_key,
+      provider: acc.provider,
+      models: [...acc.modelSet].sort(compare),
+      first_date: acc.first_date,
+      last_date: acc.last_date,
+      requests: idx.countDistinctRequests(acc.cells),
+      input_tokens: acc.input_tokens,
+      output_tokens: acc.output_tokens,
+      cache_write_tokens: acc.cache_write_tokens,
+      cache_read_tokens: acc.cache_read_tokens,
+      total_tokens: acc.total_tokens,
+      cache_hit_rate: formatHitRate(acc.cache_read_tokens, acc.total_tokens),
+      official_cost: formatAmount(acc.officialCostScaled),
+      cost_status: acc.hasUnpriced ? '部分未定价' : '官方估算',
+      token_share: totalFilteredTokens ? Number((100 * acc.total_tokens / totalFilteredTokens).toFixed(2)) : 0
+    }));
+
+  const insights = buildDiagnostics({ totals, providers, models, daily, topSessions, anomalies });
+
   const messages = [...warnings];
   if (totals.unknown_model_count) messages.push('存在未定价模型：Token 已统计，但未计入官方金额。');
   if (totals.cost_status === '长上下文价格待确认') messages.push('存在超长上下文请求，价格待确认。');
   if (money.currencies.some(c => c !== 'USD')) messages.push('Billing currency differs from official USD; actual amounts are listed per currency.');
   return {
     refreshed_at: snapshot.state.last_refresh || now(),
-    data_as_of: latestTimestamp(events),
+    data_as_of: totalSummary._latestTs,
     totals,
+    comparison,
+    forecast,
+    anomalies,
+    insights,
     providers,
     models,
     daily,
+    top_sessions: topSessions,
     warnings: unique(messages)
   };
 }
-function evidenceView(snapshot, filter, engine, model, provider) {
+
+function evidenceView(snapshot, filter, engine, model, provider, index = null) {
   const selected = {};
   if (provider != null) selected.provider = providerKey(provider);
   if (model != null) {
     if (typeof model !== 'string') throw new TypeError('Invalid evidence model');
     selected.model = model;
   }
-  return snapshot.events.filter(event => matches(event, filter, engine) && matches(event, selected, engine)).sort((a, b) => {
-    const left = timestampMs(a.timestamp);
-    const right = timestampMs(b.timestamp);
-    return compare(Number.isFinite(right) ? right : -Infinity, Number.isFinite(left) ? left : -Infinity)
-      || compare(a.event_id, b.event_id);
-  }).map(event => {
+  const effectiveModel = selected.model ?? filter.model ?? null;
+  const effectiveModelNorm = effectiveModel ? engine.resolve(effectiveModel).normalized : null;
+  const filterModelNorm = filter.model ? engine.resolve(filter.model).normalized : null;
+  const selectedModelNorm = selected.model ? engine.resolve(selected.model).normalized : null;
+  if (filterModelNorm && selectedModelNorm && filterModelNorm !== selectedModelNorm) return [];
+
+  // O(1) jump into pre-sorted per-model bucket when a model is specified.
+  let candidates;
+  let alreadySorted = false;
+  if (index && effectiveModelNorm) {
+    candidates = index.eventsByModel.get(effectiveModelNorm) || [];
+    alreadySorted = true;
+  } else {
+    candidates = snapshot.events;
+  }
+  const filtered = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const event = candidates[i];
+    if (filter.provider && event.provider !== filter.provider) continue;
+    if (selected.provider && event.provider !== selected.provider) continue;
+    const date = eventTiming(event).date;
+    if (filter.from && date < filter.from) continue;
+    if (filter.to && date > filter.to) continue;
+    if (!alreadySorted && effectiveModelNorm && engine.resolve(event.model_raw).normalized !== effectiveModelNorm) continue;
+    filtered.push(event);
+  }
+  if (!alreadySorted) {
+    filtered.sort((a, b) => {
+      const left = eventTiming(a).ms;
+      const right = eventTiming(b).ms;
+      return compare(Number.isFinite(right) ? right : -Infinity, Number.isFinite(left) ? left : -Infinity)
+        || compare(a.event_id, b.event_id);
+    });
+  }
+  return filtered.map(event => {
     const price = engine.priceEvent(event);
     const identity = engine.resolve(event.model_raw);
     return { ...pick(event, EVENT_FIELDS), provider: providerLabel(event.provider), ...tokenTotals([event]),
@@ -407,52 +1026,64 @@ function evidenceView(snapshot, filter, engine, model, provider) {
   });
 }
 
-function reconciliationView(snapshot, filter, engine, ledgerWarnings = [], priceCache = null) {
-  const events = snapshot.events.filter(e => matches(e, filter, engine));
-  const imported = snapshot.relay.filter(r => matches(r, filter, engine, true));
+function reconciliationView(snapshot, filter, engine, ledgerWarnings = [], priceCache = null, index = null) {
+  const idx = index || buildLedgerIndex(snapshot, engine, priceCache);
+  const filterModelNormalized = filter.model ? engine.resolve(filter.model).normalized : null;
+  const matchedCells = idx.sliceCells(filter, filterModelNormalized);
+  const imported = snapshot.relay.filter(r => matches(r, filter, engine, true, filterModelNormalized));
   const records = effectiveRelay(imported, engine);
-  const priceByEvent = new Map();
-  let totalLocalCostScaled = 0n;
-  for (const event of events) {
-    let entry = priceCache?.get(event);
-    if (!entry) {
-      const price = engine.priceEvent(event);
-      entry = {
-        official_cost: price.official_cost,
-        cost_status: price.cost_status,
-        price_source: price.price_source,
-        costScaled: price.official_cost != null ? parseAmount(price.official_cost) : 0n,
-        savedScaled: cacheSavingsScaled(event, engine.resolve(event.model_raw))
-      };
-      if (priceCache) priceCache.set(event, entry);
-    }
-    priceByEvent.set(event, entry);
-    totalLocalCostScaled += entry.costScaled;
-  }
   const unscoped = new Set(records.filter(r => !r.provider).map(r => keyOf(r.date, engine.resolve(r.model_raw).normalized)));
-  const localGroups = groupBy(events, e => {
-    const date = eventTiming(e).date;
-    const model = engine.resolve(e.model_raw).normalized;
-    return keyOf(date, model, unscoped.has(keyOf(date, model)) ? '' : e.provider);
-  });
+
+  const localGroups = new Map();
+  let totalLocalCostScaled = 0n;
+  let localEventCount = 0;
+  const localTotals = { input_tokens: 0, output_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+  const localHashSet = new Set();
+  for (let i = 0; i < matchedCells.length; i++) {
+    const c = matchedCells[i];
+    totalLocalCostScaled += c.officialCostScaled;
+    localEventCount += c.eventCount;
+    localTotals.input_tokens += c.input;
+    localTotals.output_tokens += c.output;
+    localTotals.cache_write_tokens += c.cacheWrite;
+    localTotals.cache_read_tokens += c.cacheRead;
+    localTotals.total_tokens += c.total;
+    for (const h of c.sourceFileHashes) localHashSet.add(h);
+    const gKey = keyOf(c.date, c.model, unscoped.has(keyOf(c.date, c.model)) ? '' : c.provider);
+    let list = localGroups.get(gKey);
+    if (!list) { list = []; localGroups.set(gKey, list); }
+    list.push(c);
+  }
   const relayGroups = groupBy(records, r => keyOf(r.date, engine.resolve(r.model_raw).normalized, r.provider));
   const rows = unique([...localGroups.keys(), ...relayGroups.keys()]).map(key => {
     const [date, model, provider] = JSON.parse(key);
-    const localEvents = localGroups.get(key) || [];
+    const localCells = localGroups.get(key) || [];
     const relayRecords = relayGroups.get(key) || [];
-    const local = tokenTotals(localEvents);
+    const local = { input_tokens: 0, output_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+    let localEvents = 0;
+    let localCostScaled = 0n;
+    for (let i = 0; i < localCells.length; i++) {
+      const c = localCells[i];
+      local.input_tokens += c.input;
+      local.output_tokens += c.output;
+      local.cache_write_tokens += c.cacheWrite;
+      local.cache_read_tokens += c.cacheRead;
+      local.total_tokens += c.total;
+      localEvents += c.eventCount;
+      localCostScaled += c.officialCostScaled;
+    }
     const relay = tokenTotals(relayRecords);
     const token_delta = subtractTokens(relay, local);
-    const local_requests = requestCount(localEvents);
+    const local_requests = idx.countDistinctRequests(localCells);
     const relay_requests = relayRecords.reduce((sum, r) => sum + r.requests, 0);
-    const local_official_cost = sumMoney(localEvents.map(e => priceByEvent.get(e).official_cost));
+    const local_official_cost = formatAmount(localCostScaled);
     const money = currencyTotals(relayRecords);
     return { date, model, provider: provider || 'all', currency: money.currency,
-      local_events: localEvents.length, relay_records: relayRecords.length,
+      local_events: localEvents, relay_records: relayRecords.length,
       local_requests, relay_requests, request_delta: relay_requests - local_requests,
       local, relay, token_delta, local_official_cost, relay_actual_cost: money.amount,
       actual_cost_by_currency: money.byCurrency,
-      cost_delta: money.currency === 'USD' ? formatAmount(parseAmount(money.amount) - parseAmount(local_official_cost)) : null,
+      cost_delta: money.currency === 'USD' ? formatAmount(parseAmount(money.amount) - localCostScaled) : null,
       status: TOTAL_FIELDS.every(field => token_delta[field] === 0) && local_requests === relay_requests
         && money.currency === 'USD' ? 'PASS' : 'ATTENTION' };
   }).sort((a, b) => compare(a.date, b.date) || compare(a.model, b.model) || compare(a.provider, b.provider));
@@ -462,7 +1093,6 @@ function reconciliationView(snapshot, filter, engine, ledgerWarnings = [], price
   const allCurrencies = unique(imported.map(r => r.currency));
   if (allCurrencies.length > 1) warnings.push('Multiple billing currencies; amounts are not exchange-rate converted.');
   if (allCurrencies.some(c => c !== 'USD')) warnings.push('Billing currency mismatch with official USD prices; cost delta unavailable.');
-  const local_totals = tokenTotals(events);
   const relay_totals = tokenTotals(records);
   const local_official_cost = formatAmount(totalLocalCostScaled);
   // Even excluded scoped rows must not cause a mixed report to claim one currency.
@@ -473,14 +1103,14 @@ function reconciliationView(snapshot, filter, engine, ledgerWarnings = [], price
     imported_records: imported.length, compared_records: records.length,
     source_batches: new Set(imported.map(r => r.source_hash)).size,
     source_names: unique(imported.map(r => r.source_name)), source_hashes: unique(imported.map(r => r.source_hash)),
-    local_event_count: events.length, local_request_count: requestCount(events),
+    local_event_count: localEventCount, local_request_count: idx.countDistinctRequests(matchedCells),
     relay_request_count: records.reduce((sum, r) => sum + r.requests, 0),
-    local_source_file_hashes: unique(events.map(e => e.source_file_hash)), relay_currencies: allCurrencies,
-    cost_currency: costCurrency, warnings: unique(warnings), local_totals, relay_totals,
-    token_delta: subtractTokens(relay_totals, local_totals), local_official_cost,
+    local_source_file_hashes: [...localHashSet].sort(compare), relay_currencies: allCurrencies,
+    cost_currency: costCurrency, warnings: unique(warnings), local_totals: localTotals, relay_totals,
+    token_delta: subtractTokens(relay_totals, localTotals), local_official_cost,
     relay_actual_cost: costCurrency === 'MIXED' ? null : money.amount,
     actual_cost_by_currency: money.byCurrency,
-    cost_delta: costCurrency === 'USD' ? formatAmount(parseAmount(money.amount) - parseAmount(local_official_cost)) : null, rows };
+    cost_delta: costCurrency === 'USD' ? formatAmount(parseAmount(money.amount) - totalLocalCostScaled) : null, rows };
 }
 
 // Relay parsing stays in the core: only normalized billing fields reach the store.
@@ -678,6 +1308,7 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
   let lastWarnings = [];
   let ledgerWarnings = [];
   let cachedSnapshot = null;
+  let cachedIndex = null;
   let cachedDiskSig = null;
 
   async function diskSignature() {
@@ -699,6 +1330,12 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     if (parts.some(part => part === null)) return null;
     return parts.join('|');
   }
+  function indexFor(snapshot) {
+    if (snapshot === cachedSnapshot && cachedIndex) return cachedIndex;
+    const built = buildLedgerIndex(snapshot, engine, priceCache);
+    if (snapshot === cachedSnapshot) cachedIndex = built;
+    return built;
+  }
   async function load() {
     const sig = await diskSignature();
     if (cachedSnapshot && sig !== null && sig === cachedDiskSig) {
@@ -706,14 +1343,17 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     }
     const snapshot = await store.load();
     ledgerWarnings = unique([...ledgerWarnings, ...(snapshot.warnings || [])]);
-    snapshot.events = deduplicate(snapshot.events);
+    // store.load() already deduplicates by event_id; only ensure canonical order.
+    snapshot.events.sort((a, b) => compare(a.event_id, b.event_id));
     cachedSnapshot = snapshot;
+    cachedIndex = buildLedgerIndex(snapshot, engine, priceCache);
     cachedDiskSig = await diskSignature();
     return snapshot;
   }
-  async function commitSnapshot(snapshot) {
+  async function commitSnapshot(snapshot, rebuildIndex = true) {
     await store.save(snapshot);
     cachedSnapshot = snapshot;
+    if (rebuildIndex) cachedIndex = buildLedgerIndex(snapshot, engine, priceCache);
     cachedDiskSig = await diskSignature();
   }
   function warningsFor(snapshot) {
@@ -1003,18 +1643,19 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
     async refresh_dashboard({ filter = {} } = {}) {
       filter = normalizeFilter(filter);
       const result = await scan(await load(), filter.provider);
-      return { scan: result.report, dashboard: dashboardView(result.snapshot, filter, engine, warningsFor(result.snapshot), priceCache) };
+      return { scan: result.report, dashboard: dashboardView(result.snapshot, filter, engine, warningsFor(result.snapshot), priceCache, indexFor(result.snapshot)) };
     },
     async get_dashboard({ filter = {} } = {}) {
       const snapshot = await load();
-      return { dashboard: dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache) };
+      return { dashboard: dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache, indexFor(snapshot)) };
     },
     async get_evidence({ filter = {}, model, provider } = {}) {
-      return { evidence: evidenceView(await load(), normalizeFilter(filter), engine, model, provider) };
+      const snapshot = await load();
+      return { evidence: evidenceView(snapshot, normalizeFilter(filter), engine, model, provider, indexFor(snapshot)) };
     },
     async export_dashboard({ filter = {}, format = 'json' } = {}) {
       const snapshot = await load();
-      return exportView(dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache), format, 'dashboard');
+      return exportView(dashboardView(snapshot, normalizeFilter(filter), engine, warningsFor(snapshot), priceCache, indexFor(snapshot)), format, 'dashboard');
     },
     async get_audit_summary({ filter = {} } = {}) {
       return { audit: await audit(await load(), normalizeFilter(filter), false) };
@@ -1035,14 +1676,17 @@ function createTokenboxCore({ dataDir, homeDir = os.homedir(), hermesDbPath = nu
         ...snapshot,
         relay: snapshot.relay.filter(record => record.source_hash !== parsed.source_hash).concat(parsed.records)
       };
-      await commitSnapshot(nextSnapshot);
+      // Relay import does not change local events; keep the OLAP event index warm!
+      await commitSnapshot(nextSnapshot, false);
       return { import: { source_hash: parsed.source_hash, source_name, records_imported: parsed.records.length, warnings: parsed.warnings } };
     },
     async get_reconciliation({ filter = {} } = {}) {
-      return { reconciliation: reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings, priceCache) };
+      const snapshot = await load();
+      return { reconciliation: reconciliationView(snapshot, normalizeFilter(filter), engine, ledgerWarnings, priceCache, indexFor(snapshot)) };
     },
     async export_reconciliation({ filter = {}, format = 'json' } = {}) {
-      return exportView(reconciliationView(await load(), normalizeFilter(filter), engine, ledgerWarnings, priceCache), format, 'reconciliation');
+      const snapshot = await load();
+      return exportView(reconciliationView(snapshot, normalizeFilter(filter), engine, ledgerWarnings, priceCache, indexFor(snapshot)), format, 'reconciliation');
     },
     async backup_database() {
       return { backup_path: await store.backup() };

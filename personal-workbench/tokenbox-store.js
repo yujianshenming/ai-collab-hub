@@ -25,14 +25,33 @@ function requireValid(condition, dataset) {
 
 function normalizeEvent(value) {
   requireValid(isObject(value)
-    && EVENT_STRINGS.every((field) => isString(value[field]))
-    && value.event_id.trim().length > 0 && isProvider(value.provider)
+    && isString(value.event_id) && value.event_id.trim().length > 0
+    && isProvider(value.provider)
+    && isString(value.timestamp) && isString(value.session_id)
+    && isString(value.request_id) && isString(value.model_raw)
     && isHash(value.source_file_hash)
-    && EVENT_COUNTERS.every((field) => isCounter(value[field]))
+    && isCounter(value.input_tokens) && isCounter(value.output_tokens)
+    && isCounter(value.cache_write_tokens) && isCounter(value.cache_read_tokens)
+    && isCounter(value.cache_write_5m_tokens) && isCounter(value.cache_write_1h_tokens)
+    && isCounter(value.source_offset)
     && (value.requests == null || isCounter(value.requests))
-    && ['raw_input_tokens', 'context_tokens'].every((field) => value[field] == null || isCounter(value[field])), 'event');
+    && (value.raw_input_tokens == null || isCounter(value.raw_input_tokens))
+    && (value.context_tokens == null || isCounter(value.context_tokens)), 'event');
   return {
-    ...pick(value, EVENT_STRINGS), ...pick(value, EVENT_COUNTERS),
+    event_id: value.event_id,
+    provider: value.provider,
+    timestamp: value.timestamp,
+    session_id: value.session_id,
+    request_id: value.request_id,
+    model_raw: value.model_raw,
+    source_file_hash: value.source_file_hash,
+    input_tokens: value.input_tokens,
+    output_tokens: value.output_tokens,
+    cache_write_tokens: value.cache_write_tokens,
+    cache_read_tokens: value.cache_read_tokens,
+    cache_write_5m_tokens: value.cache_write_5m_tokens,
+    cache_write_1h_tokens: value.cache_write_1h_tokens,
+    source_offset: value.source_offset,
     raw_input_tokens: value.raw_input_tokens ?? null,
     context_tokens: value.context_tokens ?? null,
     requests: isCounter(value.requests) ? value.requests : null
@@ -41,11 +60,30 @@ function normalizeEvent(value) {
 
 function normalizeRelay(value) {
   requireValid(isObject(value)
-    && RELAY_STRINGS.every((field) => isString(value[field]))
-    && value.record_id.trim().length > 0 && isHash(value.source_hash)
-    && [...TOKEN_FIELDS, 'requests'].every((field) => isCounter(value[field]))
+    && isString(value.record_id) && value.record_id.trim().length > 0
+    && isHash(value.source_hash) && isString(value.source_name)
+    && isString(value.provider) && isString(value.date)
+    && isString(value.model_raw) && isString(value.actual_cost)
+    && isString(value.currency)
+    && isCounter(value.input_tokens) && isCounter(value.output_tokens)
+    && isCounter(value.cache_write_tokens) && isCounter(value.cache_read_tokens)
+    && isCounter(value.requests)
     && /^-?\d+(?:\.\d+)?$/.test(value.actual_cost), 'relay');
-  return { ...pick(value, RELAY_STRINGS), ...pick(value, [...TOKEN_FIELDS, 'requests']) };
+  return {
+    record_id: value.record_id,
+    source_hash: value.source_hash,
+    source_name: value.source_name,
+    provider: value.provider,
+    date: value.date,
+    model_raw: value.model_raw,
+    actual_cost: value.actual_cost,
+    currency: value.currency,
+    input_tokens: value.input_tokens,
+    output_tokens: value.output_tokens,
+    cache_write_tokens: value.cache_write_tokens,
+    cache_read_tokens: value.cache_read_tokens,
+    requests: value.requests
+  };
 }
 
 function normalizeCursorEntry(value) {
@@ -151,13 +189,21 @@ async function readOptional(file) {
 function readRecords(text, name, normalize, id, warnings) {
   const records = new Map();
   let ignored = 0;
-  for (const line of (text ?? '').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const record = normalize(JSON.parse(line));
-      records.set(record[id], record);
-    } catch {
-      ignored += 1;
+  if (text) {
+    let start = 0;
+    const len = text.length;
+    while (start < len) {
+      let end = text.indexOf('\n', start);
+      if (end === -1) end = len;
+      const line = text.slice(start, end);
+      start = end + 1;
+      if (!line || !line.trim()) continue;
+      try {
+        const record = normalize(JSON.parse(line));
+        records.set(record[id], record);
+      } catch {
+        ignored += 1;
+      }
     }
   }
   if (ignored) warnings.push(`${name}: skipped ${ignored} corrupt JSON/schema line(s).`);

@@ -185,3 +185,30 @@ test("standalone TokenBox server serves health, dashboard API and persists custo
     ok: { input: "1", output: "2", cache_read: "0", cache_write: "0" }
   });
 });
+
+test("OLAP cube computes exact period comparison, top sessions, forecast, and diagnostics", async (t) => {
+  const f = await setupFixture(t);
+  await f.core.refresh_dashboard({});
+
+  const singleDay = await f.core.get_dashboard({ filter: { from: "2026-07-20", to: "2026-07-20" } });
+  const cmp = singleDay.dashboard.comparison;
+  assert.ok(cmp, "finite date range must return previous-window comparison");
+  assert.equal(cmp.previous_from, "2026-07-19");
+  assert.equal(cmp.previous_to, "2026-07-19");
+  assert.equal(cmp.previous_total_tokens, 1100000);
+  assert.equal(cmp.total_tokens_delta, 180000 - 1100000);
+
+  const all = await f.core.get_dashboard({});
+  assert.equal(all.dashboard.comparison, null);
+  assert.equal(all.dashboard.top_sessions.length, 2);
+  assert.equal(all.dashboard.top_sessions[0].session_id, "codex-s1");
+  assert.equal(all.dashboard.top_sessions[0].total_tokens, 1100000);
+  assert.ok(all.dashboard.forecast.daily_burn_tokens > 0);
+  assert.ok(Array.isArray(all.dashboard.insights) && all.dashboard.insights.length > 0);
+  assert.ok(all.dashboard.insights.some((i) => i.kind === "positive"));
+
+  // Inverted-index evidence lookup must match exact event count and order.
+  const ev = await f.core.get_evidence({ model: "gpt-5.6-luna" });
+  assert.equal(ev.evidence.length, 1);
+  assert.equal(ev.evidence[0].session_id, "codex-s1");
+});
