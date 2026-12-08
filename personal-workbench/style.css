@@ -3912,11 +3912,51 @@ body[data-theme="night"] .nav-group.arc-favorites-grid .nav-item.active {
   margin-left: 0;
 }
 
-/* Arc 侧栏标签项：轻盈磨砂胶囊 */
+/* Arc 侧栏标签项：轻盈磨砂胶囊 + 休眠态指示 */
 body[data-theme] .sidebar-label {
   padding: 2px 4px 8px;
   color: var(--text-2);
-  opacity: 0.85;
+  opacity: 0.92;
+}
+.sidebar-label-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.arc-load-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--arc-tile-border, var(--border));
+  background: var(--arc-tile-bg, rgba(255, 255, 255, 0.55));
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+.arc-load-pill:hover {
+  background: var(--bg-surface);
+  color: var(--primary-strong);
+}
+.arc-sleep-btn {
+  width: 24px !important;
+  height: 24px !important;
+}
+body[data-theme] .tab-item.is-hibernated .tab-main {
+  opacity: 0.68;
+}
+body[data-theme] .tab-item.is-hibernated .tab-main::after {
+  content: "休眠";
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-3);
+  background: color-mix(in srgb, var(--text-1) 7%, transparent);
+  flex: 0 0 auto;
 }
 body[data-theme] .tab-item {
   min-height: 38px;

@@ -7,16 +7,21 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn, exec } = require("node:child_process");
 const llmRegistry = require("./llm-model-registry.js");
-const { createLlmClient } = require("./llm-client.js");
-const { createRetryPolicy } = require("./llm-retry-policy.js");
 const modelCatalog = require("./model-catalog.js");
-const { createTokenboxCore } = require("./tokenbox-core.js");
-const { defaultHermesDbPath } = require("./tokenbox-hermes.js");
-const { aiParseTodoLines } = require("./llm-task-parser.js");
-const {
-  buildProAutopilotCommandScript,
-  normalizeProAutopilotCommand
-} = require("./training-pro-autopilot-bridge.js");
+// Heavy subsystems (TokenBox, LLM client, Card Gen, Homework Injector/Variance)
+// are lazy-loaded on first use to keep Electron cold startup instantaneous.
+let _llmClientMod = null;
+let _llmRetryMod = null;
+let _llmTaskParserMod = null;
+let _cardsGenMod = null;
+let _proBridgeMod = null;
+let _hwInjectorMod = null;
+let _hwVarianceMod = null;
+const createLlmClient = (...args) => (_llmClientMod ||= require("./llm-client.js")).createLlmClient(...args);
+const createRetryPolicy = (...args) => (_llmRetryMod ||= require("./llm-retry-policy.js")).createRetryPolicy(...args);
+const aiParseTodoLines = (...args) => (_llmTaskParserMod ||= require("./llm-task-parser.js")).aiParseTodoLines(...args);
+const buildProAutopilotCommandScript = (...args) => (_proBridgeMod ||= require("./training-pro-autopilot-bridge.js")).buildProAutopilotCommandScript(...args);
+const normalizeProAutopilotCommand = (...args) => (_proBridgeMod ||= require("./training-pro-autopilot-bridge.js")).normalizeProAutopilotCommand(...args);
 const {
   ALLOWED_SCRIPT_EXTENSIONS,
   GENERATED_CARDS_FILENAME,
@@ -30,16 +35,21 @@ const {
   normalizeGeneratedCardsContent,
   normalizeScriptHistory
 } = require("./cards-generation.js");
+const createHomeworkInjectorService = (...args) => (_hwInjectorMod ||= require("./homework-injector-service.js")).createHomeworkInjectorService(...args);
+const createHomeworkVarianceClient = (...args) => (_hwVarianceMod ||= require("./homework-variance-client.js")).createHomeworkVarianceClient(...args);
 const { normalizeWebviewPopupUrl } = require("./webview-navigation-helpers.js");
 const { resolveContained } = require("./safe-paths");
 const { parseTrainingUrl } = require("./training-platform.js");
 const tabSessions = require("./tab-sessions.js");
-const { createHomeworkInjectorService } = require("./homework-injector-service.js");
-const { createHomeworkVarianceClient } = require("./homework-variance-client.js");
 
 if (process.env.PERSONAL_WORKBENCH_USER_DATA) {
   app.setPath("userData", path.resolve(process.env.PERSONAL_WORKBENCH_USER_DATA));
 }
+
+// Enable Chromium BackForwardCache for instant webview history navigation.
+try {
+  app.commandLine.appendSwitch("enable-features", "BackForwardCache");
+} catch {}
 
 // Windows 系统通知需要固定 AppUserModelId（与 package.json build.appId 对齐）
 if (process.platform === "win32") {
@@ -912,17 +922,27 @@ function createWindow() {
     height: 960,
     minWidth: 980,
     minHeight: 640,
-    backgroundColor: "#f6f8fc",
+    show: false,
+    backgroundColor: "#dce6e1",
     title: "个人工作台",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: true
     }
   });
 
+  let shown = false;
+  const revealWindow = () => {
+    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+  };
+  mainWindow.once("ready-to-show", revealWindow);
+  setTimeout(revealWindow, 500);
   mainWindow.loadFile("index.html");
   mainWindow.setMenuBarVisibility(false);
   mainWindow.on("unresponsive", () => {
@@ -1023,6 +1043,8 @@ function isApprovedDesktopAppPath(candidate) {
 
 function getTokenboxCore() {
   if (!tokenboxCore) {
+    const { createTokenboxCore } = require("./tokenbox-core.js");
+    const { defaultHermesDbPath } = require("./tokenbox-hermes.js");
     tokenboxCore = createTokenboxCore({
       dataDir: path.join(app.getPath("userData"), "tokenbox"),
       homeDir: os.homedir(),
@@ -4584,6 +4606,7 @@ app.whenReady().then(async () => {
   app.on("web-contents-created", (_event, contents) => {
     configureSessionPermissions(contents.session);
     if (contents.getType() === "webview") {
+      try { contents.setBackgroundThrottling(true); } catch {}
       registerWebviewContents(contents);
       contents.setWindowOpenHandler(({ url, frameName, disposition }) => {
         const sourceUrl = contents.getURL();

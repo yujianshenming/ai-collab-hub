@@ -55,9 +55,15 @@
 
         <div class="sidebar-label">
           <span>工作空间</span>
-          <button id="add-tab-button" class="icon-button" type="button" aria-label="添加标签页" title="添加标签页">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          </button>
+          <div class="sidebar-label-actions">
+            <button id="arc-load-policy-btn" class="arc-load-pill" type="button" title="点击切换后台网页自动休眠策略">活跃 0</button>
+            <button id="arc-sleep-all-btn" class="icon-button arc-sleep-btn" type="button" aria-label="一键休眠全部后台网页" title="一键休眠全部后台网页，释放内存与 CPU">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
+            <button id="add-tab-button" class="icon-button" type="button" aria-label="添加标签页" title="添加标签页">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+          </div>
         </div>
         <nav id="tab-list" class="tab-list" aria-label="工作台标签"></nav>
 
@@ -1597,6 +1603,7 @@
 
     <script src="./task-import-helpers.js"></script>
     <script src="./webview-navigation-helpers.js"></script>
+    <script src="./tab-hibernation.js"></script>
     <script src="./weekly-report-template.js"></script>
     <script src="./model-picker-helpers.js"></script>
     <script src="./renderer.js"></script>

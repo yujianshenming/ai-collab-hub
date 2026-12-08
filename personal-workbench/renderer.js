@@ -202,6 +202,8 @@ const elements = {
   navQuickSettings: document.querySelector("#nav-quick-settings"),
   cmdPaletteTrigger: document.querySelector("#cmd-palette-trigger"),
   arcThemeDots: document.querySelector("#arc-theme-dots"),
+  arcLoadPolicyBtn: document.querySelector("#arc-load-policy-btn"),
+  arcSleepAllBtn: document.querySelector("#arc-sleep-all-btn"),
   tcPulseBar: document.querySelector("#tc-pulse-bar"),
   tcPulseToken: document.querySelector("#tc-pulse-token"),
   tcPulseTokenText: document.querySelector("#tc-pulse-token-text"),
@@ -4490,9 +4492,15 @@ function activateTab(id, { autoExpand = true } = {}) {
     }
 
     // 网页标签首次进入主视图或分屏时才创建 webview，避免启动时加载所有后台页面。
+    const nowTs = Date.now();
     for (const visibleTabId of [activeTabId, rightSplitTabId, bottomSplitTabId]) {
-      if (visibleTabId && !isBuiltinViewId(visibleTabId)) ensureTabViewportLoaded(visibleTabId);
+      if (visibleTabId && !isBuiltinViewId(visibleTabId)) {
+        tabLastActiveAt.set(visibleTabId, nowTs);
+        hibernatedTabState.delete(visibleTabId);
+        ensureTabViewportLoaded(visibleTabId);
+      }
     }
+    scheduleTabHibernationCheck();
 
     elements.workspace.classList.toggle("task-center-active", isTaskCenter);
     elements.workspace.classList.toggle("weekly-report-active", isWeeklyReport);
@@ -11290,15 +11298,25 @@ document.addEventListener("click", (event) => {
 
 applyRestoredWorkspaceState();
 async function initializeWebTabSessionsAndUi() {
+  const startOnBuiltin = isBuiltinViewId(activeTabId);
+  if (startOnBuiltin) {
+    // 内置视图（任务中心/周报/Token等）首帧立即渲染，绝不等待后台网页会话分区初始化。
+    renderTabs();
+    activateTab(activeTabId);
+    updateTabLoadHud();
+  }
   const prepared = await prepareRendererTabSessions(tabs);
   if (!prepared && tabSessionMigrationError) {
     showToast(tabSessionMigrationError, "error");
   }
-  renderTabs();
-  activateTab(activeTabId);
+  if (!startOnBuiltin) {
+    renderTabs();
+    activateTab(activeTabId);
+  }
   window.workbench.updateTabsList(tabs);
-  const extensionState = await window.workbench.getExtensions(activeTabId).catch(() => ({ results: [] }));
+  updateTabLoadHud();
   if (activeTabId && !isBuiltinViewId(activeTabId)) {
+    const extensionState = await window.workbench.getExtensions(activeTabId).catch(() => ({ results: [] }));
     renderExtensionsInTopbar(extensionState?.results || [], activeTabId);
   }
 }
@@ -11313,10 +11331,127 @@ window.workbench.getWorkbenchPrefs().then((prefs) => {
 }).catch(() => {});
 window.workbench.onLocalServerStatus(handleLocalServerStatus);
 window.workbench.getLocalServerStatus().then(handleLocalServerStatus).catch(() => {});
-loadWeeklyTasks().then(() => loadWeeklyReports());
+Promise.all([loadWeeklyTasks(), loadWeeklyReports()]).then(() => updateTaskCenterPulseBar()).catch(() => {});
 window.workbench.onDownloadCompleted(handleDownloadCompleted);
 window.workbench.onUploadChooseFiles(handleUploadChooseFiles);
 window.workbench.onTaskFolderChanged(handleTaskFolderChanged);
+
+// ===== 零负载多页面自动休眠引擎 (O(1) 后台进程上限) =====
+const TAB_SLEEP_POLICY_KEY = "workbench_tab_sleep_policy";
+const tabLastActiveAt = new Map();
+const hibernatedTabState = new Map();
+let tabSleepPolicyKey = window.TabHibernation?.normalizePolicyKey(localStorage.getItem(TAB_SLEEP_POLICY_KEY)) || "balanced";
+let tabHibernationTimer = null;
+
+function listLoadedWebTabs() {
+  const loaded = [];
+  document.querySelectorAll(".tab-viewport[data-id]").forEach((viewport) => {
+    if (viewport.dataset.webDeferred === "true") return;
+    const id = viewport.dataset.id;
+    const tab = tabs.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    const type = tab.type || "web";
+    if (type !== "web" && type !== "local-web") return;
+    const wv = viewport.querySelector("webview.page-webview.active") || viewport.querySelector("webview");
+    if (!wv) return;
+    let audible = false;
+    let loading = false;
+    try { audible = typeof wv.isCurrentlyAudible === "function" && wv.isCurrentlyAudible(); } catch {}
+    try { loading = typeof wv.isLoading === "function" && wv.isLoading(); } catch {}
+    loaded.push({
+      id,
+      lastActiveAt: tabLastActiveAt.get(id) || 0,
+      audible,
+      loading,
+      keepAwake: Boolean(tab.keepAwake)
+    });
+  });
+  return loaded;
+}
+
+function updateTabLoadHud() {
+  const webTabs = Array.isArray(tabs) ? tabs.filter((t) => {
+    const type = t?.type || "web";
+    return type === "web" || type === "local-web";
+  }) : [];
+  const loaded = listLoadedWebTabs();
+  const loadedIds = new Set(loaded.map((item) => item.id));
+  document.querySelectorAll(".tab-item[data-id]").forEach((item) => {
+    const id = item.dataset.id;
+    const isHibernated = hibernatedTabState.has(id) && !loadedIds.has(id);
+    item.classList.toggle("is-hibernated", isHibernated);
+  });
+  if (elements.arcLoadPolicyBtn) {
+    const policy = window.TabHibernation?.getSleepPolicy(tabSleepPolicyKey) || { label: "均衡 (≤3页)" };
+    elements.arcLoadPolicyBtn.textContent = webTabs.length
+      ? `活跃 ${loaded.length}/${webTabs.length}`
+      : "0 网页";
+    elements.arcLoadPolicyBtn.title = `当前策略：${policy.label}（活跃 ${loaded.length} 个网页进程，已休眠 ${hibernatedTabState.size} 个）。点击切换休眠策略。`;
+  }
+}
+
+function hibernateWebTab(tabId) {
+  const viewport = document.querySelector(`.tab-viewport[data-id="${tabId}"]`);
+  if (!viewport || viewport.dataset.webDeferred === "true") return false;
+  const tab = tabs.find((candidate) => candidate.id === tabId);
+  if (!tab) return false;
+  const wv = viewport.querySelector("webview.page-webview.active") || viewport.querySelector("webview");
+  let savedUrl = "";
+  let savedTitle = tab.title || "";
+  if (wv) {
+    try { savedUrl = String(wv.getURL() || "").trim(); } catch {}
+    try { savedTitle = String(wv.getTitle() || savedTitle).trim(); } catch {}
+  }
+  // 记住休眠前所在子页面地址，唤醒时无损恢复（登录态由持久化 session 分区完整保留）。
+  if (/^https?:\/\//i.test(savedUrl)) {
+    if (Array.isArray(tab.webPages) && tab.webPages.length) {
+      const activePage = tab.webPages.find((p) => p.id === tab.activeWebPageId) || tab.webPages[0];
+      if (activePage) activePage.url = savedUrl;
+    } else {
+      tab.url = savedUrl;
+    }
+  }
+  hibernatedTabState.set(tabId, { url: savedUrl || tab.url || "", title: savedTitle, hibernatedAt: Date.now() });
+
+  const placeholder = document.createElement("div");
+  placeholder.className = "tab-viewport";
+  placeholder.dataset.id = tab.id;
+  placeholder.dataset.webDeferred = "true";
+  placeholder.dataset.webHibernated = "true";
+  const box = document.createElement("div");
+  box.className = "webview-placeholder";
+  box.textContent = `已自动休眠以释放内存（${savedTitle || tab.title || "网页标签"}），点击即可恢复原页面`;
+  placeholder.append(box);
+  viewport.replaceWith(placeholder);
+  return true;
+}
+
+function enforceTabHibernationBudget({ forceAllHidden = false } = {}) {
+  if (!window.TabHibernation) return 0;
+  const visibleIds = new Set([activeTabId, rightSplitTabId, bottomSplitTabId].filter(Boolean));
+  const loadedTabs = listLoadedWebTabs();
+  const victims = window.TabHibernation.selectTabsToHibernate({
+    loadedTabs,
+    visibleIds,
+    now: Date.now(),
+    policyKey: tabSleepPolicyKey,
+    forceAllHidden
+  });
+  let hibernatedCount = 0;
+  for (const id of victims) {
+    if (hibernateWebTab(id)) hibernatedCount += 1;
+  }
+  updateTabLoadHud();
+  return hibernatedCount;
+}
+
+function scheduleTabHibernationCheck() {
+  if (tabHibernationTimer) clearTimeout(tabHibernationTimer);
+  tabHibernationTimer = setTimeout(() => {
+    tabHibernationTimer = null;
+    enforceTabHibernationBudget({ forceAllHidden: false });
+  }, 180);
+}
 
 // ===== Arc 快捷体验层：主题点切换 + 全局命令面板 (Ctrl+K) + 跨模块速览条 =====
 let cmdPaletteItems = [];
@@ -11398,6 +11533,17 @@ function buildCommandPaletteEntries(rawQuery) {
     activateTab(TOKENBOX_ID);
     void refreshTokenbox({ cachedOnly: false });
   }, "refresh token");
+  push("快捷操作", "休眠全部后台网页（释放内存）", "销毁所有非可见 webview 进程，保留登录态与页面地址", "💤 省电", () => {
+    const count = enforceTabHibernationBudget({ forceAllHidden: true });
+    showToast(count > 0 ? `已休眠 ${count} 个后台网页，释放内存与 CPU` : "当前没有可休眠的后台网页", "success");
+  }, "sleep hibernate memory 休眠 内存");
+  push("快捷操作", "切换网页自动休眠策略", `当前：${window.TabHibernation?.getSleepPolicy(tabSleepPolicyKey)?.label || "均衡"}`, "策略", () => {
+    if (!window.TabHibernation) return;
+    tabSleepPolicyKey = window.TabHibernation.nextSleepPolicyKey(tabSleepPolicyKey);
+    localStorage.setItem(TAB_SLEEP_POLICY_KEY, tabSleepPolicyKey);
+    enforceTabHibernationBudget({ forceAllHidden: false });
+    showToast(`自动休眠策略已切换为：${window.TabHibernation.getSleepPolicy(tabSleepPolicyKey).label}`, "success");
+  }, "policy sleep 休眠 策略");
   push("快捷操作", "切换侧边栏显示 / 隐藏", "沉浸全宽画布模式", "Ctrl+B", () => {
     document.querySelector("#sidebar-toggle")?.click();
   }, "sidebar toggle");
@@ -11536,10 +11682,31 @@ function setupArcEnhancements() {
     }
   });
 
-  setTimeout(() => {
+  elements.arcLoadPolicyBtn?.addEventListener("click", () => {
+    if (!window.TabHibernation) return;
+    tabSleepPolicyKey = window.TabHibernation.nextSleepPolicyKey(tabSleepPolicyKey);
+    localStorage.setItem(TAB_SLEEP_POLICY_KEY, tabSleepPolicyKey);
+    const count = enforceTabHibernationBudget({ forceAllHidden: false });
+    const label = window.TabHibernation.getSleepPolicy(tabSleepPolicyKey).label;
+    showToast(count > 0 ? `休眠策略：${label}（已立即休眠 ${count} 页）` : `休眠策略：${label}`, "success");
+  });
+  elements.arcSleepAllBtn?.addEventListener("click", () => {
+    const count = enforceTabHibernationBudget({ forceAllHidden: true });
+    showToast(count > 0 ? `已休眠 ${count} 个后台网页，释放内存与 CPU` : "所有后台网页均已处于休眠或未加载状态", "success");
+  });
+  setInterval(() => {
+    enforceTabHibernationBudget({ forceAllHidden: false });
+  }, 60 * 1000);
+
+  const scheduleIdlePulse = () => {
     updateTaskCenterPulseBar();
     void refreshTaskCenterTokenPulse();
-  }, 600);
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(scheduleIdlePulse, { timeout: 2000 });
+  } else {
+    setTimeout(scheduleIdlePulse, 1200);
+  }
 }
 
 setupArcEnhancements();
