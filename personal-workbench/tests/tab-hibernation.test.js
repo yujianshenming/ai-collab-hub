@@ -22,13 +22,12 @@ test("enforces O(1) live tab cap even when 50 web tabs are opened", () => {
     loadedTabs,
     visibleIds: ["tab-50"],
     now,
-    policyKey: "balanced" // maxLiveTabs = 3
+    policyKey: "balanced" // maxLiveTabs = 12 (allows 12 concurrent tabs without reload)
   });
-  assert.equal(victims.length, 47, "must hibernate 47 oldest tabs to cap live processes at 3");
+  assert.equal(victims.length, 38, "must hibernate 38 oldest tabs to cap live processes at 12");
   assert.equal(victims[0], "tab-01");
-  assert.equal(victims[46], "tab-47");
-  assert.ok(!victims.includes("tab-48"));
-  assert.ok(!victims.includes("tab-49"));
+  assert.equal(victims[37], "tab-38");
+  assert.ok(!victims.includes("tab-39"));
   assert.ok(!victims.includes("tab-50"));
 });
 
@@ -40,7 +39,7 @@ test("never hibernates visible, audible, loading, or keepAwake tabs during auto 
     { id: "music", lastActiveAt: 0, audible: true, loading: false, keepAwake: false },
     { id: "loading", lastActiveAt: 0, audible: false, loading: true, keepAwake: false },
     { id: "pinned", lastActiveAt: 0, audible: false, loading: false, keepAwake: true },
-    { id: "idle-old", lastActiveAt: now - 400_000, audible: false, loading: false, keepAwake: false }
+    { id: "idle-old", lastActiveAt: now - 15 * 60 * 1000, audible: false, loading: false, keepAwake: false }
   ];
   const victims = selectTabsToHibernate({
     loadedTabs,
@@ -52,11 +51,11 @@ test("never hibernates visible, audible, loading, or keepAwake tabs during auto 
 });
 
 test("idle tabs past threshold are hibernated even when count is below maxLiveTabs", () => {
-  const now = 1_000_000;
+  const now = 10_000_000;
   const victims = selectTabsToHibernate({
     loadedTabs: [
       { id: "active", lastActiveAt: now, audible: false, loading: false },
-      { id: "stale", lastActiveAt: now - 5 * 60 * 1000 - 1, audible: false, loading: false }
+      { id: "stale", lastActiveAt: now - 30 * 60 * 1000 - 1, audible: false, loading: false }
     ],
     visibleIds: ["active"],
     now,

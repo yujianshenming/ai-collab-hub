@@ -11,10 +11,10 @@
   "use strict";
 
   const SLEEP_POLICIES = Object.freeze({
-    eco: Object.freeze({ key: "eco", label: "省电 (≤2页)", maxLiveTabs: 2, idleMs: 3 * 60 * 1000 }),
-    balanced: Object.freeze({ key: "balanced", label: "均衡 (≤3页)", maxLiveTabs: 3, idleMs: 5 * 60 * 1000 }),
-    multi: Object.freeze({ key: "multi", label: "多开 (≤5页)", maxLiveTabs: 5, idleMs: 10 * 60 * 1000 }),
-    off: Object.freeze({ key: "off", label: "手动休眠", maxLiveTabs: Infinity, idleMs: Infinity })
+    eco: Object.freeze({ key: "eco", label: "省电 (≤4页/10分)", maxLiveTabs: 4, idleMs: 10 * 60 * 1000 }),
+    balanced: Object.freeze({ key: "balanced", label: "均衡多开 (≤12页/30分)", maxLiveTabs: 12, idleMs: 30 * 60 * 1000 }),
+    multi: Object.freeze({ key: "multi", label: "超多开 (≤20页/60分)", maxLiveTabs: 20, idleMs: 60 * 60 * 1000 }),
+    off: Object.freeze({ key: "off", label: "永不自动休眠", maxLiveTabs: Infinity, idleMs: Infinity })
   });
 
   const POLICY_ORDER = ["eco", "balanced", "multi", "off"];
